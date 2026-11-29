@@ -47,6 +47,9 @@ class FakeRuntime:
         self.listeners.append((listener, kinds))
         return lambda: self.listeners.remove((listener, kinds))
 
+    def refresh_context_paging(self) -> None:
+        pass
+
     async def new(self) -> Any:
         self.calls.append(("new",))
         self.closed.append(self.current)

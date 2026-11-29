@@ -303,9 +303,7 @@ class TUI:
         self._in_loop = True
         event_task = asyncio.create_task(self._render_events())
         try:
-            refresh = getattr(self.runtime, "_refresh_context_paging", None)
-            if callable(refresh):
-                refresh()
+            self.runtime.refresh_context_paging()
             # Let startup status and warnings reach the renderer before prompting.
             await asyncio.sleep(0)
             with patch_stdout(raw=True):

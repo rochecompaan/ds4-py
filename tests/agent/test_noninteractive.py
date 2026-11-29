@@ -25,6 +25,9 @@ class FakeRunRuntime:
         self.save_error = save_error
         self.saves = 0
 
+    def refresh_context_paging(self) -> None:
+        pass
+
     async def run(self, prompt: Any) -> Any:
         if self.run_error is not None:
             raise self.run_error

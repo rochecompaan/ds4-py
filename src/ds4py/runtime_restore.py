@@ -51,14 +51,14 @@ def plan_restore_case(
     *,
     record: SaveRecord,
     plan: RestorePlan,
-    rolling_enabled: bool,
+    request_view_enabled: bool,
     payloads_supported: bool,
     restore_boundary: RestoreBoundary | None = None,
 ) -> RestoreCasePlan:
     """Choose exact view binding, legacy binding, or full canonical fresh rendering."""
     if record.request_view is None:
         return RestoreCasePlan(plan, restore_boundary=restore_boundary)
-    if rolling_enabled and payloads_supported and plan.path == "kv":
+    if request_view_enabled and payloads_supported and plan.path == "kv":
         return RestoreCasePlan(plan, use_request_view=True, restore_boundary=restore_boundary)
     mismatch = plan.mismatch or "the saved request view is not eligible for exact binding"
     return RestoreCasePlan(
@@ -75,7 +75,7 @@ def prepare_restore_case(  # noqa: PLR0913 - Restore planning needs the validate
     record: SaveRecord,
     session_dir: Path,
     plan: RestorePlan,
-    rolling_enabled: bool,
+    request_view_enabled: bool,
     payload_support: Callable[[], bool],
     restore_boundary: RestoreBoundary,
 ) -> tuple[RestoreCasePlan, ContextCutFrontier | None]:
@@ -86,13 +86,13 @@ def prepare_restore_case(  # noqa: PLR0913 - Restore planning needs the validate
         payloads_supported = plan.path == "kv" and payload_support()
         frontier = None
     else:
-        payloads_supported = rolling_enabled and plan.path == "kv" and payload_support()
-    if plan.path == "kv" and not payloads_supported and (record.request_view is None or rolling_enabled):
+        payloads_supported = request_view_enabled and plan.path == "kv" and payload_support()
+    if plan.path == "kv" and not payloads_supported and (record.request_view is None or request_view_enabled):
         plan = RestorePlan("render", None, "the live engine does not support file payloads")
     case = plan_restore_case(
         record=record,
         plan=plan,
-        rolling_enabled=rolling_enabled,
+        request_view_enabled=request_view_enabled,
         payloads_supported=payloads_supported,
         restore_boundary=restore_boundary,
     )

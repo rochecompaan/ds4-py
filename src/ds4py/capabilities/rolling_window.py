@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
     from pydantic_ai.tools import RunContext, ToolDefinition
     from pydantic_ai.toolsets import FunctionToolset
+    from pydantic_ai_harness.step_persistence import FileStepStore
 
     from ds4py.binding import MessageBinder
     from ds4py.capabilities.compaction import LLMCompaction
@@ -99,9 +100,16 @@ class RollingWindow(ContextStrategy):
         return self.binder.session.state("rolling_window", lambda: _RollingState(self._base_settings))
 
     @property
+    @override
     def enabled(self) -> bool:
         return self._state.settings.enabled
 
+    @property
+    @override
+    def supports_context_paging(self) -> bool:
+        return True
+
+    @override
     def initialize(self, *, project_dir: Path, store_root: Path, project_trusted: bool) -> None:
         """Resolve file and constructor settings after the session event bus exists."""
         self._session_controller.initialize(
@@ -110,8 +118,17 @@ class RollingWindow(ContextStrategy):
             project_trusted=project_trusted,
         )
 
+    @override
     def command(self, action: str | None) -> str:
         return self._session_controller.command(action)
+
+    @override
+    def refresh(self) -> None:
+        self._session_controller.refresh()
+
+    @override
+    async def statistics(self, *, store: FileStepStore, session_dir: Path) -> str:
+        return await self._session_controller.statistics(store=store, session_dir=session_dir)
 
     def reset_cut(self) -> None:
         self._state.selection = None
@@ -126,20 +143,26 @@ class RollingWindow(ContextStrategy):
             input_tokens=state.request_input_tokens,
         )
 
+    @override
     def adopt_history(self, canonical_messages: Sequence[ModelMessage]) -> None:
         """Track the runtime's authoritative history after terminal run adoption."""
         self._state.canonical_messages = tuple(canonical_messages)
 
+    @override
     def history_for_harness(self, canonical_messages: Sequence[ModelMessage]) -> list[ModelMessage]:
         """Let the harness admit restored interruptions without changing canonical history."""
         restore_ids = self._state.restore_ids
-        messages = deepcopy(list(canonical_messages))
         if not restore_ids:
-            return messages
+            return list(canonical_messages)
+        messages = deepcopy(list(canonical_messages))
         for message in messages:
             if isinstance(message, ModelResponse) and (message.metadata or {}).get(DS4_KEY) in restore_ids:
                 message.state = "interrupted"
         return messages
+
+    @override
+    def view_for_save(self) -> tuple[ModelMessage, ...] | None:
+        return self.binder.request_view() or None
 
     def _normalize_harness_history(self, messages: list[ModelMessage]) -> None:
         """Remove harness-only repairs for exchanges retained as restore-interrupted."""
@@ -179,6 +202,7 @@ class RollingWindow(ContextStrategy):
             normalized.append(message)
         messages[:] = normalized
 
+    @override
     def reset_after_fork(self) -> None:
         """Retain canonical identity and KV while resetting per-session policy state."""
         from ds4py.binding_provenance import prepare_request_view_provenance  # noqa: PLC0415 - Restore-only validation path.
@@ -201,6 +225,7 @@ class RollingWindow(ContextStrategy):
         frontier = derive_frontier(state.canonical_messages, prepared, restore_boundary="forked")
         state.selection = None if frontier is None else SelectionState(frontier, None)
 
+    @override
     def restore_state(
         self,
         canonical_messages: Sequence[ModelMessage],

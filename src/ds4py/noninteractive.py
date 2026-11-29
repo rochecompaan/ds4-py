@@ -43,9 +43,7 @@ async def run_noninteractive(
     subscribe = getattr(runtime, "on_event", None)
     unsubscribe = subscribe(warning, kinds={"context_paging_warning"}) if callable(subscribe) else (lambda: None)
     try:
-        refresh = getattr(runtime, "_refresh_context_paging", None)
-        if callable(refresh):
-            refresh()
+        runtime.refresh_context_paging()
         try:
             result = await runtime.run(prompt)
         except asyncio.CancelledError, KeyboardInterrupt:

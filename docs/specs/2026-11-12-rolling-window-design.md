@@ -144,8 +144,11 @@ one capability adapter in `ds4py.capabilities.rolling_window`.
 The deterministic modules do not import the TUI, native worker, runtime, or
 filesystem. The capability and small store adapters own those effects.
 `AgentRuntime` retains save/switch/new/fork orchestration, activity claims,
-store/native I/O, identity hooks, and state transitions. `runtime_persistence.py`
-contains only pure snapshot/record builders with explicit inputs;
+store/native I/O, identity hooks, and state transitions. Owner-specific history,
+save-view, restore, refresh, and statistics behavior uses `ContextStrategy`
+hooks with no-op or unsupported defaults; the runtime does not type-test
+`RollingWindow`. `runtime_persistence.py` contains only pure snapshot/record
+builders with explicit inputs;
 `runtime_restore.py` owns pure restore-case and validation planning. Do not add
 a `PersistenceHost` protocol or another interface mirroring `AgentRuntime`.
 
@@ -571,7 +574,7 @@ RollingWindow session writes:
 
 Select the restore case before provenance validation. `AgentRuntime.switch`
 first loads the record and canonical snapshot structurally, then checks payload,
-preamble, and whether the selected owner is an enabled RollingWindow. It must
+preamble, and whether the selected owner enables exact request-view restore. It must
 not call `validate_restore_snapshot(snapshot.messages, record.segments)` before
 that choice: view-scoped segment keys need not exist in canonical history.
 

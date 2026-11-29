@@ -69,7 +69,7 @@ def test_rolling_preflight_preserves_trim_provenance(
         assert owner._base_settings.trim_to_explicit is expected_explicit
         warnings: list[SessionEvent] = []
         unsubscribe = runtime.on_event(warnings.append, kinds={"context_paging_warning"})
-        runtime._refresh_context_paging()
+        runtime.refresh_context_paging()
         unsubscribe()
 
     assert len(warnings) == int(expected_explicit)
@@ -124,7 +124,7 @@ def test_noninteractive_replays_initial_paging_warnings_and_unsubscribes() -> No
 
             return unsubscribe
 
-        def _refresh_context_paging(self) -> None:
+        def refresh_context_paging(self) -> None:
             for listener in tuple(self.listeners):
                 listener(SessionEvent("context_paging_warning", "session", {"message": "trim warning"}))
 

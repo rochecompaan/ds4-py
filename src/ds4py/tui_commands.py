@@ -9,8 +9,6 @@ from typing import TYPE_CHECKING, Never
 
 from prompt_toolkit.completion import Completion
 
-from ds4py.capabilities.rolling_window import RollingWindow
-
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
@@ -109,7 +107,8 @@ def _record(action: str, record: SaveRecord) -> str:
 
 def _install_context_paging_command(registry: SlashCommandRegistry, runtime: AgentRuntime) -> None:
     model = getattr(runtime, "model", None)
-    if not isinstance(getattr(model, "context_owner", None), RollingWindow):
+    owner = getattr(model, "context_owner", None)
+    if not getattr(owner, "supports_context_paging", False):
         return
 
     async def context_paging(*args: str) -> str:

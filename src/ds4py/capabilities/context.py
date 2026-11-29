@@ -10,18 +10,22 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelRequest, ToolReturn, ToolReturnPart
 
 from ds4py.binding_plan import request_instructions
-from ds4py.errors import ContextExhausted
+from ds4py.errors import ContextExhausted, EngineError
 from ds4py.summary_usage import summary_usage
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+    from pathlib import Path
 
     from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
     from pydantic_ai.models import ModelRequestContext
     from pydantic_ai.tools import RunContext, ToolDefinition
+    from pydantic_ai_harness.step_persistence import FileStepStore
 
     from ds4py.binding import MessageBinder
     from ds4py.capabilities.compaction import LLMCompaction
+    from ds4py.context_paging.history import RestoreBoundary
+    from ds4py.context_paging.selection import ContextCutFrontier
     from ds4py.engine.reserve import ReserveOperations
 
 type ContextOwnerFactory = Callable[[MessageBinder, LLMCompaction], ContextStrategy]
@@ -106,6 +110,58 @@ class ContextStrategy(AbstractCapability, ABC):
 
     def __init__(self, binder: MessageBinder) -> None:
         self.binder = binder
+
+    @property
+    def enabled(self) -> bool:
+        """Whether this owner can restore an exact saved request view."""
+        return False
+
+    @property
+    def supports_context_paging(self) -> bool:
+        """Whether frontends should expose the context-paging command."""
+        return False
+
+    def initialize(self, *, project_dir: Path, store_root: Path, project_trusted: bool) -> None:
+        """Resolve owner settings after the runtime and session event bus exist."""
+        del project_dir, store_root, project_trusted
+
+    def refresh(self) -> None:
+        """Replay current owner status and warnings to a newly subscribed frontend."""
+
+    def command(self, action: str | None) -> str:
+        """Inspect or change owner policy while the runtime is idle."""
+        del action
+        raise EngineError("context paging is unavailable for the selected context owner")
+
+    async def statistics(self, *, store: FileStepStore, session_dir: Path) -> str:
+        """Render owner statistics through the runtime's public store adapter."""
+        del store, session_dir
+        raise EngineError("context paging is unavailable for the selected context owner")
+
+    def adopt_history(self, canonical_messages: Sequence[ModelMessage]) -> None:
+        """Observe the runtime's authoritative history after terminal run adoption."""
+        del canonical_messages
+
+    def history_for_harness(self, canonical_messages: Sequence[ModelMessage]) -> list[ModelMessage]:
+        """Prepare canonical history for harness normalization without changing its source."""
+        return list(canonical_messages)
+
+    def view_for_save(self) -> tuple[ModelMessage, ...] | None:
+        """Return the bound request view needed for exact restore, when one exists."""
+        return None
+
+    def restore_state(
+        self,
+        canonical_messages: Sequence[ModelMessage],
+        frontier: ContextCutFrontier | None = None,
+        *,
+        restore_boundary: RestoreBoundary | None = None,
+    ) -> None:
+        """Adopt owner state after a session restore or reset."""
+        del canonical_messages, frontier, restore_boundary
+
+    def reset_after_fork(self) -> None:
+        """Reset owner policy state after a fork while retaining canonical identity and KV."""
 
     @abstractmethod
     async def make_room(self, messages: list[ModelMessage], request: ContextRequest) -> RoomResult:

@@ -35,8 +35,7 @@ from pydantic_ai_harness.step_persistence import (
 
 from ds4py.agent import QuestionAnswerer, build_agent_components
 from ds4py.async_session import await_retained, drain_operation
-from ds4py.capabilities.context import ContextComposition
-from ds4py.capabilities.rolling_window import RollingWindow
+from ds4py.capabilities.context import ContextComposition, ContextStrategy
 from ds4py.capabilities.run_record import DS4RunRecord
 from ds4py.capabilities.system_notes import DS4SystemNotes
 from ds4py.errors import EngineError, StoreError
@@ -240,13 +239,11 @@ class AgentRuntime:
             self._on_engine_event,
             kinds={"Interrupted", "Stopped", "trace_error"},
         )
-        owner = self.model.context_owner
-        if isinstance(owner, RollingWindow):
-            owner.initialize(
-                project_dir=self.project_dir,
-                store_root=self.store.root,
-                project_trusted=project_trusted,
-            )
+        self._context_owner.initialize(
+            project_dir=self.project_dir,
+            store_root=self.store.root,
+            project_trusted=project_trusted,
+        )
 
     @property
     def messages(self) -> list[ModelMessage]:
@@ -271,6 +268,13 @@ class AgentRuntime:
     @property
     def context_size(self) -> int:
         return self._session.engine.config.ctx
+
+    @property
+    def _context_owner(self) -> ContextStrategy:
+        owner = self.model.context_owner
+        if owner is None:
+            raise AssertionError("agent composition did not install a context owner")
+        return owner
 
     def on_event(
         self,
@@ -389,9 +393,7 @@ class AgentRuntime:
             self._messages = self.model.binder.adopt_failed(messages)
         else:
             self._messages = self.model.binder.adopt(messages)
-        owner = self.model.context_owner
-        if isinstance(owner, RollingWindow):
-            owner.adopt_history(self._messages)
+        self._context_owner.adopt_history(self._messages)
         if snapshot is None:
             snapshot = await self._latest(run_id)
         if snapshot is not None:
@@ -433,10 +435,7 @@ class AgentRuntime:
         )
 
     def _history_for_harness(self) -> list[ModelMessage]:
-        owner = self.model.context_owner
-        if isinstance(owner, RollingWindow):
-            return owner.history_for_harness(self._messages)
-        return list(self._messages)
+        return self._context_owner.history_for_harness(self._messages)
 
     async def run(self, prompt: str) -> AgentRunResult[object]:
         """Run one prompt as one harness run and record its terminal status."""
@@ -517,29 +516,21 @@ class AgentRuntime:
         if activity is not None and activity.kind != "close":
             self._cancel_activity(activity)
 
-    def _refresh_context_paging(self) -> None:
+    def refresh_context_paging(self) -> None:
         """Replay current status and any undelivered initial warning to a newly subscribed frontend."""
-        owner = self.model.context_owner
-        if isinstance(owner, RollingWindow):
-            owner._session_controller.refresh()
+        self._context_owner.refresh()
 
     def context_paging(self, action: str | None = None) -> str:
-        """Inspect or change RollingWindow policy while the runtime is idle."""
+        """Inspect or change context-paging policy while the runtime is idle."""
         if (reason := self._rejection()) is not None:
             raise EngineError(reason)
-        owner = self.model.context_owner
-        if not isinstance(owner, RollingWindow):
-            raise EngineError("context paging is unavailable for the selected context owner")
-        return owner.command(action)
+        return self._context_owner.command(action)
 
     async def context_paging_stats(self) -> object:
         """Collect read-only statistics through the current session's public store API."""
         if (reason := self._rejection()) is not None:
             raise EngineError(reason)
-        owner = self.model.context_owner
-        if not isinstance(owner, RollingWindow):
-            raise EngineError("context paging is unavailable for the selected context owner")
-        return await owner._session_controller.statistics(
+        return await self._context_owner.statistics(
             store=self._holder().current,
             session_dir=self.store.session_dir(self.session_id),
         )
@@ -579,9 +570,7 @@ class AgentRuntime:
         await self._stop_active()
         session_id = self._session.id
         session_dir = self.store.session_dir(session_id)
-        request_view = (
-            self.model.binder.request_view() or None if isinstance(self.model.context_owner, RollingWindow) else None
-        )
+        request_view = self._context_owner.view_for_save()
         validate_save_messages(self._messages, () if request_view is None else request_view)
         tokens = list(self._session.transcript.tokens)
         if not tokens:
@@ -658,9 +647,7 @@ class AgentRuntime:
         """Leave the committed target empty, never paired with old native state."""
         self._session.reconcile_round(0)
         self.model.binder.forget()
-        owner = self.model.context_owner
-        if isinstance(owner, RollingWindow):
-            owner.restore_state(snapshot.messages, restore_boundary="switched")
+        self._context_owner.restore_state(snapshot.messages, restore_boundary="switched")
         if self._notes is not None:
             self._notes.sync_from_segments(())
         self._messages = list(snapshot.messages)
@@ -689,14 +676,14 @@ class AgentRuntime:
                 f"step {record.step_index}, which is missing"
             )
         plan = plan_restore(record, session_dir, self.store)
-        owner = self.model.context_owner
+        owner = self._context_owner
         case, frontier = prepare_restore_case(
             binder=self.model.binder,
             snapshot=snapshot,
             record=record,
             session_dir=session_dir,
             plan=plan,
-            rolling_enabled=isinstance(owner, RollingWindow) and owner.enabled,
+            request_view_enabled=owner.enabled,
             payload_support=self._session.file_payloads_supported,
             restore_boundary="switched",
         )
@@ -726,12 +713,11 @@ class AgentRuntime:
                 self._abort_restore(snapshot, record)
                 raise
             outcome.update(result)
-            if isinstance(owner, RollingWindow):
-                owner.restore_state(
-                    snapshot.messages,
-                    frontier if case.use_request_view and outcome.get("restore_path") == "kv" else None,
-                    restore_boundary="switched",
-                )
+            owner.restore_state(
+                snapshot.messages,
+                frontier if case.use_request_view and outcome.get("restore_path") == "kv" else None,
+                restore_boundary="switched",
+            )
             self._messages = list(snapshot.messages)
             self._title = record.title
             self._created_at = record.created_at
@@ -774,9 +760,7 @@ class AgentRuntime:
         self._status = "idle"
         self._created_at = self._timestamp()
         self.model.binder.forget()
-        owner = self.model.context_owner
-        if isinstance(owner, RollingWindow):
-            owner.restore_state(())
+        self._context_owner.restore_state(())
         if self._record is not None:
             self._record.relocate(self.store.session_dir(session_id) / "events.jsonl")
         if self._notes is not None:
