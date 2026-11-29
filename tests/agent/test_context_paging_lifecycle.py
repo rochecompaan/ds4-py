@@ -22,6 +22,7 @@ from ds4py.store import SessionStore
 def marked(owner: RollingWindow) -> None:
     owner._state.selection = SelectionState(ContextCutFrontier("partialTurn", ContextCutKey("old"), "user"), None)
     owner._state.restore_ids.add("interrupted")
+    owner._state.request_input_tokens = 123
 
 
 def test_new_clears_session_state_and_status_reinitializes(tmp_path: Path) -> None:
@@ -43,6 +44,7 @@ def test_new_clears_session_state_and_status_reinitializes(tmp_path: Path) -> No
             assert owner.enabled
             assert owner._state.selection is None
             assert owner._state.restore_ids == set()
+            assert owner._state.request_input_tokens is None
             statuses = [
                 event for event in events if event.kind == "status" and event.payload["key"] == "context-paging"
             ]
@@ -121,19 +123,23 @@ def test_compaction_and_model_changed_reset_only_their_documented_state(tmp_path
             selection = owner._state.selection
             runtime.model.session.emit("before_compact", reason="manual", old_tokens=10)
             assert owner._state.selection is selection
+            assert owner._state.request_input_tokens is None
             runtime.model.session.emit("compaction_finished", reason="manual", outcome="cancelled")
             assert owner._state.selection is selection
+            assert owner._state.request_input_tokens is None
 
             marked(owner)
             runtime.model.session.emit("before_compact", reason="manual", old_tokens=10)
             runtime.model.session.emit("compacted", reason="manual", old_tokens=10, new_tokens=5, generated_tokens=1)
             assert owner._state.selection is None
+            assert owner._state.request_input_tokens is None
 
             runtime.context_paging("off")
             marked(owner)
             runtime.model.session.emit("model_changed", model_id=9)
             assert not owner.enabled
             assert owner._state.selection is None
+            assert owner._state.request_input_tokens is None
         finally:
             asyncio.run(runtime.close())
 

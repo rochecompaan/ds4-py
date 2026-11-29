@@ -133,6 +133,9 @@ class RollingWindow(ContextStrategy):
     def reset_cut(self) -> None:
         self._state.selection = None
 
+    def reset_accounting(self) -> None:
+        self._state.request_input_tokens = None
+
     def statistics_state(self) -> RollingWindowStatisticsState:
         """Copy only the live values needed by the read-only report."""
         state = self._state

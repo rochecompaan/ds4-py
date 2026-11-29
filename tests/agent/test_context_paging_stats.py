@@ -46,6 +46,7 @@ def test_live_exact_input_and_repeated_stats_preserve_all_owner_state(tmp_path: 
                 cast("Any", owner._state).selection = "marked selection"
                 before = (
                     owner._state.selection,
+                    owner._state.request_input_tokens,
                     owner._state.settings,
                     tuple(model.session.transcript.tokens),
                     list(runtime.messages),
@@ -68,6 +69,7 @@ def test_live_exact_input_and_repeated_stats_preserve_all_owner_state(tmp_path: 
                 assert f"({exact / 16_000 * 100:.1f}% used)" in first
                 after = (
                     owner._state.selection,
+                    owner._state.request_input_tokens,
                     owner._state.settings,
                     tuple(model.session.transcript.tokens),
                     list(runtime.messages),
