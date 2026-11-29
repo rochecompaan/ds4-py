@@ -252,11 +252,13 @@ def project_history(
 def derive_frontier(
     canonical_messages: Sequence[ModelMessage],
     prepared_view: PreparedRequestViewProvenance,
+    *,
+    restore_boundary: RestoreBoundary | None = None,
 ) -> ContextCutFrontier | None:
     """Derive a frontier only after canonical view provenance has been validated."""
     from ds4py.context_paging.selection import derive_validated_frontier  # noqa: PLC0415 - Break the history/selection module cycle.
 
-    return derive_validated_frontier(canonical_messages, prepared_view)
+    return derive_validated_frontier(canonical_messages, prepared_view, restore_boundary=restore_boundary)
 
 
 __all__ = [

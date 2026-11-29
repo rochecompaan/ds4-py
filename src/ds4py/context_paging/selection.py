@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
     from ds4py.binding_projection import RequestProjection
     from ds4py.binding_provenance import PreparedRequestViewProvenance
+    from ds4py.context_paging.history import RestoreBoundary
     from ds4py.context_paging.public_history import PublicHistoryItem
 
 type CutKind = Literal["prefix", "completedTurn", "partialTurn"]
@@ -750,6 +751,8 @@ def select_view(  # noqa: C901, PLR0911, PLR0913, PLR0915 - The public FIFO sele
 def derive_validated_frontier(
     canonical_messages: Sequence[ModelMessage],
     prepared_view: PreparedRequestViewProvenance,
+    *,
+    restore_boundary: RestoreBoundary | None = None,
 ) -> ContextCutFrontier | None:
     """Derive a saved cut by replaying legal groups against validated identities."""
     positions = {(message.metadata or {}).get(DS4_KEY): index for index, message in enumerate(canonical_messages)}
@@ -757,7 +760,13 @@ def derive_validated_frontier(
     if not targets:
         raise EngineError("a saved request view must retain at least one canonical message")
     last_retained = max(positions[target] for target in targets)
-    grouped = _group(project_history(canonical_messages[: last_retained + 1]))
+    restored = project_history(canonical_messages, restore_boundary=restore_boundary)
+    omitted_restore_ids = {
+        item.history_id
+        for item in restored.items
+        if isinstance(item, ModelTurnHistoryItem) and item.interrupted_by_restore
+    }.difference(targets)
+    grouped = _group(project_history(canonical_messages[: last_retained + 1], restore_ids=omitted_restore_ids))
     view = _view(grouped)
     for count in range(len(view.units) + 1):
         candidate = _candidate(view, count, None)

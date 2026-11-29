@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 
     from ds4py.binding import MessageBinder
     from ds4py.capabilities.system_notes import DS4SystemNotes
+    from ds4py.context_paging.history import RestoreBoundary
     from ds4py.context_paging.selection import ContextCutFrontier
     from ds4py.engine.session import Session
 
@@ -43,6 +44,7 @@ class RestoreCasePlan:
     plan: RestorePlan
     use_request_view: bool = False
     ignore_view_segments: bool = False
+    restore_boundary: RestoreBoundary | None = None
 
 
 def plan_restore_case(
@@ -51,14 +53,19 @@ def plan_restore_case(
     plan: RestorePlan,
     rolling_enabled: bool,
     payloads_supported: bool,
+    restore_boundary: RestoreBoundary | None = None,
 ) -> RestoreCasePlan:
     """Choose exact view binding, legacy binding, or full canonical fresh rendering."""
     if record.request_view is None:
-        return RestoreCasePlan(plan)
+        return RestoreCasePlan(plan, restore_boundary=restore_boundary)
     if rolling_enabled and payloads_supported and plan.path == "kv":
-        return RestoreCasePlan(plan, use_request_view=True)
+        return RestoreCasePlan(plan, use_request_view=True, restore_boundary=restore_boundary)
     mismatch = plan.mismatch or "the saved request view is not eligible for exact binding"
-    return RestoreCasePlan(RestorePlan("render", None, mismatch), ignore_view_segments=True)
+    return RestoreCasePlan(
+        RestorePlan("render", None, mismatch),
+        ignore_view_segments=True,
+        restore_boundary=restore_boundary,
+    )
 
 
 def prepare_restore_case(  # noqa: PLR0913 - Restore planning needs the validated record, snapshot, and native capability.
@@ -70,6 +77,7 @@ def prepare_restore_case(  # noqa: PLR0913 - Restore planning needs the validate
     plan: RestorePlan,
     rolling_enabled: bool,
     payload_support: Callable[[], bool],
+    restore_boundary: RestoreBoundary,
 ) -> tuple[RestoreCasePlan, ContextCutFrontier | None]:
     """Validate in legacy order, then choose and validate the request-view case."""
     frontier = None
@@ -86,6 +94,7 @@ def prepare_restore_case(  # noqa: PLR0913 - Restore planning needs the validate
         plan=plan,
         rolling_enabled=rolling_enabled,
         payloads_supported=payloads_supported,
+        restore_boundary=restore_boundary,
     )
     if record.request_view is not None:
         frontier = validate_restore_snapshot(
@@ -144,7 +153,7 @@ def validate_restore_snapshot(
                 segments=record.segments,
                 loaded=None,
             )
-            return derive_frontier(snapshot.messages, prepared)
+            return derive_frontier(snapshot.messages, prepared, restore_boundary=case.restore_boundary)
         except EngineError as error:
             raise StoreError(
                 f"{session_dir / 'save.json'}: cannot restore session {record.session_id} "

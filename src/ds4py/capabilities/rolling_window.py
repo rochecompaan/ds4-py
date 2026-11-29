@@ -6,7 +6,12 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, cast, override
 
-from pydantic_ai.messages import ModelRequest, ModelResponse, ToolReturnPart
+from pydantic_ai.messages import (
+    SYNTHESIZED_TOOL_RETURN_METADATA_KEY,
+    ModelRequest,
+    ModelResponse,
+    ToolReturnPart,
+)
 
 from ds4py.binding_plan import request_instructions
 from ds4py.binding_provenance import ensure_message_keys
@@ -125,6 +130,55 @@ class RollingWindow(ContextStrategy):
         """Track the runtime's authoritative history after terminal run adoption."""
         self._state.canonical_messages = tuple(canonical_messages)
 
+    def history_for_harness(self, canonical_messages: Sequence[ModelMessage]) -> list[ModelMessage]:
+        """Let the harness admit restored interruptions without changing canonical history."""
+        restore_ids = self._state.restore_ids
+        messages = deepcopy(list(canonical_messages))
+        if not restore_ids:
+            return messages
+        for message in messages:
+            if isinstance(message, ModelResponse) and (message.metadata or {}).get(DS4_KEY) in restore_ids:
+                message.state = "interrupted"
+        return messages
+
+    def _normalize_harness_history(self, messages: list[ModelMessage]) -> None:
+        """Remove harness-only repairs for exchanges retained as restore-interrupted."""
+        state = self._state
+        originals = {
+            (message.metadata or {}).get(DS4_KEY): message
+            for message in state.canonical_messages
+            if isinstance(message, ModelResponse) and (message.metadata or {}).get(DS4_KEY) in state.restore_ids
+        }
+        if not originals:
+            return
+        call_ids = {call.tool_call_id for response in originals.values() for call in response.tool_calls}
+        normalized: list[ModelMessage] = []
+        for message in messages:
+            key = (message.metadata or {}).get(DS4_KEY)
+            if isinstance(message, ModelResponse) and key in originals:
+                normalized.append(deepcopy(originals[key]))
+                continue
+            if isinstance(message, ModelRequest):
+                parts = [
+                    part
+                    for part in message.parts
+                    if not (
+                        isinstance(part, ToolReturnPart)
+                        and part.tool_call_id in call_ids
+                        and (part.metadata or {}).get(SYNTHESIZED_TOOL_RETURN_METADATA_KEY) is True
+                    )
+                ]
+                if not parts and len(parts) != len(message.parts):
+                    continue
+                normalized_message = message
+                if len(parts) != len(message.parts):
+                    normalized_message = deepcopy(message)
+                    normalized_message.parts = parts
+                normalized.append(normalized_message)
+                continue
+            normalized.append(message)
+        messages[:] = normalized
+
     def reset_after_fork(self) -> None:
         """Retain canonical identity and KV while resetting per-session policy state."""
         from ds4py.binding_provenance import prepare_request_view_provenance  # noqa: PLC0415 - Restore-only validation path.
@@ -144,7 +198,7 @@ class RollingWindow(ContextStrategy):
             segments=self.binder.export_segments(),
             loaded=None,
         )
-        frontier = derive_frontier(state.canonical_messages, prepared)
+        frontier = derive_frontier(state.canonical_messages, prepared, restore_boundary="forked")
         state.selection = None if frontier is None else SelectionState(frontier, None)
 
     def restore_state(
@@ -214,6 +268,7 @@ class RollingWindow(ContextStrategy):
     async def before_model_request(
         self, ctx: RunContext[object], request_context: ModelRequestContext
     ) -> ModelRequestContext:
+        self._normalize_harness_history(ctx.messages)
         ensure_message_keys(ctx.messages)
         state = self._state
         request_context.messages = ctx.messages

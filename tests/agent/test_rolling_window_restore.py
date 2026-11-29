@@ -123,7 +123,7 @@ def test_completed_run_fork_and_follow_up_keep_canonical_history_in_sync(
 @pytest.mark.parametrize("continuation", ["switch", "fork"])
 def test_saved_incomplete_exchange_continues_as_interrupted(tmp_path: Path, continuation: str) -> None:
     async def scenario() -> None:
-        with runtime_engine() as engine:
+        with runtime_engine(script=scripted_rounds("next answer")) as engine:
             store = SessionStore(tmp_path / "home")
             runtime = AgentRuntime(
                 make_model(engine),
@@ -140,29 +140,25 @@ def test_saved_incomplete_exchange_continues_as_interrupted(tmp_path: Path, cont
                 await runtime.switch(record.session_id)
                 if continuation == "fork":
                     await runtime.fork()
-                runtime._messages.append(user("next request", "next-user"))
+                await runtime.run("next request")
                 owner = runtime.model.context_owner
                 assert isinstance(owner, RollingWindow)
-                ctx = RunContext(deps=None, model=runtime.model, usage=RunUsage(), messages=runtime._messages)
-                params = ModelRequestParameters()
-                await owner.before_model_request(
-                    ctx,
-                    ModelRequestContext(
-                        model=runtime.model,
-                        messages=runtime._messages,
-                        model_settings=None,
-                        model_request_parameters=params,
-                    ),
-                )
                 projected = project_history(runtime.messages, restore_ids=owner._state.restore_ids)
                 turns = [item for item in project_public_history(projected) if isinstance(item, PublicModelTurn)]
-                assert [turn.history_id for turn in turns] == ["interrupted-turn"]
-                assert turns[0].interrupted_by_restore
+                interrupted = next(turn for turn in turns if turn.history_id == "interrupted-turn")
+                assert interrupted.interrupted_by_restore
                 assert owner._state.restore_ids == {"interrupted-turn"}
+                assert not any(
+                    isinstance(part, ToolReturnPart) and part.tool_call_id == "unfinished-call"
+                    for message in runtime.messages
+                    for part in message.parts
+                )
 
                 runtime._messages.extend(
                     [response("", "new-incomplete-turn", "new-call"), user("later request", "later-user")]
                 )
+                ctx = RunContext(deps=None, model=runtime.model, usage=RunUsage(), messages=runtime._messages)
+                params = ModelRequestParameters()
                 with pytest.raises(HistoryProjectionError, match="INCOMPLETE_TOOL_RESULTS"):
                     await owner.before_model_request(
                         ctx,
@@ -173,6 +169,48 @@ def test_saved_incomplete_exchange_continues_as_interrupted(tmp_path: Path, cont
                             model_request_parameters=params,
                         ),
                     )
+            finally:
+                await runtime.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("continuation", ["switch", "fork"])
+def test_follow_up_after_restore_interruption_can_be_resaved_and_restored(tmp_path: Path, continuation: str) -> None:
+    async def scenario() -> None:
+        with runtime_engine(script=scripted_rounds("next answer")) as engine:
+            runtime = AgentRuntime(
+                make_model(engine),
+                project_dir(tmp_path),
+                store=SessionStore(tmp_path / "home"),
+                clock=fixed_clock,
+                context=ContextComposition.rolling(token_budget=16000),
+            )
+            try:
+                runtime._messages = [response("", "interrupted-turn", "unfinished-call")]
+                runtime.model.binder.prepare_model_request(runtime._messages, ModelRequestParameters())
+                first = await runtime.save()
+                await runtime.new()
+                await runtime.switch(first.session_id)
+                if continuation == "fork":
+                    await runtime.fork()
+                await runtime.run("next request")
+
+                resumed = await runtime.save()
+
+                assert resumed.request_view is not None
+                await runtime.new()
+                await runtime.switch(resumed.session_id)
+                if continuation == "fork":
+                    await runtime.fork()
+                assert not any(
+                    isinstance(part, ToolReturnPart) and part.tool_call_id == "unfinished-call"
+                    for message in runtime.messages
+                    for part in message.parts
+                )
+                owner = runtime.model.context_owner
+                assert isinstance(owner, RollingWindow)
+                assert owner._state.restore_ids == {"interrupted-turn"}
             finally:
                 await runtime.close()
 
@@ -371,6 +409,52 @@ def test_save_refuses_image_bytes_in_the_bound_request_view(tmp_path: Path, monk
                         contents = path.read_bytes()
                         assert payload not in contents
                         assert b"SU1BR0VCWVRFUw==" not in contents
+            finally:
+                await runtime.close()
+
+    asyncio.run(scenario())
+
+
+def test_disabling_paging_before_save_preserves_the_bound_view_for_restore(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        record, store, canonical, tokens = await save_paged(tmp_path)
+        with runtime_engine() as engine:
+            runtime = AgentRuntime(
+                make_model(engine),
+                tmp_path / "project",
+                store=store,
+                clock=fixed_clock,
+                context=ContextComposition.rolling(token_budget=16000, trim_to=15800),
+            )
+            try:
+                await runtime.switch(record.session_id)
+                runtime.context_paging("off")
+
+                disabled = await runtime.save()
+
+                assert disabled.request_view == record.request_view
+                assert disabled.tokens_sha256 == record.tokens_sha256
+                assert list(runtime.messages) == canonical
+                await runtime.new()
+                await runtime.switch(disabled.session_id)
+                assert runtime.model.session.transcript.tokens == tokens
+                assert runtime.model.binder.request_view() == record.request_view
+            finally:
+                await runtime.close()
+
+        with runtime_engine() as engine:
+            runtime = AgentRuntime(
+                make_model(engine),
+                tmp_path / "project",
+                store=store,
+                clock=fixed_clock,
+                context=ContextComposition.rolling(enabled=False),
+            )
+            try:
+                await runtime.switch(disabled.session_id)
+                assert list(runtime.messages) == canonical
+                assert runtime.model.session.transcript.tokens == ()
+                assert runtime.model.binder.request_view() == ()
             finally:
                 await runtime.close()
 

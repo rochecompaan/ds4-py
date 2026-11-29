@@ -432,6 +432,12 @@ class AgentRuntime:
             persistence_error=(None if persistence_error is None else str(persistence_error)),
         )
 
+    def _history_for_harness(self) -> list[ModelMessage]:
+        owner = self.model.context_owner
+        if isinstance(owner, RollingWindow):
+            return owner.history_for_harness(self._messages)
+        return list(self._messages)
+
     async def run(self, prompt: str) -> AgentRunResult[object]:
         """Run one prompt as one harness run and record its terminal status."""
         activity = self._claim_activity("run")
@@ -447,7 +453,7 @@ class AgentRuntime:
             try:
                 result = await self._agent.run(
                     prompt,
-                    message_history=list(self._messages),
+                    message_history=self._history_for_harness(),
                     conversation_id=self._session.id,
                     run_id=run_id,
                     usage_limits=UsageLimits(request_limit=self._request_limit),
@@ -574,9 +580,7 @@ class AgentRuntime:
         session_id = self._session.id
         session_dir = self.store.session_dir(session_id)
         request_view = (
-            self.model.binder.request_view()
-            if isinstance(self.model.context_owner, RollingWindow) and self.model.context_owner.enabled
-            else None
+            self.model.binder.request_view() or None if isinstance(self.model.context_owner, RollingWindow) else None
         )
         validate_save_messages(self._messages, () if request_view is None else request_view)
         tokens = list(self._session.transcript.tokens)
@@ -694,6 +698,7 @@ class AgentRuntime:
             plan=plan,
             rolling_enabled=isinstance(owner, RollingWindow) and owner.enabled,
             payload_support=self._session.file_payloads_supported,
+            restore_boundary="switched",
         )
         plan = case.plan
         if self._identity_hooks_configured:
