@@ -33,7 +33,7 @@ from ds4py.context_paging.public_history import PublicModelTurn, project_public_
 from ds4py.errors import EngineError, StoreError
 from ds4py.message_metadata import DS4_CONTEXT_PAGING, DS4_KEY, DS4_VIEW_OF
 from ds4py.runtime import AgentRuntime
-from ds4py.store import SessionStore
+from ds4py.store import KV_HEADER, SessionStore
 
 
 def user(text: str, key: str) -> ModelRequest:
@@ -211,6 +211,43 @@ def test_follow_up_after_restore_interruption_can_be_resaved_and_restored(tmp_pa
                 owner = runtime.model.context_owner
                 assert isinstance(owner, RollingWindow)
                 assert owner._state.restore_ids == {"interrupted-turn"}
+            finally:
+                await runtime.close()
+
+    asyncio.run(scenario())
+
+
+def test_failed_restore_of_resaved_interruption_preserves_the_real_error_and_cleanup(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        with runtime_engine(script=scripted_rounds("next answer")) as engine:
+            store = SessionStore(tmp_path / "home")
+            runtime = AgentRuntime(
+                make_model(engine),
+                project_dir(tmp_path),
+                store=store,
+                clock=fixed_clock,
+                context=ContextComposition.rolling(token_budget=16000),
+            )
+            try:
+                runtime._messages = [response("", "interrupted-turn", "unfinished-call")]
+                runtime.model.binder.prepare_model_request(runtime._messages, ModelRequestParameters())
+                first = await runtime.save()
+                await runtime.new()
+                await runtime.switch(first.session_id)
+                await runtime.run("next request")
+                resumed = await runtime.save()
+                expected = list(runtime.messages)
+
+                kv_path = store.session_dir(resumed.session_id) / "session.kv"
+                corrupted = bytearray(kv_path.read_bytes())
+                corrupted[KV_HEADER.size :] = b"\xff" * (len(corrupted) - KV_HEADER.size)
+                kv_path.write_bytes(corrupted)
+                await runtime.new()
+
+                with pytest.raises(EngineError, match="corrupt payload"):
+                    await runtime.switch(resumed.session_id)
+
+                assert list(runtime.messages) == expected
             finally:
                 await runtime.close()
 

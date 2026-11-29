@@ -660,7 +660,7 @@ class AgentRuntime:
         self.model.binder.forget()
         owner = self.model.context_owner
         if isinstance(owner, RollingWindow):
-            owner.restore_state(snapshot.messages)
+            owner.restore_state(snapshot.messages, restore_boundary="switched")
         if self._notes is not None:
             self._notes.sync_from_segments(())
         self._messages = list(snapshot.messages)
