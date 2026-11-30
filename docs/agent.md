@@ -74,6 +74,15 @@ uv run --extra agent ds4py \
 Without `--read-only`, shell commands can have side effects. Use a sandbox when
 needed.
 
+Use `--tool-profile auto|native|pi` to select the set of tools available to the
+model. The `auto` profile selects Pi tools for Hermes models while the profile
+comparison is pending. It keeps native tools for other model families.
+
+The `native` profile exposes the standard ds4py tools. The `pi` profile exposes
+only `read`, `bash`, `edit`, and `write`. Pi mode omits `ask_user`, skills tools,
+background command tools, and `read_tool_result`. With `--read-only`, Pi mode
+exposes only `read`.
+
 ## Store and restore sessions
 
 `DS4PY_HOME` selects the storage directory. The default is `~/.ds4py`. The

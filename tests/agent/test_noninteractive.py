@@ -408,6 +408,7 @@ def test_agent_cli_maps_engine_sampling_policy_history_and_workspace(
         "interactive": False,
         "question_answerer": None,
         "request_limit": 100,
+        "tool_profile": "auto",
         "context": None,
         "project_trusted": False,
         "before_identity_change": None,
