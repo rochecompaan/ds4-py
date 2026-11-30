@@ -192,10 +192,10 @@ class PiToolset(WrapperToolset[object]):
             raise ModelRetry("edits must be a non-empty array")
         try:
             text = (await ctx.workspace.read_bytes(path)).decode()
-        except (OSError, UnicodeDecodeError) as error:
-            raise ModelRetry(f"Cannot edit {path}: {error}") from error
         except WorkspaceError as error:
             raise ToolFailed(f"Cannot edit {path}: {error}") from error
+        except (OSError, UnicodeDecodeError) as error:
+            raise ModelRetry(f"Cannot edit {path}: {error}") from error
         replacements = []
         ranges = []
         for item in edits:

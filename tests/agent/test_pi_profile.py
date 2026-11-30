@@ -244,6 +244,23 @@ def test_pi_edit_missing_or_binary_file_requests_retry(tmp_path: Path, binary: b
     assert len(retries) == 1
 
 
+def test_pi_edit_workspace_timeout_is_a_terminal_tool_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pydantic_ai.workspaces import WorkspaceTimeoutError
+    from pydantic_ai.workspaces.local import LocalWorkspaceBackend
+
+    def fail_read(*args: Any, **kwargs: Any) -> bytes:
+        raise WorkspaceTimeoutError("read timed out")
+
+    monkeypatch.setattr(LocalWorkspaceBackend, "read_bytes", fail_read)
+    result, _ = run_profile(
+        tmp_path,
+        [("edit", {"path": "data.txt", "edits": [{"oldText": "a", "newText": "b"}]})],
+    )
+    parts = [part for message in result.all_messages() for part in message.parts]
+    assert not any(isinstance(part, RetryPromptPart) for part in parts)
+    assert any(isinstance(part, ToolReturnPart) and "read timed out" in str(part.content) for part in parts)
+
+
 def test_pi_bash_round_trip_and_timeout_forwarding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     timeouts = []
     result, _ = run_profile(
