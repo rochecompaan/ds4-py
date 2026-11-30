@@ -220,10 +220,17 @@ def test_pi_edit_counts_nonoverlapping_occurrences(tmp_path: Path) -> None:
                 {"oldText": "bc", "newText": "y"},
             ],
         ),
+        (
+            "abc",
+            [
+                {"oldText": "a", "newText": "x"},
+                {"oldText": "zzz", "newText": "y"},
+            ],
+        ),
     ],
-    ids=["ambiguous", "overlap"],
+    ids=["ambiguous", "overlap", "later-invalid"],
 )
-def test_pi_edit_refuses_ambiguity_and_overlap_without_writing(
+def test_pi_edit_rejects_invalid_batch_without_writing(
     tmp_path: Path, original: str, edits: list[dict[str, str]]
 ) -> None:
     (tmp_path / "data.txt").write_text(original)
