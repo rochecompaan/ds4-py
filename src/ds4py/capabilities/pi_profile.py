@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, NotRequired, Required, TypedDict, override
+from typing import TYPE_CHECKING, Annotated, NotRequired, Required, TypedDict, TypeIs, override
 
-from pydantic import TypeAdapter
+from pydantic import Field, TypeAdapter
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ModelRetry, ToolFailed
 from pydantic_ai.tools import RunContext, ToolDefinition
@@ -23,63 +23,15 @@ if TYPE_CHECKING:
 
 from .file_system import DS4FileSystem
 
-_READ_DESCRIPTION = "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50,000 characters (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete."
+_READ_MAX_LINES = 2000
+_READ_MAX_CHARS = 50_000
+_SHELL_TIMEOUT = 30
+
+_READ_DESCRIPTION = f"Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to {_READ_MAX_LINES} lines or {_READ_MAX_CHARS:,} characters (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete."
 _BASH_DESCRIPTION = "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds."
 _EDIT_DESCRIPTION = "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes."
 _WRITE_DESCRIPTION = "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Parent directories must already exist."
 
-_SCHEMAS = {
-    "read": {
-        "type": "object",
-        "required": ["path"],
-        "properties": {
-            "path": {"type": "string", "description": "Path to the file to read (relative or absolute)"},
-            "offset": {"type": "number", "description": "Line number to start reading from (1-indexed)"},
-            "limit": {"type": "number", "description": "Maximum number of lines to read"},
-        },
-    },
-    "bash": {
-        "type": "object",
-        "required": ["command"],
-        "properties": {
-            "command": {"type": "string", "description": "Shell command to execute"},
-            "timeout": {
-                "type": "number",
-                "description": "Timeout in seconds (optional, defaults to the configured ds4-py timeout of 30 seconds)",
-            },
-        },
-    },
-    "edit": {
-        "type": "object",
-        "required": ["path", "edits"],
-        "properties": {
-            "path": {"type": "string", "description": "Path to the file to edit (relative or absolute)"},
-            "edits": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "required": ["oldText", "newText"],
-                    "properties": {
-                        "oldText": {
-                            "type": "string",
-                            "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call.",
-                        },
-                        "newText": {"type": "string", "description": "Replacement text for this targeted edit."},
-                    },
-                },
-                "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead.",
-            },
-        },
-    },
-    "write": {
-        "type": "object",
-        "required": ["path", "content"],
-        "properties": {
-            "path": {"type": "string", "description": "Path to the file to write (relative or absolute)"},
-            "content": {"type": "string", "description": "Content to write to the file"},
-        },
-    },
-}
 _DESCRIPTIONS = {
     "read": _READ_DESCRIPTION,
     "bash": _BASH_DESCRIPTION,
@@ -91,29 +43,46 @@ _ORIGINAL_NAMES = {"read": "read_file", "bash": "run_command", "edit": "edit_fil
 
 
 class ReadArgs(TypedDict):
-    path: Required[str]
-    offset: NotRequired[int | float]
-    limit: NotRequired[int | float]
+    path: Required[Annotated[str, Field(description="Path to the file to read (relative or absolute)")]]
+    offset: NotRequired[Annotated[float, Field(description="Line number to start reading from (1-indexed)")]]
+    limit: NotRequired[Annotated[float, Field(description="Maximum number of lines to read")]]
 
 
 class BashArgs(TypedDict):
-    command: Required[str]
-    timeout: NotRequired[int | float]
+    command: Required[Annotated[str, Field(description="Shell command to execute")]]
+    timeout: NotRequired[
+        Annotated[
+            float,
+            Field(
+                description=f"Timeout in seconds (optional, defaults to the configured ds4-py timeout of {_SHELL_TIMEOUT} seconds)"
+            ),
+        ]
+    ]
 
 
 class EditItem(TypedDict):
-    oldText: str
-    newText: str
+    oldText: Annotated[
+        str,
+        Field(
+            description="Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."
+        ),
+    ]
+    newText: Annotated[str, Field(description="Replacement text for this targeted edit.")]
 
 
 class EditArgs(TypedDict):
-    path: str
-    edits: list[EditItem]
+    path: Annotated[str, Field(description="Path to the file to edit (relative or absolute)")]
+    edits: Annotated[
+        list[EditItem],
+        Field(
+            description="One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."
+        ),
+    ]
 
 
 class WriteArgs(TypedDict):
-    path: str
-    content: str
+    path: Annotated[str, Field(description="Path to the file to write (relative or absolute)")]
+    content: Annotated[str, Field(description="Content to write to the file")]
 
 
 def resolve_tool_profile(requested: ToolProfile, *, family: str) -> Literal["native", "pi"]:
@@ -123,12 +92,41 @@ def resolve_tool_profile(requested: ToolProfile, *, family: str) -> Literal["nat
     return requested
 
 
-_VALIDATORS = {
-    "read": TypeAdapter(ReadArgs).validator,
-    "bash": TypeAdapter(BashArgs).validator,
-    "edit": TypeAdapter(EditArgs).validator,
-    "write": TypeAdapter(WriteArgs).validator,
-}
+def _is_schema_map(value: object) -> TypeIs[dict[str, object]]:
+    return isinstance(value, dict) and all(isinstance(key, str) for key in value)
+
+
+def _schema(definition: type) -> dict[str, object]:
+    raw = TypeAdapter(definition).json_schema()
+    definitions_value = raw.get("$defs", {})
+    definitions = definitions_value if _is_schema_map(definitions_value) else {}
+
+    def clean(value: object) -> object:
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        if not _is_schema_map(value):
+            return value
+        reference = value.get("$ref")
+        if isinstance(reference, str):
+            return clean(definitions[reference.rsplit("/", 1)[-1]])
+        cleaned = {key: clean(item) for key, item in value.items() if key not in {"$defs", "title"}}
+        ordered = {
+            key: cleaned.pop(key)
+            for key in ("type", "required", "properties", "items", "description")
+            if key in cleaned
+        }
+        ordered.update(cleaned)
+        return ordered
+
+    result = clean(raw)
+    if not _is_schema_map(result):
+        raise TypeError("tool schema must be an object")
+    return result
+
+
+_ARG_TYPES = {"read": ReadArgs, "bash": BashArgs, "edit": EditArgs, "write": WriteArgs}
+_SCHEMAS = {name: _schema(definition) for name, definition in _ARG_TYPES.items()}
+_VALIDATORS = {name: TypeAdapter(definition).validator for name, definition in _ARG_TYPES.items()}
 
 
 def _string(args: Mapping[str, object], name: str) -> str:
@@ -176,7 +174,7 @@ class PiToolset(WrapperToolset[object]):
         offset = _integer(args.get("offset", 1), "offset")
         if offset < 0:
             raise ModelRetry("offset must be non-negative")
-        limit = _integer(args.get("limit", 2000), "limit")
+        limit = _integer(args.get("limit", _READ_MAX_LINES), "limit")
         if limit < 1:
             raise ModelRetry("limit must be at least 1")
         return {"path": _string(args, "path"), "offset": max(0, offset - 1), "limit": limit}
@@ -260,10 +258,10 @@ class PiProfile(AbstractCapability[object]):
             tools=("read_file", "write_file", "edit_file"),
             root_dir=project_dir,
             content_hashes=True,
-            max_read_lines=2000,
-            max_read_chars=50_000,
+            max_read_lines=_READ_MAX_LINES,
+            max_read_chars=_READ_MAX_CHARS,
         )
-        self._shell = Shell(tools=("run_command",), default_timeout=30)
+        self._shell = Shell(tools=("run_command",), default_timeout=_SHELL_TIMEOUT)
         self._toolset: PiToolset | None = None
 
     @override
