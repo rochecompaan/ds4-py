@@ -19,7 +19,9 @@ Values:
   when the final round made fixes, or
   `No fresh reviewer completed a review of this commit.` when the final
   round has no usable fresh review.
-- `{{OUTCOME}}`: `Clean`, `Cap reached`, or `Incomplete: <reason>`.
+- `{{OUTCOME}}`: `Clean`, `Cap reached`, `In progress`, or
+  `Incomplete: <reason>`. `In progress` means the run wrote this after a
+  round and has not finished; add the findings that wait for a ruling.
 - `{{ROUNDS_WORD}}`: `round` or `rounds`.
 - `{{UNREVIEWED}}`: a check item for fixes made in the final round of the
   latest run, such as
