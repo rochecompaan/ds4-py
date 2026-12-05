@@ -98,7 +98,7 @@ _REJECTIONS: _ActivityRejection = {
 
 @dataclass(frozen=True)
 class _Activity:
-    task: asyncio.Task[object]
+    task: asyncio.Task[object] | None
     done: asyncio.Future[None]
     kind: _ActivityKind
 
@@ -173,12 +173,12 @@ class _HostedRun(AbstractCapability):
     ) -> None:
         self._runtime = runtime
         self._store = store
-        self._caller = caller or asyncio.current_task()
+        self._caller = caller
 
     @override
     async def for_run(self, ctx: RunContext[object]) -> AbstractCapability[object]:
-        """Bind cancellation to the caller of each host prompt, not plugin startup."""
-        return _HostedRun(self._runtime, self._store, self._runtime._host_caller or self._caller)
+        """Carry an explicitly registered host caller without capturing an internal setup task."""
+        return _HostedRun(self._runtime, self._store, self._runtime._host_caller)
 
     @override
     async def wrap_run(
@@ -349,9 +349,6 @@ class AgentRuntime:
         """Claim the one activity slot; any active activity rejects."""
         if (reason := self._rejection()) is not None:
             raise EngineError(reason)
-        task = task or asyncio.current_task()
-        if task is None:
-            raise AssertionError("runtime activities require an asyncio task")
         activity = _Activity(task, asyncio.get_running_loop().create_future(), kind)
         self._active = activity
         return activity
@@ -363,7 +360,8 @@ class AgentRuntime:
 
     def _cancel_activity(self, activity: _Activity) -> None:
         self._session.cancel()
-        activity.task.cancel()
+        if activity.task is not None:
+            activity.task.cancel()
 
     def _step_store(self, session_id: str) -> FileStepStore:
         return FileStepStore(self.store.session_dir(session_id) / "steps")
@@ -480,7 +478,12 @@ class AgentRuntime:
         return self._context_owner.history_for_harness(self._messages)
 
     def begin_hosted_turn(self) -> None:
-        """Register the outer host task that a plugin turn must cancel."""
+        """Register the outer host task that a plugin turn must cancel.
+
+        Adapters exposing ``components.agent`` directly must bracket every prompt
+        with this method and ``end_hosted_turn``. Without registration, cancellation
+        signals native work but cannot interrupt the outer ``Agent.run`` await.
+        """
         self._host_caller = asyncio.current_task()
         if self._host_caller is None:
             raise AssertionError("hosted turns require an asyncio task")
@@ -501,14 +504,18 @@ class AgentRuntime:
 
     async def run(self, prompt: str) -> AgentRunResult[object]:
         """Run one prompt as one harness run and record its terminal status."""
-        return await self._agent.run(
-            prompt,
-            message_history=self._history_for_harness(),
-            conversation_id=self._session.id,
-            run_id=uuid4().hex,
-            usage_limits=UsageLimits(request_limit=self._request_limit),
-            capabilities=self.hosted_capabilities(self._holder().current),
-        )
+        self.begin_hosted_turn()
+        try:
+            return await self._agent.run(
+                prompt,
+                message_history=self._history_for_harness(),
+                conversation_id=self._session.id,
+                run_id=uuid4().hex,
+                usage_limits=UsageLimits(request_limit=self._request_limit),
+                capabilities=self.hosted_capabilities(self._holder().current),
+            )
+        finally:
+            self.end_hosted_turn()
 
     async def _run_hosted(
         self,
@@ -622,7 +629,7 @@ class AgentRuntime:
 
     async def compact(self) -> CompactionResult:
         """Compact the owned history in place while idle, using the concrete owner."""
-        activity = self._claim_activity("compact")
+        activity = self._claim_activity("compact", asyncio.current_task())
         try:
             return await self.components.compactor.compact_messages(self._messages, reason="manual")
         finally:

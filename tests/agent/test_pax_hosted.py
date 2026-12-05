@@ -73,20 +73,24 @@ def test_hosted_image_input_preserves_ds4_vision_refusal(tmp_path: Path) -> None
             asyncio.run(runtime.close())
 
 
-def test_hosted_turn_cancel_targets_registered_prompt_task(tmp_path: Path) -> None:
-    """Capabilities collected at plugin startup must cancel each current Pax turn, not startup or an inner task."""
+@pytest.mark.parametrize("register_turn", [True, False], ids=["registered", "unregistered"])
+def test_hosted_turn_cancel_targets_current_prompt_task(tmp_path: Path, register_turn: bool) -> None:
+    """Registered turns cancel the outer prompt; native-only cancellation never targets plugin startup."""
     with fake_engine(script=scripted_rounds("unused")) as engine:
         model = BlockingModel(engine.session(), sampling=SamplingPolicy(seed=1))
         runtime = AgentRuntime(model, project_dir(tmp_path))
         host_store = FileStepStore(tmp_path / "host-steps")
 
         async def scenario() -> None:
+            outer = asyncio.current_task()
+            assert outer is not None
             capabilities = runtime.hosted_capabilities(host_store)
             model.entered = asyncio.Event()
             model.release = asyncio.Event()
 
             async def invoke() -> None:
-                runtime.begin_hosted_turn()
+                if register_turn:
+                    runtime.begin_hosted_turn()
                 try:
                     await runtime.components.agent.run(
                         "interrupt",
@@ -94,13 +98,19 @@ def test_hosted_turn_cancel_targets_registered_prompt_task(tmp_path: Path) -> No
                         capabilities=capabilities,
                     )
                 finally:
-                    runtime.end_hosted_turn()
+                    if register_turn:
+                        runtime.end_hosted_turn()
 
             prompt = asyncio.create_task(invoke())
             await asyncio.wait_for(model.entered.wait(), timeout=10)
             runtime.cancel()
+            if not register_turn:
+                # Without a public entry-point registration only native cancellation is supported.
+                assert outer.cancelling() == 0
+                prompt.cancel()
             with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(prompt, timeout=0.5)
+                await asyncio.wait_for(prompt, timeout=5)
+            assert outer.cancelling() == 0
 
         try:
             asyncio.run(scenario())
@@ -108,8 +118,9 @@ def test_hosted_turn_cancel_targets_registered_prompt_task(tmp_path: Path) -> No
             asyncio.run(runtime.close())
 
 
-def test_hosted_outer_cancellation_interrupts_native_generation(tmp_path: Path) -> None:
-    """Cancelling Pax's outer task must drain native work without leaving a stale cancel signal."""
+@pytest.mark.parametrize("entrypoint", ["hosted", "runtime"])
+def test_hosted_outer_cancellation_interrupts_native_generation(tmp_path: Path, entrypoint: str) -> None:
+    """Outer-task and public-runtime cancellation must drain native work without a stale cancel signal."""
     started = threading.Event()
     repeated = tokenize_rendered("a")[0]
 
@@ -125,15 +136,21 @@ def test_hosted_outer_cancellation_interrupts_native_generation(tmp_path: Path) 
         runtime.model.session.on_event(events.append)
 
         async def scenario() -> None:
-            prompt = asyncio.create_task(
-                runtime.components.agent.run(
-                    "interrupt",
-                    conversation_id=runtime.session_id,
-                    capabilities=runtime.hosted_capabilities(host_store),
+            if entrypoint == "runtime":
+                prompt = asyncio.create_task(runtime.run("interrupt"))
+            else:
+                prompt = asyncio.create_task(
+                    runtime.components.agent.run(
+                        "interrupt",
+                        conversation_id=runtime.session_id,
+                        capabilities=runtime.hosted_capabilities(host_store),
+                    )
                 )
-            )
             assert await asyncio.to_thread(started.wait, 10)
-            prompt.cancel()
+            if entrypoint == "runtime":
+                runtime.cancel()
+            else:
+                prompt.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await asyncio.wait_for(prompt, timeout=5)
 
