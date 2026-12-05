@@ -48,6 +48,7 @@ class _ProjectionPart(TypedDict, total=False):
     args: dict[str, JsonValue]
     id: str
     raw: str
+    retried: bool
 
 
 class _MessageProjection(TypedDict):
@@ -137,14 +138,15 @@ def _projection(message: ModelMessage) -> _MessageProjection:
                 item["raw"] = raw
             projected["parts"].append(item)
         elif kind in {"tool-return", "retry-prompt"}:
-            projected["parts"].append(
-                {
-                    "kind": kind,
-                    "name": part["tool_name"],
-                    "content": stable_text(_json_safe_content(part["content"])),
-                    "id": part["tool_call_id"],
-                }
-            )
+            result: _ProjectionPart = {
+                "kind": kind,
+                "name": part["tool_name"],
+                "content": stable_text(_json_safe_content(part["content"])),
+                "id": part["tool_call_id"],
+            }
+            if part.get("outcome") == "retried":
+                result["retried"] = True
+            projected["parts"].append(result)
         elif kind == "retry-feedback":
             projected["parts"].append({"kind": kind, "content": stable_text(_json_safe_content(part["content"]))})
     return projected
