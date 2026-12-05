@@ -74,7 +74,7 @@ A completed Pax turn calls `runtime.save()`. This writes the native save record 
 | Foreground fork | Full `Session.fork()` in the headless probe | Pax copied history under a new UUID and ds4 reset native state |
 | Live tool-set changes | Resolved by initial configuration | Rebuild the Pax session after capability changes |
 
-The portable suite contains 3,097 passing tests with 17 deselected tests. The deselected tests require native builds or live services. The static gate also passes.
+The portable suite contains 3,105 passing tests with 17 deselected tests. The deselected tests require native builds or live services. The static gate also passes.
 
 ## Disabled Pax features
 
