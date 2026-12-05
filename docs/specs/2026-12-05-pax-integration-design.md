@@ -77,9 +77,9 @@ The portable suite contains 3,097 passing tests with 17 deselected tests. The de
 
 ## Disabled Pax features
 
-The prototype launcher uses `--minimal`. This excludes Pax compaction, sub-agent task control, multiple web sessions, and code-mode plugins. ds4 native compaction remains active.
+The prototype launcher uses `--minimal`. This excludes Pax compaction, sub-agent task control, and multiple web sessions. ds4 native compaction remains active.
 
-The launcher sets `sessions.naming=false` in its isolated Pax configuration. Automatic naming must not run a second agent on the single native ds4 session.
+The launcher sets `sessions.naming=false` in its isolated Pax configuration. Automatic naming must not run a second agent on the single native ds4 session. It also sets `run.code_mode=false` and `run.speculative_code_mode=false`. Code mode is a setting, not a plugin excluded by `--minimal`; disabling it keeps Pax's `WorkspaceCodeMode` from folding ds4's tools into `run_code`.
 
 Background fork execution remains disabled. The proven foreground fork copies host history and starts a fresh native render. Concurrent execution on one `DS4Model` remains outside the design.
 

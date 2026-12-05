@@ -17,12 +17,13 @@ if [[ -n "${DS4_PROJECT_DIR:-}" ]]; then
   cd -- "${DS4_PROJECT_DIR}"
 fi
 
-# Never run a second naming agent on the single native ds4 session.
+# Never run a second naming agent or fold ds4's tools into Pax code mode.
 uv run --project "${REPO_ROOT}" --frozen --extra agent \
-  python -c 'from pydantic_ai_pax.config.settings_store import SettingsStore; SettingsStore().set("sessions.naming", False)'
+  python -c 'from pydantic_ai_pax.config.settings_store import SettingsStore; settings = SettingsStore(); settings.set("sessions.naming", False); settings.set("run.code_mode", False); settings.set("run.speculative_code_mode", False)'
 
 # DS4_MODEL, DS4_CTX, DS4_BACKEND, and DS4_LIB configure the native engine.
-# --minimal excludes Pax compaction, background tasks, web sessions, and code mode.
+# --minimal excludes Pax compaction, background tasks, and multiple web sessions.
+# Code mode is a setting, so the launcher disables it explicitly above.
 # Extra arguments are passed to Pax, for example --resume or -p 'prompt'.
 exec uv run --project "${REPO_ROOT}" --frozen --extra agent \
   pax --minimal -x ds4 -m ds4:current "$@"
