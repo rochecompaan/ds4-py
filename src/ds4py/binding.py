@@ -201,11 +201,14 @@ class MessageBinder:
                 metadata.update(candidate.metadata or {})
                 metadata[DS4_KEY] = self._records[index].key
                 adopted_candidate.metadata = metadata
-                self._bound_messages[index] = deepcopy(adopted_candidate)
-                content_hash = _content_hash(adopted_candidate)
                 record = self._records[index]
-                self.session.history.annotate_range(record.start, record.end, {"content_hash": content_hash})
-                self._records[index] = replace(record, content_hash=content_hash)
+                if not (
+                    _content_hash(adopted_candidate) == record.content_hash and bound_message.parts == candidate.parts
+                ):
+                    self._bound_messages[index] = deepcopy(adopted_candidate)
+                    content_hash = _content_hash(adopted_candidate)
+                    self.session.history.annotate_range(record.start, record.end, {"content_hash": content_hash})
+                    self._records[index] = replace(record, content_hash=content_hash)
             elif index is not None and _content_hash(candidate) != self._records[index].content_hash:
                 adopted_candidate = deepcopy(self._bound_messages[index])
             elif index is not None:
