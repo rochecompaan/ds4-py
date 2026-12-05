@@ -11,7 +11,6 @@ from pydantic_ai.messages import (
     ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
-    RetryPromptPart,
     SystemPromptPart,
     TextPart,
     ToolCallPart,
@@ -23,6 +22,7 @@ from pydantic_ai.tools import ToolDefinition
 import ds4py
 from ds4py import ThinkMode
 from ds4py._native.fake import FakeNative
+from ds4py._pydantic_ai_compat import legacy_retry_prompt
 from ds4py.binding import MessageBinder
 from ds4py.binding_provenance import BoundMessage, _content_hash, prepare_provenance
 from ds4py.engine.session import Engine, Session
@@ -311,7 +311,7 @@ def test_unknown_tool_result_uses_tool_error_text() -> None:
             [
                 ModelRequest(
                     [
-                        RetryPromptPart(
+                        legacy_retry_prompt(
                             "Tool error: unknown tool missing",
                             tool_name="missing",
                             tool_call_id="call-1",

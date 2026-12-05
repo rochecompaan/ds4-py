@@ -177,7 +177,7 @@ class PiToolset(WrapperToolset[object]):
         limit = _integer(args.get("limit", _READ_MAX_LINES), "limit")
         if limit < 1:
             raise ModelRetry("limit must be at least 1")
-        return {"path": _string(args, "path"), "offset": max(0, offset - 1), "limit": limit}
+        return {"path": _string(args, "path"), "offset": max(1, offset), "limit": limit}
 
     def _bash_args(self, args: Mapping[str, object]) -> dict[str, object]:
         return {

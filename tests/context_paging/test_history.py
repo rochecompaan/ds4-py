@@ -11,7 +11,6 @@ from pydantic_ai.messages import (
     InstructionDeltaPart,
     ModelRequest,
     ModelResponse,
-    RetryPromptPart,
     TextPart,
     ThinkingPart,
     ToolCallPart,
@@ -20,6 +19,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.usage import RequestUsage
 
+from ds4py._pydantic_ai_compat import legacy_retry_prompt
 from ds4py.context_paging.history import HistoryProjectionError, ModelTurnHistoryItem, project_history
 from ds4py.context_paging.public_history import PublicModelTurn, project_public_history
 from ds4py.context_paging.recovery_parts import public_item_value
@@ -105,7 +105,9 @@ def _message(entry: dict[str, Any]) -> ModelRequest | ModelResponse:
         text = "\n".join(content)
         call_id = raw["toolCallId"]
         if text.startswith("Retry prompt:"):
-            part: object = RetryPromptPart(text, tool_name=raw["toolName"], tool_call_id=call_id, timestamp=timestamp)
+            part: object = legacy_retry_prompt(
+                text, tool_name=raw["toolName"], tool_call_id=call_id, timestamp=timestamp
+            )
         else:
             outcome = "denied" if "denied" in text.lower() else "failed" if raw["isError"] else "success"
             result_metadata = {key: raw[key] for key in ("nestedCalls", "details") if key in raw}

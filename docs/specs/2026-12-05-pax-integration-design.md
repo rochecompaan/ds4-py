@@ -1,0 +1,100 @@
+# Pax integration design
+
+Date: 2026-12-05
+Issue: #48
+Status: Validated with Pax 0.79.0 and the ds4 fake native engine
+
+## Decision
+
+Proceed with a bounded Pax integration. Pax can own the terminal and conversation head while ds4 owns the native engine and its state. The full plugin passed the headless and terminal probes.
+
+This decision does not approve a full TUI migration. Live native-model inference remains unverified because the installed `libds4.so` files do not expose the current `ds4_engine_is_mellum` ABI probe. A current native build must pass the live checks before migration.
+
+## Version compatibility
+
+| Component | Before the spike | Spike target | Result |
+| --- | --- | --- | --- |
+| Pax | Not installed | 0.79.0 | Full plugin and terminal probes passed |
+| Harness | 0.59.0 | 0.79.0 | Portable suite passed |
+| Pydantic AI | 2.59.0 | 2.79.0 | Portable suite passed |
+
+Pax 0.79.0 requires Harness 0.79.0 and Pydantic AI 2.79.0. The `agent` extra now pins both Pax packages to 0.79.0. `uv.lock` resolves the matching Pydantic AI release.
+
+The public `pydantic_ai.models.ModelRequestContext` import still works. The upgrade changed instruction extraction, streamed-response finalization, retry parts, and file offsets. The ds4 adapter and regression tests now cover those contracts.
+
+## Component ownership
+
+- Pax owns terminal rendering, input, plugins, the conversation list, and the current conversation head.
+- Pydantic AI owns the agent loop and tool execution.
+- `DS4Model` owns native parsing, sampled-token replay, and model streaming.
+- `AgentRuntime` owns session identity, native KV state, compaction, cancellation, and lifecycle state.
+- The Pax conversation UUID is also the ds4 session ID.
+
+KV means the native model's key-value cache. A native save record links that cache to the exact conversation history. ds4 reuses native state only when the host conversation matches that record.
+
+## Hosted run adapter
+
+`AgentRuntime.run()` delegates to `AgentRuntime._run_hosted()`. The adapter calls `runtime.components.agent` instead of keeping a second agent loop. Existing CLI and compaction behavior therefore uses the same integration path as Pax.
+
+`runtime.hosted_capabilities(store)` adds one Harness `StepPersistence` recorder for the host store. It also adds the run wrapper that synchronizes runtime status, messages, events, native usage, and failures. The caller must omit the runtime's ordinary persistence capability.
+
+`begin_hosted_turn()` registers the current outer task. `runtime.cancel()` signals native work and cancels that task. Native stream cleanup also handles direct cancellation of the outer Pax task and clears the worker cancellation flag.
+
+At completion, `_run_hosted()` adopts the agent result's exact `all_messages()`. It then mirrors the native-binding view through `result._state.message_history`. Pydantic AI 2.79 has no public setter for that state. The full-plugin resume tests cover this isolated private compatibility seam.
+
+## Conversation adoption
+
+`adopt_host_conversation()` handles every startup and conversation change:
+
+1. If a native save record exists, load it with the existing `switch()` path.
+2. If the saved native messages equal the Pax messages, keep the native tokens and KV state.
+3. If the record is missing or the messages differ, reset native state.
+4. Keep the Pax messages and let the next model request render and prefill them.
+
+A completed Pax turn calls `runtime.save()`. This writes the native save record and moves the ds4 session artifacts when the Pax conversation ID changes. Interrupted and failed turns do not create a completed native save record.
+
+## Lifecycle conformance
+
+| Case | Evidence | Result |
+| --- | --- | --- |
+| Startup | `run_plugin.py` and `ui_probe.py` | Plugin loaded `ds4:current` and completed a turn |
+| Streaming text | Headless and terminal probes | Pax received text deltas |
+| Streaming thinking | Headless probe | Pax received `ThinkingPartDelta` events |
+| Native tool calls | Terminal probe and portable agent suite | A real Pax `write_file` round created the requested file |
+| Images | `test_hosted_image_input_preserves_ds4_vision_refusal` | ds4 rejected input with the existing pre-M5 vision error before native writes |
+| Cancellation | Hosted native test and terminal Escape probe | Native generation stopped and the runtime became `interrupted` |
+| Context-reserve compaction | Existing runtime and compaction suites through `_run_hosted()` | Native compaction and cancellation tests passed |
+| `/new` and `/clear` | Headless and terminal probes | Pax changed the UUID and ds4 cleared messages and native tokens |
+| Resume with valid KV | Headless and fresh-process terminal probes | Exact messages and native tokens loaded before the next turn |
+| Resume with missing KV | `test_adopt_missing_or_stale_native_save_forces_fresh_render` | ds4 kept host history and reset native state for full prefill |
+| Resume with stale KV | Same test | ds4 rejected the mismatched native record and reset native state |
+| Interrupted turn | Hosted tests and both probes | The outer task ended, native work drained, and no stale cancel flag remained |
+| Rewind | Truncated `Session.fork(message_count=1)` in the headless probe | Pax kept the truncated head and ds4 reset native state |
+| Foreground fork | Full `Session.fork()` in the headless probe | Pax copied history under a new UUID and ds4 reset native state |
+| Live tool-set changes | Resolved by initial configuration | Rebuild the Pax session after capability changes |
+
+The portable suite contains 3,097 passing tests with 17 deselected tests. The deselected tests require native builds or live services. The static gate also passes.
+
+## Disabled Pax features
+
+The prototype launcher uses `--minimal`. This excludes Pax compaction, sub-agent task control, multiple web sessions, and code-mode plugins. ds4 native compaction remains active.
+
+The launcher sets `sessions.naming=false` in its isolated Pax configuration. Automatic naming must not run a second agent on the single native ds4 session.
+
+Background fork execution remains disabled. The proven foreground fork copies host history and starts a fresh native render. Concurrent execution on one `DS4Model` remains outside the design.
+
+## Required follow-up work
+
+1. **Native live gate:** Build a current `libds4.so`. Run streaming, thinking, tool calls, cancellation, compaction, and fresh-process resume with a local model.
+2. **Production launcher:** Move the spike plugin into a supported package entry point. Keep the isolated configuration and disabled-feature defaults.
+3. **Native commands and status:** Map ds4 compaction, context, interruption, token usage, and engine errors to Pax commands and status displays.
+4. **Capability reload:** Rebuild the Pax agent and native capabilities together after a tool-set change. Do not mutate only one side.
+5. **Conformance automation:** Convert the PTY probe's terminal assertions into a maintained integration test with a fake native engine.
+6. **Public history setter:** Replace `result._state.message_history` when Pydantic AI exposes a supported way to synchronize the host head.
+7. **Migration decision:** Review the live native evidence before replacing the existing TUI.
+
+## Scope limits
+
+The spike does not add an HTTP proxy. It does not replace ds4 native compaction with Pax summarization. It does not support multiple live native sessions or background tasks on one engine.
+
+The probes use the fake native engine. They prove the Pax and Pydantic AI integration boundary, but they do not prove native inference quality or live replay parity.

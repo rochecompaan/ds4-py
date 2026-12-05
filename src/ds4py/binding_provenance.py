@@ -18,7 +18,7 @@ from pydantic_ai.messages import (
     ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
-    RetryPromptPart,
+    RetryFeedbackPart,
     SystemPromptPart,
     TextPart,
     ThinkingPart,
@@ -28,6 +28,7 @@ from pydantic_ai.messages import (
 )
 
 from ds4py._json import is_json_object, is_string_key_mapping
+from ds4py._pydantic_ai_compat import is_legacy_retry_prompt
 from ds4py.engine.transcript import Segment, validate_segment_coverage
 from ds4py.errors import EngineError
 from ds4py.message_metadata import DS4_CONTEXT_PAGING, DS4_KEY, DS4_SOURCE, DS4_VIEW_OF, PagingMarker
@@ -228,17 +229,20 @@ def _validate(messages: Sequence[ModelMessage]) -> None:
         for part in parts:
             if isinstance(part, UserPromptPart) and not isinstance(part.content, str):
                 raise EngineError("image input requires M5 vision support")
-            if isinstance(message, ModelRequest) and not isinstance(
-                part,
-                (
-                    SystemPromptPart,
-                    InstructionPart,
-                    InstructionBaselinePart,
-                    InstructionDeltaPart,
-                    UserPromptPart,
-                    ToolReturnPart,
-                    RetryPromptPart,
-                ),
+            if isinstance(message, ModelRequest) and not (
+                isinstance(
+                    part,
+                    (
+                        SystemPromptPart,
+                        InstructionPart,
+                        InstructionBaselinePart,
+                        InstructionDeltaPart,
+                        UserPromptPart,
+                        ToolReturnPart,
+                        RetryFeedbackPart,
+                    ),
+                )
+                or is_legacy_retry_prompt(part)
             ):
                 raise EngineError(f"unsupported harness request part: {type(part).__name__}")
             if isinstance(message, ModelResponse) and not isinstance(part, (TextPart, ThinkingPart, ToolCallPart)):

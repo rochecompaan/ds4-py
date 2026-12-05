@@ -14,7 +14,8 @@ dependencies = [
 ]
 optional-dependencies.agent = [
   "prompt-toolkit>=3.0.52,<4",
-  "pydantic-ai-harness[cli]==0.59.0",
+  "pydantic-ai-harness[cli]==0.79.0",
+  "pydantic-ai-pax==0.79.0",
 ]
 scripts.ds4py = "ds4py.cli:main"
 
@@ -110,6 +111,21 @@ lint.per-file-ignores."bench/workspaces.py" = [
   "PLR2004", # Protocol exit codes and attempt counts are intentional.
   "S603",    # Workspace commands use fixed argument lists without a shell.
   "S607",    # Git and uv executable names are resolved through PATH.
+]
+lint.per-file-ignores."spikes/issue-48-pax-0.79/run_plugin.py" = [
+  "ASYNC240", # The manual probe uses synchronous fake-native fixtures and temporary setup.
+  "PLR0915",  # One linear scenario covers the complete plugin lifecycle.
+  "S101",     # Assertions are the manual probe's pass/fail contract.
+  "S108",     # The probe owns its fixed, isolated temporary directory.
+]
+lint.per-file-ignores."spikes/issue-48-pax-0.79/ui_probe.py" = [
+  "C901",    # The PTY driver handles terminal input, output, and timeouts in one place.
+  "PLR0915", # One linear scenario covers the complete terminal lifecycle.
+  "S101",    # Assertions are the manual probe's pass/fail contract.
+  "S108",    # The probe owns its fixed, isolated temporary paths.
+  "S603",    # The resume probe passes a fixed argument list to its checked-in launcher.
+  "S606",    # The PTY probe executes only its checked-in launcher.
+  "TRY301",  # Local expect helpers keep timeout failures next to the terminal transcript.
 ]
 lint.per-file-ignores."src/ds4py/_native/**/*.py" = [
   "ANN401", # ctypes signatures remain dynamic at the native boundary.

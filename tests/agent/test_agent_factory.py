@@ -222,7 +222,8 @@ def test_factory_applies_default_coding_instructions(tmp_path: Path) -> None:
 
     first_message = result.all_messages()[0]
     assert isinstance(first_message, ModelRequest)
-    assert first_message.instructions == DEFAULT_CODING_AGENT_INSTRUCTIONS
+    assert first_message.instructions is not None
+    assert first_message.instructions.startswith(DEFAULT_CODING_AGENT_INSTRUCTIONS)
 
 
 def test_factory_applies_persistent_instructions(tmp_path: Path) -> None:
@@ -248,7 +249,8 @@ def test_factory_applies_persistent_instructions(tmp_path: Path) -> None:
 
     first_message = result.all_messages()[0]
     assert isinstance(first_message, ModelRequest)
-    assert first_message.instructions == "persistent rules"
+    assert first_message.instructions is not None
+    assert first_message.instructions.startswith("persistent rules")
 
 
 def test_no_ask_user_unless_interactive(tmp_path: Path) -> None:
