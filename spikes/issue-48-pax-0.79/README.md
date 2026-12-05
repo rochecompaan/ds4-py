@@ -11,7 +11,7 @@ This spike hosts one ds4 `AgentRuntime` through Pax 0.79.0. It keeps ds4 native 
 - `fake_runtime.py` supplies deterministic native behavior for the terminal probe.
 - `../pax79/` contains the earlier bare-agent smoke test.
 
-The launcher disables background session naming. It also uses `--minimal` to exclude Pax compaction, background tasks, web sessions, and code mode. These limits prevent concurrent agents from sharing one native ds4 session.
+The launcher disables background session naming and sets both `run.code_mode=false` and `run.speculative_code_mode=false`. It also uses `--minimal` to exclude Pax compaction, background tasks, and web sessions. These limits prevent concurrent agents from sharing one native ds4 session.
 
 ## Bare-agent smoke test
 
