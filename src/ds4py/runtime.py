@@ -492,6 +492,12 @@ class AgentRuntime:
         """Release the host task registered for the completed plugin turn."""
         self._host_caller = None
 
+    def _require_host_conversation(self, conversation_id: str | None) -> None:
+        if conversation_id != self._session.id:
+            raise EngineError(
+                f"hosted conversation {conversation_id!r} does not match adopted session {self._session.id!r}"
+            )
+
     def hosted_capabilities(self, store: StepStore) -> list[AbstractCapability]:
         """Wrap a host-driven agent run with the normal runtime lifecycle and one recorder."""
         return [
@@ -525,6 +531,7 @@ class AgentRuntime:
         caller: asyncio.Task[object] | None,
     ) -> AgentRunResult[object]:
         """Apply runtime bookkeeping without replacing a host's agent-loop arguments."""
+        self._require_host_conversation(ctx.conversation_id)
         activity = self._claim_activity("run", caller)
         self._interrupted = False
         self._status = "running"

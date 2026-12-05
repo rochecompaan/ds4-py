@@ -50,6 +50,36 @@ def test_hosted_run_adopts_history_and_records_once(tmp_path: Path) -> None:
             asyncio.run(runtime.close())
 
 
+def test_hosted_run_rejects_unadopted_conversation_before_native_write(tmp_path: Path) -> None:
+    """An idle runtime must not let a background child write through its parent's native identity."""
+    with fake_engine(script=scripted_rounds("must not run")) as engine:
+        runtime = AgentRuntime(make_model(engine), project_dir(tmp_path))
+        host_store = FileStepStore(tmp_path / "host-steps")
+        events = []
+        runtime.model.session.on_event(events.append)
+
+        async def scenario() -> None:
+            with pytest.raises(EngineError, match="does not match adopted session"):
+                await runtime.components.agent.run(
+                    "background work",
+                    message_history=runtime.messages,
+                    conversation_id="unadopted-child",
+                    run_id="wrong-id-run",
+                    capabilities=runtime.hosted_capabilities(host_store),
+                )
+
+            assert runtime.session_id != "unadopted-child"
+            assert runtime.status == "idle"
+            assert runtime.model.session.transcript.tokens == ()
+            assert events == []
+            assert await host_store.latest_snapshot(run_id="wrong-id-run") is None
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
 def test_hosted_image_input_preserves_ds4_vision_refusal(tmp_path: Path) -> None:
     """Pax can accept image input, but ds4 must keep its explicit pre-M5 refusal and avoid native writes."""
     with fake_engine(script=scripted_rounds("unused")) as engine:

@@ -22,16 +22,23 @@ from pydantic_ai_pax.plugins import (
     SessionEnd,
     SessionStart,
     TurnEnd,
+    TurnOutcome,
     TurnStart,
     load_plugin,
 )
+from pydantic_ai_pax.runtime.forks import Forks
 from rich.console import Console
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tests/agent"), str(ROOT / "tests/engine"), str(Path(__file__).parent)]
 
 from plugin import DS4Plugin
-from test_runtime import BlockingModel, fake_engine, project_dir, scripted_rounds
+from test_runtime import (  # ty: ignore[unresolved-import] - The probe adds its test-helper paths above.
+    BlockingModel,
+    fake_engine,
+    project_dir,
+    scripted_rounds,
+)
 
 from ds4py import ThinkMode
 from ds4py.engine.sampling import SamplingPolicy
@@ -39,7 +46,10 @@ from ds4py.runtime import AgentRuntime
 from ds4py.store import SessionStore
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from pydantic_ai import AgentRunResult
+    from pydantic_ai.messages import ModelMessage
     from pydantic_ai_pax.plugins import LoadedPlugin
 
 
@@ -57,7 +67,11 @@ def make_runtime(project: Path, store: SessionStore, *texts: str) -> tuple[Agent
     return AgentRuntime(model, project, store=store), model
 
 
-async def start_plugin(runtime: AgentRuntime, session: Session[None, object], project: Path) -> LoadedPlugin[None]:
+def native_saves(store: SessionStore, session_id: str) -> list[str]:
+    return sorted(path.name for path in store.session_dir(session_id).glob("*.save-*"))
+
+
+async def start_plugin(runtime: AgentRuntime, session: Session[None, str], project: Path) -> LoadedPlugin[None]:
     DS4Plugin.runtime_override = runtime
     host = PluginHost(
         name="ds4-issue-48",
@@ -80,7 +94,7 @@ async def start_turn(loaded: LoadedPlugin[None], text: str) -> None:
 
 
 async def finish_turn(
-    loaded: LoadedPlugin[None], text: str, result: AgentRunResult[object], outcome: str = "completed"
+    loaded: LoadedPlugin[None], text: str, result: AgentRunResult[str] | None, outcome: TurnOutcome = "completed"
 ) -> None:
     await loaded.dispatch(TurnEnd(text=text, outcome=outcome, result=result))
 
@@ -130,6 +144,35 @@ async def main() -> None:
     saved_tokens = runtime.model.session.transcript.tokens
     store.find(first_id)
     print(f"first turn: output={first.output!r}, deltas={len(deltas)}, run={first.run_id}")
+
+    parent_saves = native_saves(store, first_id)
+
+    async def spawn_child(model: str | None, history: Sequence[ModelMessage]) -> Session[None, str]:
+        child = Session(
+            Agent(),
+            deps=None,
+            conversations=conversations,
+            workspace=project,
+            message_history=history,
+        )
+        child.model = model or "ds4:current"
+        child.resolve_model = session.resolve_model
+        child.plugins = loaded.capabilities
+        return child
+
+    forks = Forks(
+        console=Console(force_terminal=False, color_system=None),
+        history=lambda: session.messages,
+        spawn=spawn_child,
+        fire=loaded.dispatch,
+    )
+    await forks.start("background fork")
+    [background] = forks.records
+    await asyncio.wait_for(background.task, timeout=10)
+    assert background.status == "failed", "background fork ran against the parent's adopted native identity"
+    assert native_saves(store, first_id) == parent_saves, "rejected background fork replaced the parent native save"
+    assert runtime.session_id == first_id
+    print("background /fork PROMPT: rejected before native dispatch; parent save unchanged")
 
     await session.clear()
     assert session.conversation_id != first_id
