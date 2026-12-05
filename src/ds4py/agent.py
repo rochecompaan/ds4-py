@@ -45,6 +45,7 @@ class AgentComponents:
     agent: Agent
     components: list[AbstractCapability]
     compactor: LLMCompaction
+    instructions: str
 
 
 def build_agent_components(  # noqa: PLR0913 - Agent composition mirrors the runtime feature set.
@@ -129,4 +130,9 @@ def build_agent_components(  # noqa: PLR0913 - Agent composition mirrors the run
         "capabilities": components,
         "instructions": system if system is not None else default_instructions,
     }
-    return AgentComponents(agent=Agent(model, **options), components=components, compactor=compactor)
+    return AgentComponents(
+        agent=Agent(model, **options),
+        components=components,
+        compactor=compactor,
+        instructions=options["instructions"],
+    )

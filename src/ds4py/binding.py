@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, cast
@@ -184,7 +184,32 @@ class MessageBinder:
                 matches = recoverable.get(_key_recovery_hash(candidate), [])
                 if len(matches) == 1:
                     index = matches[0]
-            if index is not None and _content_hash(candidate) != self._records[index].content_hash:
+            bound_message = self._bound_messages[index] if index is not None else None
+            request_bookkeeping = (
+                index is not None
+                and isinstance(candidate, ModelRequest)
+                and isinstance(bound_message, ModelRequest)
+                and _key_recovery_hash(candidate) == _key_recovery_hash(bound_message)
+            )
+            if request_bookkeeping:
+                # 2.79 materializes instruction baselines after the request and
+                # drops application metadata on that copy. Keep the exact bound
+                # instructions that produced native tokens, but retain the new parts.
+                adopted_candidate = deepcopy(bound_message)
+                adopted_candidate.parts = deepcopy(candidate.parts)
+                metadata = dict(bound_message.metadata or {})
+                metadata.update(candidate.metadata or {})
+                metadata[DS4_KEY] = self._records[index].key
+                adopted_candidate.metadata = metadata
+                record = self._records[index]
+                if not (
+                    _content_hash(adopted_candidate) == record.content_hash and bound_message.parts == candidate.parts
+                ):
+                    self._bound_messages[index] = deepcopy(adopted_candidate)
+                    content_hash = _content_hash(adopted_candidate)
+                    self.session.history.annotate_range(record.start, record.end, {"content_hash": content_hash})
+                    self._records[index] = replace(record, content_hash=content_hash)
+            elif index is not None and _content_hash(candidate) != self._records[index].content_hash:
                 adopted_candidate = deepcopy(self._bound_messages[index])
             elif index is not None:
                 sampled = (self._bound_messages[index].metadata or {}).get(DS4_SAMPLED)

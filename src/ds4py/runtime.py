@@ -12,7 +12,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, Literal, TypedDict, override
+from typing import TYPE_CHECKING, BinaryIO, Literal, TypedDict, cast, override
 from uuid import uuid4
 
 from pydantic_ai.capabilities import AbstractCapability
@@ -28,6 +28,7 @@ from pydantic_ai_harness.step_persistence import (
     ContinuableSnapshot,
     FileStepStore,
     StepPersistence,
+    StepStore,
 )
 from pydantic_ai_harness.step_persistence import (
     RunRecord as StepRunRecord,
@@ -44,6 +45,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Sequence
 
     from pydantic_ai import AgentRunResult
+    from pydantic_ai.capabilities.abstract import WrapRunHandler
     from pydantic_ai.models import ModelRequestContext
     from pydantic_ai.tools import RunContext
 
@@ -96,7 +98,7 @@ _REJECTIONS: _ActivityRejection = {
 
 @dataclass(frozen=True)
 class _Activity:
-    task: asyncio.Task[object]
+    task: asyncio.Task[object] | None
     done: asyncio.Future[None]
     kind: _ActivityKind
 
@@ -160,6 +162,34 @@ class _ModelStepTrace(AbstractCapability):
         return request_context
 
 
+class _HostedRun(AbstractCapability):
+    """Run AgentRuntime bookkeeping around a host-owned agent invocation."""
+
+    def __init__(
+        self,
+        runtime: AgentRuntime,
+        store: StepStore,
+        caller: asyncio.Task[object] | None = None,
+    ) -> None:
+        self._runtime = runtime
+        self._store = store
+        self._caller = caller
+
+    @override
+    async def for_run(self, ctx: RunContext[object]) -> AbstractCapability[object]:
+        """Carry an explicitly registered host caller without capturing an internal setup task."""
+        return _HostedRun(self._runtime, self._store, self._runtime._host_caller)
+
+    @override
+    async def wrap_run(
+        self,
+        ctx: RunContext[object],
+        *,
+        handler: WrapRunHandler,
+    ) -> AgentRunResult[object]:
+        return await self._runtime._run_hosted(ctx, self._store, handler, self._caller)
+
+
 class AgentRuntime:
     """One project session driven by one installed engine.
 
@@ -206,6 +236,7 @@ class AgentRuntime:
         self._status = "idle"
         self._closed = False
         self._active: _Activity | None = None
+        self._host_caller: asyncio.Task[object] | None = None
         self._interrupted = False
         self._trace_failure: OSError | None = None
         self._request_limit = request_limit
@@ -310,13 +341,14 @@ class AgentRuntime:
         if (reason := self._rejection(allow_run=True)) is not None:
             raise EngineError(reason)
 
-    def _claim_activity(self, kind: Literal["run", "compact"]) -> _Activity:
+    def _claim_activity(
+        self,
+        kind: Literal["run", "compact"],
+        task: asyncio.Task[object] | None = None,
+    ) -> _Activity:
         """Claim the one activity slot; any active activity rejects."""
         if (reason := self._rejection()) is not None:
             raise EngineError(reason)
-        task = asyncio.current_task()
-        if task is None:
-            raise AssertionError("runtime activities require an asyncio task")
         activity = _Activity(task, asyncio.get_running_loop().create_future(), kind)
         self._active = activity
         return activity
@@ -328,7 +360,8 @@ class AgentRuntime:
 
     def _cancel_activity(self, activity: _Activity) -> None:
         self._session.cancel()
-        activity.task.cancel()
+        if activity.task is not None:
+            activity.task.cancel()
 
     def _step_store(self, session_id: str) -> FileStepStore:
         return FileStepStore(self.store.session_dir(session_id) / "steps")
@@ -375,10 +408,10 @@ class AgentRuntime:
             # worker event after reconcile_round() cleared it.
             await await_retained(activity.done)
 
-    async def _latest(self, run_id: str) -> ContinuableSnapshot | None:
+    async def _latest(self, run_id: str, store: StepStore | None = None) -> ContinuableSnapshot | None:
         """Return the newest snapshot; propagate storage failures to the run."""
-        holder = self._holder()
-        return await holder.current.latest_snapshot(
+        selected = self._holder().current if store is None else store
+        return await selected.latest_snapshot(
             run_id=run_id,
             include_interrupted=True,
         )
@@ -390,6 +423,7 @@ class AgentRuntime:
         snapshot: ContinuableSnapshot | None = None,
         *,
         failed: bool = False,
+        store: StepStore | None = None,
     ) -> None:
         """Adopt canonical keys and keep the terminal harness snapshot exact."""
         if failed:
@@ -398,11 +432,12 @@ class AgentRuntime:
             self._messages = self.model.binder.adopt(messages)
         self._context_owner.adopt_history(self._messages)
         if snapshot is None:
-            snapshot = await self._latest(run_id)
+            snapshot = await self._latest(run_id, store)
         if snapshot is not None:
             snapshot.messages = deepcopy(self._messages)
             snapshot.idempotency_key = None
-            await self._holder().current.save_snapshot(snapshot)
+            selected = self._holder().current if store is None else store
+            await selected.save_snapshot(snapshot)
 
     async def _fail(
         self,
@@ -411,18 +446,20 @@ class AgentRuntime:
         error: BaseException | None,
         *,
         persist: bool = True,
+        store: StepStore | None = None,
     ) -> None:
         self._status = status
         persistence_error = None
         if persist:
             try:
-                snapshot = await self._latest(run_id)
+                snapshot = await self._latest(run_id, store)
                 if snapshot is not None:
                     await self._adopt_history(
                         run_id,
                         _bindable(list(snapshot.messages)),
                         snapshot=snapshot,
                         failed=True,
+                        store=store,
                     )
                     self._note_title()
             except Exception as caught:  # noqa: BLE001 - preserve and report both failures
@@ -440,64 +477,107 @@ class AgentRuntime:
     def _history_for_harness(self) -> list[ModelMessage]:
         return self._context_owner.history_for_harness(self._messages)
 
+    def begin_hosted_turn(self) -> None:
+        """Register the outer host task that a plugin turn must cancel.
+
+        Adapters exposing ``components.agent`` directly must bracket every prompt
+        with this method and ``end_hosted_turn``. Without registration, cancellation
+        signals native work but cannot interrupt the outer ``Agent.run`` await.
+        """
+        self._host_caller = asyncio.current_task()
+        if self._host_caller is None:
+            raise AssertionError("hosted turns require an asyncio task")
+
+    def end_hosted_turn(self) -> None:
+        """Release the host task registered for the completed plugin turn."""
+        self._host_caller = None
+
+    def _require_host_conversation(self, conversation_id: str | None) -> None:
+        if conversation_id != self._session.id:
+            raise EngineError(
+                f"hosted conversation {conversation_id!r} does not match adopted session {self._session.id!r}"
+            )
+
+    def hosted_capabilities(self, store: StepStore) -> list[AbstractCapability]:
+        """Wrap a host-driven agent run with the normal runtime lifecycle and one recorder."""
+        return [
+            _HostedRun(self, store),
+            # Stash the canonical list before the first request, including
+            # reserve commits followed by errors.
+            StepPersistence(store=store, capture_frontier=True),
+            _ModelStepTrace(self._session),
+        ]
+
     async def run(self, prompt: str) -> AgentRunResult[object]:
         """Run one prompt as one harness run and record its terminal status."""
-        activity = self._claim_activity("run")
+        self.begin_hosted_turn()
+        try:
+            return await self._agent.run(
+                prompt,
+                message_history=self._history_for_harness(),
+                conversation_id=self._session.id,
+                run_id=uuid4().hex,
+                usage_limits=UsageLimits(request_limit=self._request_limit),
+                capabilities=self.hosted_capabilities(self._holder().current),
+            )
+        finally:
+            self.end_hosted_turn()
+
+    async def _run_hosted(
+        self,
+        ctx: RunContext[object],
+        store: StepStore,
+        handler: WrapRunHandler,
+        caller: asyncio.Task[object] | None,
+    ) -> AgentRunResult[object]:
+        """Apply runtime bookkeeping without replacing a host's agent-loop arguments."""
+        self._require_host_conversation(ctx.conversation_id)
+        activity = self._claim_activity("run", caller)
         self._interrupted = False
         self._status = "running"
-        run_id = uuid4().hex
+        run_id = ctx.run_id or uuid4().hex
         try:
             if self._record is not None:
                 self._record.failure = None
             self._trace_failure = None
             self._session.emit("run_start", run_id=run_id)
-            holder = self._holder()
             try:
-                result = await self._agent.run(
-                    prompt,
-                    message_history=self._history_for_harness(),
-                    conversation_id=self._session.id,
-                    run_id=run_id,
-                    usage_limits=UsageLimits(request_limit=self._request_limit),
-                    capabilities=[
-                        # Stash the current canonical list before the first
-                        # request, including reserve commits followed by errors.
-                        StepPersistence(store=holder.current, capture_frontier=True),
-                        _ModelStepTrace(self._session),
-                    ],
-                )
+                result = cast("AgentRunResult[object]", await handler())
             except asyncio.CancelledError:
-                await self._fail(run_id, "interrupted", None)
+                await self._fail(run_id, "interrupted", None, store=store)
                 raise
             except BaseException as error:
                 await self._fail(
                     run_id,
                     "interrupted" if self._interrupted else "error",  # ty: ignore[redundant-condition-strict]  # Cancellation can set this during await.
                     error,
+                    store=store,
                 )
                 raise
             try:
-                await self._adopt_history(run_id, list(result.all_messages()))
+                await self._adopt_history(run_id, list(result.all_messages()), store=store)
+                # No public API replaces host history; keep Pax serialization on the canonical native-binding view.
+                result._state.message_history = deepcopy(self._messages)
             except asyncio.CancelledError:
-                await self._fail(run_id, "interrupted", None, persist=False)
+                await self._fail(run_id, "interrupted", None, persist=False, store=store)
                 raise
             except BaseException as error:
-                await self._fail(run_id, "error", error, persist=False)
+                await self._fail(run_id, "error", error, persist=False, store=store)
                 raise
             if self._trace_failure is not None:
                 failure = self._trace_failure
-                await self._fail(run_id, "error", failure)
+                await self._fail(run_id, "error", failure, store=store)
                 raise EngineError(f"prefill trace failed: {failure}") from failure
             self._note_title()
             if self._record is not None and self._record.failure is not None:
                 failure = self._record.failure
-                await self._fail(run_id, "error", failure)
+                await self._fail(run_id, "error", failure, store=store)
                 raise EngineError(f"run record failed: {failure}") from failure
             if self._record is not None:
                 try:
                     self._record.write_run_end(run_id=run_id, status="success")
                 except OSError as failure:
-                    await self._fail(run_id, "error", failure)
+                    await self._fail(run_id, "error", failure, store=store)
                     raise EngineError(f"run record failed: {failure}") from failure
             self._status = "success"
             self._session.emit("run_end", run_id=run_id, status="success")
@@ -505,9 +585,58 @@ class AgentRuntime:
         finally:
             self._release_activity(activity)
 
+    async def adopt_host_conversation(self, conversation_id: str, messages: Sequence[ModelMessage]) -> None:
+        """Align native identity with a host's new or resumed conversation.
+
+        A matching ds4 save restores native KV. Otherwise the next request renders
+        the host history fresh; an empty host history starts with empty native state.
+        """
+        self._require_open()
+        await self._stop_active()
+        host_messages = list(messages)
+        if conversation_id == self._session.id and self._messages == host_messages:
+            return
+        if conversation_id != self._session.id and host_messages:
+            try:
+                record, _record_path = self.store.find(conversation_id)
+                snapshot = await self._save_snapshot(record)
+                if list(snapshot.messages) == host_messages:
+                    await self.switch(record.session_id)
+                    return
+            except StoreError:
+                pass
+
+        session_dir = self.store.session_dir(conversation_id)
+        if self._identity_hooks_configured:
+            self._before_identity()
+        elif self._record is not None:
+            self._record.relocate(session_dir / "events.jsonl")
+
+        def reset() -> None:
+            if self._identity_hooks_configured and self._record is not None:
+                self._record.relocate(session_dir / "events.jsonl")
+            self._session._reset()
+            self.model.binder.forget()
+            self._messages = host_messages
+            self._title = ""
+            self._created_at = self._timestamp()
+            self._context_owner.restore_state(self._messages)
+            if self._notes is not None:
+                self._notes.sync_from_segments(())
+
+        self._session.switch(conversation_id, restore=reset)
+        if self._identity_hooks_configured:
+            try:
+                self._after_identity()
+            except BaseException:
+                self._status = "error"
+                raise
+        self._status = "idle"
+        self._note_title()
+
     async def compact(self) -> CompactionResult:
         """Compact the owned history in place while idle, using the concrete owner."""
-        activity = self._claim_activity("compact")
+        activity = self._claim_activity("compact", asyncio.current_task())
         try:
             return await self.components.compactor.compact_messages(self._messages, reason="manual")
         finally:
@@ -658,13 +787,8 @@ class AgentRuntime:
         self._created_at = record.created_at
         self._status = "error"
 
-    async def switch(self, session_prefix: str) -> SaveRecord:
-        """Adopt a saved session: load its KV, or render its snapshot fresh."""
-        self._require_open()
-        await self._stop_active()
-        record, _record_path = self.store.find(session_prefix)
-        self.store.validate_for_engine(record, self._session.engine.info)
-        session_dir = self.store.session_dir(record.session_id)
+    async def _save_snapshot(self, record: SaveRecord) -> ContinuableSnapshot:
+        """Read the exact snapshot named by a save record."""
         snapshots = await self._step_store(record.session_id).list_snapshots(
             run_id=record.run_id,
             include_interrupted=True,
@@ -674,10 +798,21 @@ class AgentRuntime:
             None,
         )
         if snapshot is None:
+            session_dir = self.store.session_dir(record.session_id)
             raise StoreError(
                 f"{session_dir}: the save record names snapshot {record.run_id} "
                 f"step {record.step_index}, which is missing"
             )
+        return snapshot
+
+    async def switch(self, session_prefix: str) -> SaveRecord:
+        """Adopt a saved session: load its KV, or render its snapshot fresh."""
+        self._require_open()
+        await self._stop_active()
+        record, _record_path = self.store.find(session_prefix)
+        self.store.validate_for_engine(record, self._session.engine.info)
+        session_dir = self.store.session_dir(record.session_id)
+        snapshot = await self._save_snapshot(record)
         plan = plan_restore(record, session_dir, self.store)
         owner = self._context_owner
         case, frontier = prepare_restore_case(
