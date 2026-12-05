@@ -2,7 +2,7 @@ from copy import deepcopy
 from typing import cast
 
 import pytest
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import ModelRequest, ModelResponse, RetryFeedbackPart, RetryInfo, TextPart, UserPromptPart
 
 from ds4py.binding_provenance import (
     PreparedRequestViewProvenance,
@@ -88,6 +88,15 @@ def test_public_hash_and_validator_are_canonical_operations() -> None:
     assert message_content_hash(message) == _content_hash(message)
     assert message_content_hash(message) != message_content_hash(_request("changed", "key"))
     assert validate_messages([message]) is None
+
+
+def test_retry_feedback_content_changes_public_hash() -> None:
+    retry = RetryInfo("model_retry", attempt=1)
+    first = ModelRequest([RetryFeedbackPart("first failure", retry=retry)])
+    second = ModelRequest([RetryFeedbackPart("second failure", retry=retry)])
+
+    assert validate_messages([first, second]) is None
+    assert message_content_hash(first) != message_content_hash(second)
 
 
 def test_arbitrary_additional_canonical_messages_are_valid() -> None:

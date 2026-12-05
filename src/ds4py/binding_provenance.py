@@ -145,6 +145,8 @@ def _projection(message: ModelMessage) -> _MessageProjection:
                     "id": part["tool_call_id"],
                 }
             )
+        elif kind == "retry-feedback":
+            projected["parts"].append({"kind": kind, "content": stable_text(_json_safe_content(part["content"]))})
     return projected
 
 
