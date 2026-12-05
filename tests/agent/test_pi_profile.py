@@ -163,15 +163,23 @@ def test_pi_system_override_wins(tmp_path: Path) -> None:
     assert first.instructions == expected_composed_instructions("custom rules")
 
 
-@pytest.mark.parametrize(
-    ("offset", "shown", "hidden"), [(0, "line-1", "line-2"), (1, "line-1", "line-2"), (2, "line-2", "line-1")]
-)
+@pytest.mark.parametrize(("offset", "shown", "hidden"), [(1, "line-1", "line-2"), (2, "line-2", "line-1")])
 def test_pi_read_offset_conversion(tmp_path: Path, offset: int, shown: str, hidden: str) -> None:
     (tmp_path / "lines.txt").write_text("line-1\nline-2\n")
     result, _ = run_profile(tmp_path, [("read", {"path": "lines.txt", "offset": offset, "limit": 1})])
     content = returns(result)[0]
     assert shown in content
     assert hidden not in content
+
+
+@pytest.mark.parametrize("offset", [0, -1])
+def test_pi_read_rejects_offsets_below_one(tmp_path: Path, offset: int) -> None:
+    (tmp_path / "lines.txt").write_text("line-1\nline-2\n")
+    result, _ = run_profile(tmp_path, [("read", {"path": "lines.txt", "offset": offset, "limit": 1})])
+
+    [retry] = retries(result)
+    assert retry.content == "offset must be at least 1"
+    assert returns(result) == []
 
 
 def test_pi_read_defaults_to_2000_lines(tmp_path: Path) -> None:
