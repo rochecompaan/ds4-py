@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pydantic_ai import Agent
-from pydantic_ai.messages import PartDeltaEvent, ThinkingPartDelta
+from pydantic_ai.messages import BinaryContent, PartDeltaEvent, ThinkingPartDelta, UserPromptPart
 from pydantic_ai_harness.step_persistence import StepPersistence
 from pydantic_ai_harness.step_persistence.conversations import SqliteSessionStore
 from pydantic_ai_pax import Session
@@ -42,6 +42,7 @@ from test_runtime import (  # ty: ignore[unresolved-import] - The probe adds its
 
 from ds4py import ThinkMode
 from ds4py.engine.sampling import SamplingPolicy
+from ds4py.errors import EngineError
 from ds4py.runtime import AgentRuntime
 from ds4py.store import SessionStore
 
@@ -71,6 +72,14 @@ def native_saves(store: SessionStore, session_id: str) -> list[str]:
     return sorted(path.name for path in store.session_dir(session_id).glob("*.save-*"))
 
 
+def has_unsupported_image_input(messages: Sequence[ModelMessage]) -> bool:
+    return any(
+        isinstance(part, UserPromptPart) and not isinstance(part.content, str)
+        for message in messages
+        for part in message.parts
+    )
+
+
 async def start_plugin(runtime: AgentRuntime, session: Session[None, str], project: Path) -> LoadedPlugin[None]:
     DS4Plugin.runtime_override = runtime
     host = PluginHost(
@@ -97,6 +106,73 @@ async def finish_turn(
     loaded: LoadedPlugin[None], text: str, result: AgentRunResult[str] | None, outcome: TurnOutcome = "completed"
 ) -> None:
     await loaded.dispatch(TurnEnd(text=text, outcome=outcome, result=result))
+
+
+async def fail_turn(loaded: LoadedPlugin[None], text: str, error: BaseException) -> None:
+    await loaded.dispatch(TurnEnd(text=text, outcome="failed", error=error))
+
+
+async def probe_rejected_image(root: Path) -> None:
+    root.mkdir(parents=True)
+    project = project_dir(root)
+    store = SessionStore(root / "ds4-home")
+    conversations = SqliteSessionStore(database=root / "sessions.db")
+    runtime, _ = make_runtime(project, store, "before thought</think>before image", "after thought</think>after image")
+    session = Session(Agent(), deps=None, conversations=conversations, workspace=project)
+    loaded = await start_plugin(runtime, session, project)
+    try:
+        await start_turn(loaded, "before image")
+        before = await session.prompt("before image")
+        await finish_turn(loaded, "before image", before)
+        accepted = session.messages
+        accepted_tokens = runtime.model.session.transcript.tokens
+        accepted_saves = native_saves(store, session.conversation_id)
+
+        image = BinaryContent(data=b"png", media_type="image/png")
+        rejection: EngineError | None = None
+        await start_turn(loaded, "look")
+        try:
+            await session.prompt("look", images=[image])
+        except EngineError as error:
+            rejection = error
+            await fail_turn(loaded, "look", error)
+            print(f"visible image refusal: {error}")
+        else:
+            raise AssertionError("image submission unexpectedly succeeded")
+        assert rejection is not None
+        assert str(rejection) == "image input requires M5 vision support"
+        assert runtime.model.session.transcript.tokens == accepted_tokens
+        assert native_saves(store, session.conversation_id) == accepted_saves
+
+        await start_turn(loaded, "after image")
+        try:
+            after = await session.prompt("after image")
+        except EngineError as error:
+            await fail_turn(loaded, "after image", error)
+            raise AssertionError("text after a rejected image failed") from error
+        await finish_turn(loaded, "after image", after)
+        assert after.output == "after image"
+        assert session.messages[: len(accepted)] == accepted
+        assert not has_unsupported_image_input(session.messages)
+        resumed_id = session.conversation_id
+    finally:
+        await loaded.dispatch(SessionEnd(reason="exit"))
+        runtime.model.session.engine.close()
+
+    restored, _ = make_runtime(project, store, "resume thought</think>after resume")
+    resumed = Session(Agent(), deps=None, conversations=conversations, workspace=project)
+    await resumed.resume(resumed_id, record=False)
+    restored_loaded = await start_plugin(restored, resumed, project)
+    try:
+        assert not has_unsupported_image_input(resumed.messages)
+        await start_turn(restored_loaded, "after resume")
+        continued = await resumed.prompt("after resume")
+        await finish_turn(restored_loaded, "after resume", continued)
+        assert continued.output == "after resume"
+    finally:
+        await restored_loaded.dispatch(SessionEnd(reason="exit"))
+        restored.model.session.engine.close()
+    print("rejected image: removed from persistent host head; later text and fresh resume passed")
 
 
 async def main() -> None:
@@ -251,6 +327,8 @@ async def main() -> None:
     await restored_loaded.dispatch(SessionEnd(reason="exit"))
     restored.model.session.engine.close()
     print("fresh-runtime resume: restored KV prefix and generated the next turn")
+
+    await probe_rejected_image(root / "rejected-image")
     print("FULL PLUGIN PROBE PASSED")
 
 
