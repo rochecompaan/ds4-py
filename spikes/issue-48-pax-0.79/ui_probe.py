@@ -154,7 +154,6 @@ def fresh_resume(session_id: str) -> None:
         env={
             **os.environ,
             "DS4_FAKE_ENGINE": "1",
-            "DS4_FAKE_RESUME": "1",
             "DS4_PROJECT_DIR": str(PROJECT),
             "DS4_PAX_HOME": str(PAX_HOME),
         },

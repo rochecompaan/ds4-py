@@ -15,7 +15,7 @@ from ds4py.runtime import AgentRuntime
 from ds4py.store import SessionStore
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
     from pathlib import Path
 
 READ_HELLO = "<tool_call><function=read_file><parameter=path>hello.txt</parameter></function></tool_call>"
@@ -36,8 +36,10 @@ class ScriptedRounds:
         return tokens[len(generated)] if len(generated) < len(tokens) else FAKE_EOS
 
 
-def build_runtime(project_dir: Path, *rounds: str, think: ThinkMode = ThinkMode.NONE) -> AgentRuntime:
-    """Build a complete runtime whose native rounds require no model files."""
+def build_runtime(
+    project_dir: Path, *rounds: str, think: ThinkMode = ThinkMode.NONE
+) -> tuple[AgentRuntime, Callable[[], None]]:
+    """Build a runtime and engine closer whose native rounds require no model files."""
     info = replace(
         FakeNative()._info,
         name="pax79-spike",
@@ -49,4 +51,5 @@ def build_runtime(project_dir: Path, *rounds: str, think: ThinkMode = ThinkMode.
     native = FakeNative(info=info, script=ScriptedRounds(*rounds))
     engine = ds4py.open("spike.gguf", ctx=65536, think=think, native=native)
     model = DS4Model(engine.session(), sampling=SamplingPolicy(seed=1))
-    return AgentRuntime(model, project_dir, store=SessionStore(project_dir / ".ds4-spike-home"))
+    runtime = AgentRuntime(model, project_dir, store=SessionStore(project_dir / ".ds4-spike-home"))
+    return runtime, engine.close
