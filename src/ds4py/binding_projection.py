@@ -5,14 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from pydantic_ai.messages import (
-    ModelRequest,
-    ModelResponse,
-    RetryFeedbackPart,
-    ToolReturnPart,
-)
+from pydantic_ai.messages import ModelRequest, ModelResponse
 
-from ds4py._pydantic_ai_compat import is_legacy_retry_prompt
+from ds4py._pydantic_ai_compat import is_framework_feedback
 from ds4py.binding_provenance import is_resident_message, message_content_hash
 from ds4py.engine.prompt import PromptBuilder
 from ds4py.errors import EngineError
@@ -102,9 +97,7 @@ def _canonical_key(message: ModelMessage) -> str:
 
 
 def _is_result(message: ModelMessage) -> bool:
-    return isinstance(message, ModelRequest) and any(
-        isinstance(part, (ToolReturnPart, RetryFeedbackPart)) or is_legacy_retry_prompt(part) for part in message.parts
-    )
+    return isinstance(message, ModelRequest) and any(is_framework_feedback(part) for part in message.parts)
 
 
 def _is_notice(message: ModelMessage) -> bool:

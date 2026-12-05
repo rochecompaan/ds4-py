@@ -6,10 +6,10 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from pydantic_ai.messages import ModelRequest, RetryFeedbackPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.messages import ModelRequest, UserPromptPart
 from pydantic_ai.models import _instruction_parts_of
 
-from ds4py._pydantic_ai_compat import is_legacy_retry_prompt
+from ds4py._pydantic_ai_compat import is_framework_feedback
 from ds4py.binding_provenance import BoundMessage, _validate, keyed_messages
 from ds4py.engine.prompt import PromptBuilder
 from ds4py.engine.transcript import Segment, Transcript, TranscriptReplacement, TranscriptView
@@ -30,7 +30,7 @@ type SavedNotes = tuple[tuple[str, tuple[tuple[str, str | None], ...]], ...]
 
 
 def _is_continuation(part: object) -> bool:
-    return isinstance(part, (ToolReturnPart, RetryFeedbackPart)) or is_legacy_retry_prompt(part)
+    return is_framework_feedback(part)
 
 
 def request_instructions(messages: Sequence[ModelMessage], params: ModelRequestParameters) -> str | None:

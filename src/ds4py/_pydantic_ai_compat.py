@@ -1,10 +1,11 @@
-"""Read legacy Pydantic AI retry parts without exposing deprecated classes."""
+"""Classify current feedback and read legacy retries without exposing deprecated classes."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Protocol, TypeIs, cast
 
 from pydantic_ai import messages as _messages
+from pydantic_ai.messages import RetryFeedbackPart, ToolReturnPart
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -27,6 +28,11 @@ def is_legacy_retry_prompt(value: object) -> TypeIs[LegacyRetryPromptPart]:
     return isinstance(part_kind, str) and part_kind == "retry-prompt"
 
 
+def is_framework_feedback(value: object) -> TypeIs[ToolReturnPart | RetryFeedbackPart | LegacyRetryPromptPart]:
+    """Match tool results and output retries that continue a model turn."""
+    return isinstance(value, (ToolReturnPart, RetryFeedbackPart)) or is_legacy_retry_prompt(value)
+
+
 def legacy_retry_prompt(
     content: str,
     *,
@@ -42,4 +48,4 @@ def legacy_retry_prompt(
     return cast("ModelRequestPart", part_type(content, **fields))
 
 
-__all__ = ["LegacyRetryPromptPart", "is_legacy_retry_prompt", "legacy_retry_prompt"]
+__all__ = ["LegacyRetryPromptPart", "is_framework_feedback", "is_legacy_retry_prompt", "legacy_retry_prompt"]

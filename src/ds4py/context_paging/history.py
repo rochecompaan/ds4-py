@@ -13,7 +13,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 
-from ds4py._pydantic_ai_compat import LegacyRetryPromptPart, is_legacy_retry_prompt
+from ds4py._pydantic_ai_compat import LegacyRetryPromptPart, is_framework_feedback, is_legacy_retry_prompt
 from ds4py.binding_provenance import is_resident_message, message_content_hash, validate_messages
 from ds4py.errors import EngineError
 from ds4py.message_metadata import DS4_KEY
@@ -76,7 +76,7 @@ class UserHistoryItem:
 
 @dataclass(frozen=True, slots=True)
 class ModelTurnHistoryItem:
-    """One response and all immediately following canonical tool results."""
+    """One response and all immediately following canonical framework feedback."""
 
     history_id: str
     sequence: int
@@ -134,7 +134,7 @@ def _result_parts(message: ModelRequest) -> list[tuple[int, ToolResultPart]]:
 
 
 def _is_result_message(message: ModelMessage) -> bool:
-    return isinstance(message, ModelRequest) and bool(_result_parts(message))
+    return isinstance(message, ModelRequest) and any(is_framework_feedback(part) for part in message.parts)
 
 
 def _response_interrupted(response: ModelResponse) -> bool:
