@@ -59,7 +59,7 @@ devenv shell
 uv run --frozen --extra agent python spikes/issue-48-pax-0.79/ui_probe.py
 ```
 
-The probe starts the real Pax UI with the fake native engine. It covers streaming, a native `write_file` round, `/new`, `/resume`, Escape interruption, and fresh-process resume. It writes its terminal transcript to `/tmp/ds4-pax-ui-probe.log`.
+The probe starts the real Pax UI with the fake native engine. Each run creates a fresh temporary workspace and isolated Pax configuration/state, shared by the parent and child probes, and explicitly trusts only that fixture workspace. It covers streaming, a native `write_file` round, `/new`, `/resume`, Escape interruption, and fresh-process resume. Cancellation checks read only the current run's fresh logs. The success line reports that run's terminal transcript path.
 
 A successful run ends with:
 

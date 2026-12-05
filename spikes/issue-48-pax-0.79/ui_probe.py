@@ -9,22 +9,20 @@ import select
 import signal
 import struct
 import subprocess
+import tempfile
 import termios
 import time
 from pathlib import Path
 
 SPIKE = Path(__file__).resolve().parent
 LAUNCHER = SPIKE / "run_pax.sh"
-PAX_HOME = Path("/tmp/ds4-pax-real-fake")
-PROJECT = Path("/tmp/ds4-pax-ui-project")
-TRANSCRIPT = Path("/tmp/ds4-pax-ui-probe.log")
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\].*?(?:\x07|\x1b\\)")
 
 
-def current_session_id() -> str:
+def current_session_id(pax_home: Path) -> str:
     """Read the newest native run start, which uses Pax's conversation UUID."""
     candidates = sorted(
-        (PAX_HOME / "ds4-native/sessions").glob("*/events.jsonl"),
+        (pax_home / "ds4-native/sessions").glob("*/events.jsonl"),
         key=lambda path: path.stat().st_mtime,
         reverse=True,
     )
@@ -36,19 +34,22 @@ def current_session_id() -> str:
     raise AssertionError("no native run_start found after the first Pax turn")
 
 
-def run_ui() -> str:
+def run_ui(root: Path) -> str:
+    pax_home = root / "pax-home"
+    project = root / "workspace"
+    transcript = root / "ui-probe.log"
+    project.mkdir(parents=True)
     env = {
         **os.environ,
         "DS4_FAKE_ENGINE": "1",
-        "DS4_PROJECT_DIR": str(PROJECT),
-        "DS4_PAX_HOME": str(PAX_HOME),
+        "DS4_PROJECT_DIR": str(project),
+        "DS4_PAX_HOME": str(pax_home),
         "TERM": "xterm-256color",
         "PYTHONUNBUFFERED": "1",
     }
-    (PROJECT / "pax-tool.txt").unlink(missing_ok=True)
     pid, fd = pty.fork()
     if pid == 0:
-        os.chdir(PROJECT)
+        os.chdir(project)
         os.execvpe(str(LAUNCHER), [str(LAUNCHER)], env)
 
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 110, 0, 0))
@@ -89,14 +90,16 @@ def run_ui() -> str:
         os.write(fd, text.encode())
 
     try:
+        expect(f"Trust {project}?", timeout=30)
+        send("y")
         expect("ready", timeout=30)
         expect("ds4:current", timeout=20)
         send("Write pax-tool.txt\r")
         expect("PAX")
         expect("PAX_TOOL_OK")
         expect("ready")
-        first_id = current_session_id()
-        assert (PROJECT / "pax-tool.txt").read_text() == "world"
+        first_id = current_session_id(pax_home)
+        assert (project / "pax-tool.txt").read_text() == "world"
         print("UI streaming and write_file tool: passed")
 
         send("/new\r")
@@ -116,7 +119,7 @@ def run_ui() -> str:
         time.sleep(2)
         send("slow please\r")
         deadline = time.monotonic() + 15
-        debug_log = PAX_HOME / "cancel-debug.log"
+        debug_log = pax_home / "cancel-debug.log"
         while time.monotonic() < deadline:
             if debug_log.exists() and "response=None" in debug_log.read_text():
                 break
@@ -134,12 +137,12 @@ def run_ui() -> str:
             done, status = os.waitpid(pid, os.WNOHANG)
             if done == pid:
                 assert os.waitstatus_to_exitcode(status) == 0
-                TRANSCRIPT.write_bytes(raw)
+                transcript.write_bytes(raw)
                 return first_id
             read_some(0.1)
         raise AssertionError("Pax did not exit")
     except BaseException:
-        TRANSCRIPT.write_bytes(raw)
+        transcript.write_bytes(raw)
         os.kill(pid, signal.SIGTERM)
         os.waitpid(pid, 0)
         raise
@@ -147,15 +150,16 @@ def run_ui() -> str:
         os.close(fd)
 
 
-def fresh_resume(session_id: str) -> None:
+def fresh_resume(session_id: str, root: Path) -> None:
+    project = root / "workspace"
     result = subprocess.run(
         [str(LAUNCHER), "--resume", session_id, "-p", "fresh process resume", "--output-format", "text"],
-        cwd=PROJECT,
+        cwd=project,
         env={
             **os.environ,
             "DS4_FAKE_ENGINE": "1",
-            "DS4_PROJECT_DIR": str(PROJECT),
-            "DS4_PAX_HOME": str(PAX_HOME),
+            "DS4_PROJECT_DIR": str(project),
+            "DS4_PAX_HOME": str(root / "pax-home"),
         },
         capture_output=True,
         text=True,
@@ -168,6 +172,7 @@ def fresh_resume(session_id: str) -> None:
 
 
 if __name__ == "__main__":
-    resumed = run_ui()
-    fresh_resume(resumed)
-    print(f"REAL PAX UI PROBE PASSED; transcript: {TRANSCRIPT}")
+    run_root = Path(tempfile.mkdtemp(prefix="ds4-pax-ui-probe-"))
+    resumed = run_ui(run_root)
+    fresh_resume(resumed, run_root)
+    print(f"REAL PAX UI PROBE PASSED; transcript: {run_root / 'ui-probe.log'}")
