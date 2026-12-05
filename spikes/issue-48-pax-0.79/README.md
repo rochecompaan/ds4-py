@@ -79,7 +79,17 @@ DS4_MODEL=/path/to/model.gguf DS4_LIB=/path/to/libds4.so \
 
 Use `DS4_PROJECT_DIR` to select a workspace. Use `DS4_BACKEND` or `DS4_CTX` for non-default engine settings. Pass Pax arguments such as `--resume` to the launcher.
 
-The native run is blocked in the recorded spike environment. The available `libds4.so` files do not expose the current `ds4_engine_is_mellum` ABI probe. This is a native prerequisite, not a Pax integration failure.
+### Recorded Bonsai CUDA smoke
+
+A live smoke test passed on an RTX 3090 with `DS4_BACKEND=cuda` and `DS4_CTX=16384`. It used the Bonsai tree at `satyrn-agent/.worktrees/bonsai-2-5-27b/.ds4/tree`, commit `2160d37b106e901b81ca3fc1659f2800bd4cab1d`, rebuilt for sm_86 with this checkout's `ds4py build`. The rebuild refreshed the ABI manifest; the optional `ds4_engine_is_mellum` probe is recorded as absent rather than missing from the manifest.
+
+The model was `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf` with SHA-256 `dd409ac8d8d5aad8f2ac9dc79291387801525bb63fab0c9a5a47133a41bf5fc9`. Three full-plugin prompts passed:
+
+1. A new headless session returned `PAX BONSAI LIVE OK`.
+2. `--continue` resumed that conversation and returned `42` for 17 plus 25.
+3. A second `--continue` used `write_file` and `read_file`, returned `BONSAI_TOOL_OK`, and created that exact file content.
+
+This is a live smoke test, not full native acceptance. Live cancellation, compaction, deterministic replay parity, and interactive terminal behavior remain unverified.
 
 ## Fake-native manual run
 

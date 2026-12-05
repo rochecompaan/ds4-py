@@ -2,13 +2,13 @@
 
 Date: 2026-12-05
 Issue: #48
-Status: Validated with Pax 0.79.0 and the ds4 fake native engine
+Status: Validated with Pax 0.79.0, fake-engine probes, and a Bonsai CUDA live smoke test
 
 ## Decision
 
 Proceed with a bounded Pax integration. Pax can own the terminal and conversation head while ds4 owns the native engine and its state. The full plugin passed the headless and terminal probes.
 
-This decision does not approve a full TUI migration. Live native-model inference remains unverified because the installed `libds4.so` files do not expose the current `ds4_engine_is_mellum` ABI probe. A current native build must pass the live checks before migration.
+This decision does not approve a full TUI migration. A Bonsai CUDA smoke test passed native startup, text generation, two fresh-process continuations, and a write/read tool round. Live cancellation, compaction, deterministic replay parity, and interactive terminal behavior still require validation before migration.
 
 ## Version compatibility
 
@@ -61,8 +61,8 @@ A completed Pax turn calls `runtime.save()`. This writes the native save record 
 | Startup | `run_plugin.py` and `ui_probe.py` | Plugin loaded `ds4:current` and completed a turn |
 | Streaming text | Headless and terminal probes | Pax received text deltas |
 | Streaming thinking | Headless probe | Pax received `ThinkingPartDelta` events |
-| Native tool calls | Terminal probe and portable agent suite | A real Pax `write_file` round created the requested file |
-| Images | `test_hosted_image_input_preserves_ds4_vision_refusal` | ds4 rejected input with the existing pre-M5 vision error before native writes |
+| Native tool calls | Terminal probe, portable agent suite, and Bonsai live smoke | Real Pax `write_file` and `read_file` calls created and returned the requested file |
+| Images | Hosted test and persistent-host probe | ds4 rejected input before native writes; Pax removed only the rejected submission, and later text plus fresh resume passed |
 | Cancellation | Hosted native test and terminal Escape probe | Native generation stopped and the runtime became `interrupted` |
 | Context-reserve compaction | Existing runtime and compaction suites through `_run_hosted()` | Native compaction and cancellation tests passed |
 | `/new` and `/clear` | Headless and terminal probes | Pax changed the UUID and ds4 cleared messages and native tokens |
@@ -73,8 +73,9 @@ A completed Pax turn calls `runtime.save()`. This writes the native save record 
 | Rewind | Truncated `Session.fork(message_count=1)` in the headless probe | Pax kept the truncated head and ds4 reset native state |
 | Foreground fork | Full `Session.fork()` in the headless probe | Pax copied history under a new UUID and ds4 reset native state |
 | Live tool-set changes | Resolved by initial configuration | Rebuild the Pax session after capability changes |
+| Live Bonsai CUDA smoke | Bonsai source `2160d37b106e901b81ca3fc1659f2800bd4cab1d`, RTX 3090/sm_86, 16K context | Three prompts passed: exact text, arithmetic after `--continue`, and write/read after another `--continue` |
 
-The portable suite contains 3,105 passing tests with 17 deselected tests. The deselected tests require native builds or live services. The static gate also passes.
+The portable suite contains 3,109 passing tests with 17 deselected tests. The deselected tests require native builds or live services. The static gate also passes.
 
 ## Disabled Pax features
 
@@ -86,7 +87,7 @@ Background fork execution remains disabled. The proven foreground fork copies ho
 
 ## Required follow-up work
 
-1. **Native live gate:** Build a current `libds4.so`. Run streaming, thinking, tool calls, cancellation, compaction, and fresh-process resume with a local model.
+1. **Remaining native live gate:** Run streaming, thinking, cancellation, compaction, and deterministic replay checks with a local model. The Bonsai smoke already covered native startup, text generation, fresh-process continuation, and tool calls.
 2. **Production launcher:** Move the spike plugin into a supported package entry point. Keep the isolated configuration and disabled-feature defaults.
 3. **Native commands and status:** Map ds4 compaction, context, interruption, token usage, and engine errors to Pax commands and status displays.
 4. **Capability reload:** Rebuild the Pax agent and native capabilities together after a tool-set change. Do not mutate only one side.
@@ -98,4 +99,4 @@ Background fork execution remains disabled. The proven foreground fork copies ho
 
 The spike does not add an HTTP proxy. It does not replace ds4 native compaction with Pax summarization. It does not support multiple live native sessions or background tasks on one engine.
 
-The probes use the fake native engine. They prove the Pax and Pydantic AI integration boundary, but they do not prove native inference quality or live replay parity.
+The automated probes use the fake native engine. They prove the Pax and Pydantic AI integration boundary. The separate Bonsai smoke proves basic live generation, continuation, and tool execution, but it does not prove inference quality, deterministic live replay parity, or the remaining native lifecycle cases.
