@@ -37,7 +37,7 @@ KV means the native model's key-value cache. A native save record links that cac
 
 `AgentRuntime.run()` delegates to `AgentRuntime._run_hosted()`. The adapter calls `runtime.components.agent` instead of keeping a second agent loop. Existing CLI and compaction behavior therefore uses the same integration path as Pax.
 
-`runtime.hosted_capabilities(store)` adds one Harness `StepPersistence` recorder for the host store. It also adds the run wrapper that synchronizes runtime status, messages, events, native usage, and failures. The caller must omit the runtime's ordinary persistence capability.
+`runtime.hosted_capabilities(store)` adds one Harness `StepPersistence` recorder for the host store. Pax persistence and ds4 `StepPersistence` have the same capability `id`, `store`, and `capture_frontier`; Pydantic AI merges same-ID capabilities field-by-field within a layer, and the persisted run/snapshot evidence shows one recorder's output rather than two desirable independent recorders. The hosted capabilities also add the run wrapper that synchronizes runtime status, messages, events, native usage, and failures. The caller must omit the runtime's ordinary persistence capability.
 
 `begin_hosted_turn()` registers the current outer task. `runtime.cancel()` signals native work and cancels that task. Native stream cleanup also handles direct cancellation of the outer Pax task and clears the worker cancellation flag.
 
