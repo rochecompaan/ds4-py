@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, Literal, override
 
-from fake_runtime import open_fake_runtime
 from pydantic import BaseModel
 from pydantic_ai import UserError
 from pydantic_ai.capabilities import AbstractCapability, AgentCapability, Instrumentation
@@ -82,6 +81,9 @@ class DS4Plugin(Plugin[DS4Settings]):
             self.runtime = self.runtime_override
             return
         if os.environ.get("DS4_FAKE_ENGINE") == "1":
+            # Native launches must not import the fake engine's test/pytest dependencies.
+            from fake_runtime import open_fake_runtime  # noqa: PLC0415
+
             self.runtime, self._close_engine = open_fake_runtime(self.host.workspace)
             return
         options = EngineOpenOptions(

@@ -26,6 +26,7 @@ The public `pydantic_ai.models.ModelRequestContext` import still works. The upgr
 
 - Pax owns terminal rendering, input, plugins, the conversation list, and the current conversation head.
 - Pydantic AI owns the agent loop and tool execution.
+- Under the Pax `coder` profile, Pax supplies filesystem, shell, edit/write, LSP, ask-user, skills, and truncation capabilities in place of ds4's `DS4FileSystem`, `DS4ShellJobs`, `AskUser`, `Shell`, `Skills`, and `ToolOutputLimits`; consequently ds4 edit-repair hints and session-scoped shell-job cleanup do not run under Pax.
 - `DS4Model` owns native parsing, sampled-token replay, and model streaming.
 - `AgentRuntime` owns session identity, native KV state, compaction, cancellation, and lifecycle state.
 - The Pax conversation UUID is also the ds4 session ID.
