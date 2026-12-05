@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from _helpers import expected_composed_instructions
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.tools import RunContext
@@ -148,8 +149,7 @@ def test_pi_instructions_name_only_the_four_tools(tmp_path: Path) -> None:
     result, _ = run_profile(tmp_path)
     first = result.all_messages()[0]
     assert isinstance(first, ModelRequest)
-    assert first.instructions is not None
-    assert first.instructions.startswith(PI_CODING_AGENT_INSTRUCTIONS)
+    assert first.instructions == expected_composed_instructions(PI_CODING_AGENT_INSTRUCTIONS)
     for name in ("read_file", "write_file", "edit_file", "run_command", "start_command"):
         assert name not in PI_CODING_AGENT_INSTRUCTIONS
     for name in ("read", "bash", "edit", "write"):
@@ -160,8 +160,7 @@ def test_pi_system_override_wins(tmp_path: Path) -> None:
     result, _ = run_profile(tmp_path, system="custom rules")
     first = result.all_messages()[0]
     assert isinstance(first, ModelRequest)
-    assert first.instructions is not None
-    assert first.instructions.startswith("custom rules")
+    assert first.instructions == expected_composed_instructions("custom rules")
 
 
 @pytest.mark.parametrize(
