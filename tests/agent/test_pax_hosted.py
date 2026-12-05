@@ -207,13 +207,13 @@ def test_adopt_missing_or_stale_native_save_forces_fresh_render(tmp_path: Path) 
     with fake_engine(script=scripted_rounds("saved answer")) as engine:
         runtime = AgentRuntime(make_model(engine), project, store=store)
 
-        async def save() -> tuple[str, list[ModelMessage]]:
+        async def save() -> tuple[str, list[ModelMessage], tuple[int, ...]]:
             await runtime.run("save this")
             await runtime.save()
-            return runtime.session_id, runtime.messages
+            return runtime.session_id, runtime.messages, runtime.model.session.transcript.tokens
 
         try:
-            session_id, saved_messages = asyncio.run(save())
+            session_id, saved_messages, saved_tokens = asyncio.run(save())
         finally:
             asyncio.run(runtime.close())
 
@@ -228,6 +228,44 @@ def test_adopt_missing_or_stale_native_save_forces_fresh_render(tmp_path: Path) 
 
         try:
             asyncio.run(stale())
+        finally:
+            asyncio.run(restored.close())
+
+    with fake_engine(script=scripted_rounds("fresh answer")) as engine:
+        restored = AgentRuntime(make_model(engine), project, store=store)
+
+        async def divergent_non_empty_head() -> None:
+            await restored.adopt_host_conversation(session_id, saved_messages)
+            assert restored.model.session.transcript.tokens == saved_tokens
+
+            transitions: list[str] = []
+            restored.on_event(
+                lambda event: transitions.append(event.kind),
+                kinds={"switching", "session_end", "session_start", "switched"},
+            )
+            host_head = saved_messages[:1]
+            await restored.adopt_host_conversation(session_id, host_head)
+
+            assert restored.session_id == session_id
+            assert restored.messages == host_head
+            assert restored.model.session.transcript.tokens == ()
+            assert transitions == ["switching", "session_end", "session_start", "switched"]
+
+            syncs: list[Any] = []
+            restored.on_event(lambda event: syncs.append(event.payload["event"]), kinds={"Synced"})
+            result = await restored.run("next prompt")
+
+            assert result.output == "fresh answer"
+            assert len(syncs) == 1
+            system_length = max(
+                segment.end for segment in restored.model.session.transcript.segments if segment.kind == "system"
+            )
+            assert syncs[0].plan.kind == "extend"
+            assert syncs[0].plan.reused == system_length
+            assert syncs[0].prefilled == syncs[0].pos - system_length
+
+        try:
+            asyncio.run(divergent_non_empty_head())
         finally:
             asyncio.run(restored.close())
 

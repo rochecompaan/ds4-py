@@ -579,25 +579,45 @@ class AgentRuntime:
         """
         self._require_open()
         await self._stop_active()
-        if conversation_id == self._session.id:
+        host_messages = list(messages)
+        if conversation_id == self._session.id and self._messages == host_messages:
             return
-        if messages:
+        if conversation_id != self._session.id and host_messages:
             try:
-                await self.switch(conversation_id)
+                record, _record_path = self.store.find(conversation_id)
+                snapshot = await self._save_snapshot(record)
+                if list(snapshot.messages) == host_messages:
+                    await self.switch(record.session_id)
+                    return
             except StoreError:
                 pass
-            else:
-                if self._messages == list(messages):
-                    return
-        await self.new()
-        self._session.switch(conversation_id)
-        self._messages = list(messages)
-        self._title = ""
+
+        session_dir = self.store.session_dir(conversation_id)
+        if self._identity_hooks_configured:
+            self._before_identity()
+        elif self._record is not None:
+            self._record.relocate(session_dir / "events.jsonl")
+
+        def reset() -> None:
+            if self._identity_hooks_configured and self._record is not None:
+                self._record.relocate(session_dir / "events.jsonl")
+            self._session._reset()
+            self.model.binder.forget()
+            self._messages = host_messages
+            self._title = ""
+            self._created_at = self._timestamp()
+            self._context_owner.restore_state(self._messages)
+            if self._notes is not None:
+                self._notes.sync_from_segments(())
+
+        self._session.switch(conversation_id, restore=reset)
+        if self._identity_hooks_configured:
+            try:
+                self._after_identity()
+            except BaseException:
+                self._status = "error"
+                raise
         self._status = "idle"
-        self._created_at = self._timestamp()
-        self._context_owner.restore_state(self._messages)
-        if self._record is not None:
-            self._record.relocate(self.store.session_dir(conversation_id) / "events.jsonl")
         self._note_title()
 
     async def compact(self) -> CompactionResult:
@@ -753,13 +773,8 @@ class AgentRuntime:
         self._created_at = record.created_at
         self._status = "error"
 
-    async def switch(self, session_prefix: str) -> SaveRecord:
-        """Adopt a saved session: load its KV, or render its snapshot fresh."""
-        self._require_open()
-        await self._stop_active()
-        record, _record_path = self.store.find(session_prefix)
-        self.store.validate_for_engine(record, self._session.engine.info)
-        session_dir = self.store.session_dir(record.session_id)
+    async def _save_snapshot(self, record: SaveRecord) -> ContinuableSnapshot:
+        """Read the exact snapshot named by a save record."""
         snapshots = await self._step_store(record.session_id).list_snapshots(
             run_id=record.run_id,
             include_interrupted=True,
@@ -769,10 +784,21 @@ class AgentRuntime:
             None,
         )
         if snapshot is None:
+            session_dir = self.store.session_dir(record.session_id)
             raise StoreError(
                 f"{session_dir}: the save record names snapshot {record.run_id} "
                 f"step {record.step_index}, which is missing"
             )
+        return snapshot
+
+    async def switch(self, session_prefix: str) -> SaveRecord:
+        """Adopt a saved session: load its KV, or render its snapshot fresh."""
+        self._require_open()
+        await self._stop_active()
+        record, _record_path = self.store.find(session_prefix)
+        self.store.validate_for_engine(record, self._session.engine.info)
+        session_dir = self.store.session_dir(record.session_id)
+        snapshot = await self._save_snapshot(record)
         plan = plan_restore(record, session_dir, self.store)
         owner = self._context_owner
         case, frontier = prepare_restore_case(

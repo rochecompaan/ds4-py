@@ -149,11 +149,10 @@ class DS4Plugin(Plugin[DS4Settings]):
 
     @override
     async def on_conversation_changed(self, event: ConversationChanged) -> None:
-        if event.conversation_id != self.runtime.session_id:
-            await self.runtime.adopt_host_conversation(
-                event.conversation_id,
-                self.host.conversation.messages,
-            )
+        await self.runtime.adopt_host_conversation(
+            event.conversation_id,
+            self.host.conversation.messages,
+        )
 
     @override
     async def on_turn_start(self, event: TurnStart) -> None:
