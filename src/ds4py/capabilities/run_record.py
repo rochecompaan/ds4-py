@@ -73,8 +73,11 @@ class DS4RunRecord(AbstractCapability):
         if not self._subscribed and hasattr(self.session, "on_event"):
             self.session.on_event(self._on_engine_event)
             self._subscribed = True
-        self._run_id = getattr(ctx, "run_id", None)
         return self
+
+    def begin_run(self, run_id: str) -> None:
+        """Set shared event identity only after runtime admission succeeds."""
+        self._run_id = run_id
 
     def _write(self, record: dict[str, object]) -> None:
         try:

@@ -8,8 +8,18 @@ from typing import Any, override
 
 import pytest
 from pydantic_ai.messages import BinaryContent, ModelMessage
+from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai_harness.step_persistence import FileStepStore
-from test_runtime import BlockingModel, dump, fake_engine, make_model, project_dir, scripted_rounds
+from test_runtime import (
+    BlockingAfterStartModel,
+    BlockingModel,
+    dump,
+    fake_engine,
+    make_model,
+    project_dir,
+    read_events,
+    scripted_rounds,
+)
 
 from ds4py._native.fake import FAKE_EOS
 from ds4py._native.fake_chat import tokenize_rendered
@@ -192,6 +202,179 @@ def test_hosted_outer_cancellation_interrupts_native_generation(tmp_path: Path, 
     stopped = [event.payload["event"] for event in events if event.kind == "Stopped"]
     assert any(isinstance(event, Stopped) and event.reason == "interrupted" for event in stopped)
     assert not runtime.model.session._worker.cancel_event.is_set()
+
+
+def test_hosted_registration_is_task_local_across_competing_callers(tmp_path: Path) -> None:
+    with fake_engine(script=scripted_rounds("unused")) as engine:
+        model = BlockingModel(engine.session(), sampling=SamplingPolicy(seed=1))
+        runtime = AgentRuntime(model, project_dir(tmp_path))
+        host_store = FileStepStore(tmp_path / "host-steps")
+        registered = asyncio.Event()
+        proceed = asyncio.Event()
+
+        async def scenario() -> None:
+            model.entered = asyncio.Event()
+            model.release = asyncio.Event()
+
+            async def invoke() -> None:
+                runtime.begin_hosted_turn()
+                registered.set()
+                await proceed.wait()
+                try:
+                    await runtime.components.agent.run(
+                        "interrupt",
+                        conversation_id=runtime.session_id,
+                        capabilities=runtime.hosted_capabilities(host_store),
+                    )
+                finally:
+                    runtime.end_hosted_turn()
+
+            prompt = asyncio.create_task(invoke())
+            await asyncio.wait_for(registered.wait(), timeout=5)
+
+            async def competing_registration() -> None:
+                runtime.begin_hosted_turn()
+                runtime.end_hosted_turn()
+
+            await asyncio.create_task(competing_registration())
+            proceed.set()
+            await asyncio.wait_for(model.entered.wait(), timeout=10)
+            runtime.cancel()
+            done, _pending = await asyncio.wait({prompt}, timeout=0.5)
+            if prompt not in done:
+                model.release.set()
+                prompt.cancel()
+            await asyncio.gather(prompt, return_exceptions=True)
+            assert prompt in done, "another task replaced the admitted caller registration"
+            assert prompt.cancelled()
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
+def test_rejected_host_run_does_not_steal_admitted_record_identity(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path / "home")
+    with fake_engine(script=scripted_rounds("answer")) as engine:
+        model = BlockingModel(engine.session(), sampling=SamplingPolicy(seed=1))
+        runtime = AgentRuntime(model, project_dir(tmp_path), store=store)
+        host_store = FileStepStore(tmp_path / "host-steps")
+
+        async def scenario() -> None:
+            model.entered = asyncio.Event()
+            model.release = asyncio.Event()
+
+            async def invoke() -> None:
+                runtime.begin_hosted_turn()
+                try:
+                    await runtime.components.agent.run(
+                        "first",
+                        conversation_id=runtime.session_id,
+                        run_id="admitted",
+                        capabilities=runtime.hosted_capabilities(host_store),
+                    )
+                finally:
+                    runtime.end_hosted_turn()
+
+            prompt = asyncio.create_task(invoke())
+            await asyncio.wait_for(model.entered.wait(), timeout=10)
+            with pytest.raises(EngineError, match="run is already active"):
+                await runtime.components.agent.run(
+                    "rejected",
+                    conversation_id=runtime.session_id,
+                    run_id="rejected",
+                    capabilities=runtime.hosted_capabilities(host_store),
+                )
+            model.release.set()
+            await asyncio.wait_for(prompt, timeout=5)
+
+            events = read_events(store.session_dir(runtime.session_id) / "events.jsonl")
+            run_ids = {line["run_id"] for line in events if line["run_id"] is not None}
+            assert run_ids == {"admitted"}
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
+def test_unregistered_host_cancellation_is_terminal_and_clears_native_signal(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path / "home")
+    with fake_engine(script=scripted_rounds("unused", "after")) as engine:
+        model = BlockingAfterStartModel(engine.session(), sampling=SamplingPolicy(seed=1))
+        runtime = AgentRuntime(model, project_dir(tmp_path), store=store)
+        host_store = FileStepStore(tmp_path / "host-steps")
+
+        async def scenario() -> None:
+            model.entered = asyncio.Event()
+            model.release = asyncio.Event()
+            prompt = asyncio.create_task(
+                runtime.components.agent.run(
+                    "interrupt",
+                    conversation_id=runtime.session_id,
+                    run_id="unregistered-cancel",
+                    capabilities=runtime.hosted_capabilities(host_store),
+                )
+            )
+            await asyncio.wait_for(model.entered.wait(), timeout=10)
+            runtime.cancel()
+            model.release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(prompt, timeout=5)
+            assert runtime.status == "interrupted"
+            assert not model.session._worker.cancel_event.is_set()
+            snapshot = await host_store.latest_snapshot(run_id="unregistered-cancel", include_interrupted=True)
+            assert snapshot is not None
+            assert snapshot.state == "interrupted"
+
+            model.entered = asyncio.Event()
+            model.release = asyncio.Event()
+            model.release.set()
+            result = await runtime.run("after")
+            assert result.output == "after"
+            assert runtime.status == "success"
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
+class _FailingExitToolset(FunctionToolset):
+    @override
+    async def __aexit__(self, *_args: object) -> None:
+        raise OSError("toolset exit failed")
+
+
+def test_outer_toolset_exit_failure_cannot_publish_success(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path / "home")
+    with fake_engine(script=scripted_rounds("answer", "after")) as engine:
+        runtime = AgentRuntime(make_model(engine), project_dir(tmp_path), store=store)
+        host_store = FileStepStore(tmp_path / "host-steps")
+
+        async def scenario() -> None:
+            with pytest.raises(OSError, match="toolset exit failed"):
+                await runtime.components.agent.run(
+                    "hello",
+                    conversation_id=runtime.session_id,
+                    run_id="exit-failure",
+                    capabilities=runtime.hosted_capabilities(host_store),
+                    toolsets=[_FailingExitToolset()],
+                )
+            assert runtime.status == "error"
+            events = read_events(store.session_dir(runtime.session_id) / "events.jsonl")
+            terminal = [line for line in events if line["kind"] == "run_end"]
+            assert terminal[-1]["run_id"] == "exit-failure"
+            assert terminal[-1]["payload"]["status"] == "error"
+
+            result = await runtime.run("after")
+            assert result.output == "after"
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
 
 
 def test_adopt_empty_host_conversation_resets_native_identity(tmp_path: Path) -> None:
