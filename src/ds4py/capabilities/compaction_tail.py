@@ -121,7 +121,7 @@ def plan_tail(binder: MessageBinder, messages: Sequence[ModelMessage]) -> Compac
     Adoption on copies recovers keys lost by processed harness requests. Tokens
     are always sliced from the real transcript, never re-rendered from text.
     """
-    snapshot = binder.adopt(deepcopy(messages))
+    snapshot = binder.adopt(deepcopy(messages), publish=False)
     records = binder.records()
     transcript = binder.session.transcript
     tokens, segments = transcript.tokens, transcript.segments

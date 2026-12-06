@@ -2,6 +2,7 @@
 
 import asyncio
 from copy import deepcopy
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -130,6 +131,38 @@ def test_tail_budget_and_whole_tool_exchange(ctx: int, budget: int) -> None:
         assert planned.messages == tuple(messages[2:])
         assert planned.bottom_tokens == binder.records()[2].start
         assert planned.retained.tokens == binder.session.transcript.tokens[planned.bottom_tokens :]
+
+
+def test_plan_tail_does_not_publish_changed_part_bookkeeping() -> None:
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=FakeNative()) as engine:
+        binder = MessageBinder(engine.session())
+        messages = [user("recent")]
+        binder.prepare(messages)
+        candidate = deepcopy(messages)
+        candidate_part = candidate[0].parts[0]
+        assert isinstance(candidate_part, UserPromptPart)
+        candidate_part.timestamp = datetime(2030, 1, 1, tzinfo=UTC)
+        before = (
+            binder.request_view(),
+            binder.records(),
+            binder.export_segments(),
+            binder.session.transcript.snapshot(),
+            binder.session.transcript.tokens,
+        )
+
+        planned = plan_tail(binder, candidate)
+
+        assert planned.cut_messages == 0
+        planned_part = planned.snapshot[0].parts[0]
+        assert isinstance(planned_part, UserPromptPart)
+        assert planned_part.timestamp == datetime(2030, 1, 1, tzinfo=UTC)
+        assert (
+            binder.request_view(),
+            binder.records(),
+            binder.export_segments(),
+            binder.session.transcript.snapshot(),
+            binder.session.transcript.tokens,
+        ) == before
 
 
 def test_tail_compaction_retains_response_for_output_retry_feedback(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -159,7 +159,7 @@ class MessageBinder:
             raise ValueError("saved note has no following message boundary")
         self._restored_notes = restored
 
-    def adopt(self, messages: Sequence[ModelMessage]) -> list[ModelMessage]:
+    def adopt(self, messages: Sequence[ModelMessage], *, publish: bool = True) -> list[ModelMessage]:
         """Reconcile bound content by message key without truncating harness history.
 
         Recover exact merged request boundaries first, just as for model input.
@@ -168,6 +168,8 @@ class MessageBinder:
         inherit its bound counterpart's content (for example, a partial response
         that the harness later completed). An unkeyed processed copy can recover
         its key only from a unique match that differs at most by request instructions.
+        ``publish=False`` returns the same candidate view without updating bound
+        bookkeeping or transcript metadata; compaction planning uses that path.
         """
         candidates = self.canonicalize(list(messages))
         _validate(candidates)
@@ -202,7 +204,7 @@ class MessageBinder:
                 metadata[DS4_KEY] = self._records[index].key
                 adopted_candidate.metadata = metadata
                 record = self._records[index]
-                if not (
+                if publish and not (
                     _content_hash(adopted_candidate) == record.content_hash and bound_message.parts == candidate.parts
                 ):
                     self._bound_messages[index] = deepcopy(adopted_candidate)
