@@ -8,14 +8,16 @@ handles: one prompt is one harness run, saves and restores go through
 from __future__ import annotations
 
 import asyncio
+import re
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Literal, TypedDict, cast, override
 from uuid import uuid4
 
+import anyio
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import (
@@ -28,6 +30,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.usage import UsageLimits
 from pydantic_ai_harness.step_persistence import (
     ContinuableSnapshot,
+    EventKind,
     FileStepStore,
     StepPersistence,
     StepStore,
@@ -69,6 +72,8 @@ from ds4py.store import (
 
 _PLACEHOLDER_HEADER = KV_HEADER.pack(KV_MAGIC, KV_VERSION, 0)
 _SAVE_PREFIX = ".save-"
+_MAX_HOST_CONVERSATION_ID_LENGTH = 200 - len(_SAVE_PREFIX) - 20
+_HOST_CONVERSATION_ID = re.compile(rf"^[A-Za-z0-9_.-]{{1,{_MAX_HOST_CONVERSATION_ID_LENGTH}}}$")
 
 
 def _no_identity_hook() -> None:
@@ -80,7 +85,7 @@ class _PayloadWrite(TypedDict, total=False):
     payload_bytes: int
 
 
-type _ActivityKind = Literal["run", "compact", "close"]
+type _ActivityKind = Literal["run", "compact", "adopt", "close"]
 
 _CLOSED_MESSAGE = "the runtime is closed"
 
@@ -88,12 +93,14 @@ _CLOSED_MESSAGE = "the runtime is closed"
 class _ActivityRejection(TypedDict):
     run: str
     compact: str
+    adopt: str
     close: str
 
 
 _REJECTIONS: _ActivityRejection = {
     "run": "a run is already active",
     "compact": "a compaction is already active",
+    "adopt": "a conversation adoption is already active",
     "close": "the runtime is closing",
 }
 
@@ -110,8 +117,13 @@ class _Activity:
 class _HostedInvocation:
     run_id: str
     store: StepStore
+    owner: asyncio.Task[object]
+    caller: asyncio.Task[object] | None = None
     activity: _Activity | None = None
-    failed: bool = False
+    ctx: RunContext[object] | None = None
+    persistence: _HostedStepPersistence | None = None
+    entered: bool = False
+    registered: bool = False
 
 
 def _bindable(messages: list[ModelMessage]) -> list[ModelMessage]:
@@ -176,27 +188,23 @@ class _ModelStepTrace(AbstractCapability):
 class _HostedRun(AbstractCapability):
     """Run AgentRuntime bookkeeping around a host-owned agent invocation."""
 
-    def __init__(
-        self,
-        runtime: AgentRuntime,
-        store: StepStore,
-        caller: asyncio.Task[object] | None = None,
-        invocation: _HostedInvocation | None = None,
-    ) -> None:
+    def __init__(self, runtime: AgentRuntime, store: StepStore) -> None:
         self._runtime = runtime
         self._store = store
-        self._caller = caller
-        self._invocation = invocation
+        self._invocation: _HostedInvocation | None = None
 
     @override
     async def for_run(self, ctx: RunContext[object]) -> AbstractCapability[object]:
-        """Capture invocation-local state without sharing another task's registration."""
+        """Accept only the invocation created by the outer Agent.run entry point."""
         invocation = self._runtime._host_invocation.get()
-        if invocation is None:
-            invocation = _HostedInvocation(ctx.run_id or uuid4().hex, self._store)
-            self._runtime._host_invocation.set(invocation)
+        if invocation is None or invocation.entered:
+            raise EngineError("hosted runs require Agent.run on the invoking task")
+        invocation.entered = True
         invocation.run_id = ctx.run_id or invocation.run_id
-        return _HostedRun(self._runtime, self._store, self._runtime._host_caller.get(), invocation)
+        invocation.ctx = ctx
+        prepared = _HostedRun(self._runtime, self._store)
+        prepared._invocation = invocation
+        return prepared
 
     @override
     async def wrap_run(
@@ -207,7 +215,66 @@ class _HostedRun(AbstractCapability):
     ) -> AgentRunResult[object]:
         if self._invocation is None:
             raise AssertionError("hosted capability was not prepared for its run")
-        return await self._runtime._run_hosted(ctx, handler, self._caller, self._invocation)
+        return await self._runtime._run_hosted(ctx, handler, self._invocation)
+
+
+@dataclass
+class _HostedStepPersistence(StepPersistence[object]):
+    """Keep intermediate checkpoints and defer terminal events to the outer boundary."""
+
+    runtime: AgentRuntime = field(kw_only=True, repr=False)
+    _publish_terminal: bool = field(default=False, init=False, repr=False)
+
+    @override
+    async def for_run(self, ctx: RunContext[object]) -> AbstractCapability[object]:
+        invocation = self.runtime._host_invocation.get()
+        prepared = cast("_HostedStepPersistence", await super().for_run(ctx))
+        if invocation is not None:
+            invocation.persistence = prepared
+        return prepared
+
+    @override
+    async def before_run(self, ctx: RunContext[object]) -> None:
+        await super().before_run(ctx)
+        invocation = self.runtime._host_invocation.get()
+        if invocation is None:  # pragma: no cover - for_run establishes this invariant
+            raise AssertionError("hosted persistence lost its invocation")
+        invocation.registered = True
+        self.runtime._activate_hosted(invocation)
+
+    @override
+    async def _record_event(
+        self,
+        ctx: RunContext[object],
+        *,
+        kind: EventKind,
+        tool_call_id: str | None = None,
+        tool_name: str | None = None,
+        error: str | None = None,
+    ) -> None:
+        if kind in ("run_completed", "run_failed") and not self._publish_terminal:
+            return
+        await super()._record_event(
+            ctx,
+            kind=kind,
+            tool_call_id=tool_call_id,
+            tool_name=tool_name,
+            error=error,
+        )
+
+    async def publish_terminal(self, invocation: _HostedInvocation, error: BaseException | None) -> None:
+        """Publish the outer run outcome through this invocation's one recorder."""
+        if invocation.ctx is None:  # pragma: no cover - admission stores the context
+            raise AssertionError("hosted invocation has no run context")
+        self._publish_terminal = True
+        try:
+            await self._record_event(
+                invocation.ctx,
+                kind="run_failed" if error is not None else "run_completed",
+                error=None if error is None else repr(error),
+            )
+        finally:
+            self._publish_terminal = False
 
 
 class _RuntimeAgent(Agent[object, str]):
@@ -226,9 +293,9 @@ class _RuntimeAgent(Agent[object, str]):
         runner = cast("Callable[..., Awaitable[AgentRunResult[str]]]", super().run)
         try:
             result = await runner(user_prompt, **kwargs)
-            await self._runtime._finish_hosted_success()
+            await self._runtime._finish_hosted(None)
         except BaseException as error:
-            await self._runtime._finish_hosted_error(error)
+            await self._runtime._finish_hosted(error)
             raise
         else:
             return result
@@ -393,7 +460,7 @@ class AgentRuntime:
 
     def _claim_activity(
         self,
-        kind: Literal["run", "compact"],
+        kind: Literal["run", "compact", "adopt"],
         task: asyncio.Task[object] | None = None,
     ) -> _Activity:
         """Claim the one activity slot; any active activity rejects."""
@@ -547,7 +614,17 @@ class AgentRuntime:
         """Release the host task registered for the completed plugin turn."""
         self._host_caller.set(None)
 
+    @staticmethod
+    def _validate_host_conversation_id(conversation_id: str) -> None:
+        if _HOST_CONVERSATION_ID.fullmatch(conversation_id) is None or ".." in conversation_id:
+            raise EngineError(
+                "invalid hosted conversation ID: use 1-174 letters, digits, dots, underscores, or hyphens; "
+                "consecutive dots are not allowed"
+            )
+
     def _require_host_conversation(self, conversation_id: str | None) -> None:
+        if conversation_id is not None:
+            self._validate_host_conversation_id(conversation_id)
         if conversation_id != self._session.id:
             raise EngineError(
                 f"hosted conversation {conversation_id!r} does not match adopted session {self._session.id!r}"
@@ -559,7 +636,7 @@ class AgentRuntime:
             _HostedRun(self, store),
             # Stash the canonical list before the first request, including
             # reserve commits followed by errors.
-            StepPersistence(store=store, capture_frontier=True),
+            _HostedStepPersistence(runtime=self, store=store, capture_frontier=True),
             _ModelStepTrace(self._session),
         ]
 
@@ -572,8 +649,17 @@ class AgentRuntime:
             None,
         )
         if hosted is not None:
+            owner = asyncio.current_task()
+            if owner is None:
+                raise AssertionError("hosted runs require an asyncio task")
+            registered = self._host_caller.get()
             run_id = kwargs.get("run_id")
-            invocation = _HostedInvocation(run_id if isinstance(run_id, str) and run_id else uuid4().hex, hosted._store)
+            invocation = _HostedInvocation(
+                run_id if isinstance(run_id, str) and run_id else uuid4().hex,
+                hosted._store,
+                owner,
+                registered if registered is owner else None,
+            )
             self._host_invocation.set(invocation)
 
     async def run(self, prompt: str) -> AgentRunResult[object]:
@@ -591,111 +677,91 @@ class AgentRuntime:
         finally:
             self.end_hosted_turn()
 
+    def _activate_hosted(self, invocation: _HostedInvocation) -> None:
+        """Start ds4 recording only after the host accepts this run registration."""
+        self._interrupted = False
+        self._status = "running"
+        if self._record is not None:
+            self._record.failure = None
+            self._record.begin_run(invocation.run_id)
+        self._trace_failure = None
+        self._session.emit("run_start", run_id=invocation.run_id)
+
     async def _run_hosted(
         self,
         ctx: RunContext[object],
         handler: WrapRunHandler,
-        caller: asyncio.Task[object] | None,
         invocation: _HostedInvocation,
     ) -> AgentRunResult[object]:
         """Apply runtime bookkeeping without replacing a host's agent-loop arguments."""
         self._require_host_conversation(ctx.conversation_id)
-        activity = self._claim_activity("run", caller)
+        activity = self._claim_activity("run", invocation.caller)
         invocation.activity = activity
-        self._interrupted = False
-        self._status = "running"
-        run_id = invocation.run_id
-        store = invocation.store
-        if self._record is not None:
-            self._record.failure = None
-            self._record.begin_run(run_id)
-        self._trace_failure = None
-        self._session.emit("run_start", run_id=run_id)
-        try:
-            result = cast("AgentRunResult[object]", await handler())
-        except asyncio.CancelledError:
-            invocation.failed = True
-            await self._fail(run_id, "interrupted", None, store=store)
-            raise
-        except BaseException as error:
-            invocation.failed = True
-            await self._fail(
-                run_id,
-                "interrupted" if self._interrupted else "error",  # ty: ignore[redundant-condition-strict]  # Cancellation can set this during await.
-                error,
-                store=store,
-            )
-            raise
+        result = cast("AgentRunResult[object]", await handler())
         if activity.cancel_requested and self._interrupted:
-            # Runtime native-only cancellation has no outer task to cancel. The
-            # harness may return a partial result, but this turn was cancelled.
-            invocation.failed = True
-            await self._fail(run_id, "interrupted", None, store=store)
+            # Native-only cancellation can return a partial harness result. The
+            # outer finalizer still owns its interrupted terminal publication.
             raise asyncio.CancelledError
-        try:
-            await self._adopt_history(run_id, list(result.all_messages()), store=store)
-            # No public API replaces host history; keep Pax serialization on the canonical native-binding view.
-            result._state.message_history = deepcopy(self._messages)
-        except asyncio.CancelledError:
-            invocation.failed = True
-            await self._fail(run_id, "interrupted", None, persist=False, store=store)
-            raise
-        except BaseException as error:
-            invocation.failed = True
-            await self._fail(run_id, "error", error, persist=False, store=store)
-            raise
+        await self._adopt_history(invocation.run_id, list(result.all_messages()), store=invocation.store)
+        # No public API replaces host history; keep Pax serialization on the canonical native-binding view.
+        result._state.message_history = deepcopy(self._messages)
         return result
 
-    async def _finish_hosted_success(self) -> None:
-        """Publish success only after Agent.run and all owned resources finish."""
-        invocation = self._host_invocation.get()
-        activity = invocation.activity if invocation is not None else None
-        if invocation is None or activity is None:
-            return
-        try:
-            if self._trace_failure is not None:
-                failure = self._trace_failure
-                invocation.failed = True
-                await self._fail(invocation.run_id, "error", failure, store=invocation.store)
-                raise EngineError(f"prefill trace failed: {failure}") from failure
-            self._note_title()
-            if self._record is not None and self._record.failure is not None:
-                failure = self._record.failure
-                invocation.failed = True
-                await self._fail(invocation.run_id, "error", failure, store=invocation.store)
+    async def _publish_hosted_success(self, invocation: _HostedInvocation) -> None:
+        if self._trace_failure is not None:
+            failure = self._trace_failure
+            raise EngineError(f"prefill trace failed: {failure}") from failure
+        if self._record is not None and self._record.failure is not None:
+            failure = self._record.failure
+            raise EngineError(f"run record failed: {failure}") from failure
+        if self._record is not None:
+            try:
+                self._record.write_run_end(run_id=invocation.run_id, status="success")
+            except OSError as failure:
                 raise EngineError(f"run record failed: {failure}") from failure
-            if self._record is not None:
-                try:
-                    self._record.write_run_end(run_id=invocation.run_id, status="success")
-                except OSError as failure:
-                    invocation.failed = True
-                    await self._fail(invocation.run_id, "error", failure, store=invocation.store)
-                    raise EngineError(f"run record failed: {failure}") from failure
-            self._status = "success"
-            self._session.emit("run_end", run_id=invocation.run_id, status="success")
-        finally:
-            invocation.activity = None
-            self._release_activity(activity)
+        self._note_title()
+        if invocation.persistence is None:  # pragma: no cover - registration installs the recorder
+            raise AssertionError("registered hosted invocation has no persistence recorder")
+        await invocation.persistence.publish_terminal(invocation, None)
+        self._status = "success"
+        self._session.emit("run_end", run_id=invocation.run_id, status="success")
 
-    async def _finish_hosted_error(self, error: BaseException) -> None:
-        """Record an outer Agent.run failure unless the wrapper already did so."""
+    async def _publish_hosted_failure(self, invocation: _HostedInvocation, error: BaseException) -> None:
+        interrupted = isinstance(error, asyncio.CancelledError) or self._interrupted
+        await self._fail(
+            invocation.run_id,
+            "interrupted" if interrupted else "error",
+            None if isinstance(error, asyncio.CancelledError) else error,
+            store=invocation.store,
+        )
+        if invocation.persistence is None:  # pragma: no cover - registration installs the recorder
+            raise AssertionError("registered hosted invocation has no persistence recorder")
+        await invocation.persistence.publish_terminal(invocation, error)
+
+    async def _finish_hosted(self, error: BaseException | None) -> None:
+        """Finalize an admitted run once, after every Agent-owned resource exits."""
         invocation = self._host_invocation.get()
         activity = invocation.activity if invocation is not None else None
         if invocation is None or activity is None:
             return
-        try:
-            if not invocation.failed:
-                invocation.failed = True
-                interrupted = isinstance(error, asyncio.CancelledError) or self._interrupted
-                await self._fail(
-                    invocation.run_id,
-                    "interrupted" if interrupted else "error",
-                    None if isinstance(error, asyncio.CancelledError) else error,
-                    store=invocation.store,
-                )
-        finally:
-            invocation.activity = None
-            self._release_activity(activity)
+        with anyio.CancelScope(shield=True):
+            try:
+                if not invocation.registered:
+                    return
+                if error is None:
+                    try:
+                        await self._publish_hosted_success(invocation)
+                    except BaseException as failure:
+                        recorded = (
+                            failure.__cause__ if isinstance(failure, EngineError) and failure.__cause__ else failure
+                        )
+                        await self._publish_hosted_failure(invocation, recorded)
+                        raise
+                else:
+                    await self._publish_hosted_failure(invocation, error)
+            finally:
+                invocation.activity = None
+                self._release_activity(activity)
 
     async def adopt_host_conversation(self, conversation_id: str, messages: Sequence[ModelMessage]) -> None:
         """Align native identity with a host's new or resumed conversation.
@@ -703,8 +769,17 @@ class AgentRuntime:
         A matching ds4 save restores native KV. Otherwise the next request renders
         the host history fresh; an empty host history starts with empty native state.
         """
+        self._validate_host_conversation_id(conversation_id)
         self._require_open()
         await self._stop_active()
+        activity = self._claim_activity("adopt", asyncio.current_task())
+        try:
+            await self._adopt_host_conversation(conversation_id, messages)
+        finally:
+            self._release_activity(activity)
+
+    async def _adopt_host_conversation(self, conversation_id: str, messages: Sequence[ModelMessage]) -> None:
+        """Select and commit a host head while adoption owns the lifecycle slot."""
         host_messages = list(messages)
         if conversation_id == self._session.id and self._messages == host_messages:
             return

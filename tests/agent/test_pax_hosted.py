@@ -1,11 +1,14 @@
 """Hosted agent runs keep AgentRuntime lifecycle with a host-owned step store."""
 
 import asyncio
+import contextlib
 import threading
 import time
 from pathlib import Path
 from typing import Any, override
 
+import anyio
+import anyio.lowlevel
 import pytest
 from pydantic_ai.messages import BinaryContent, ModelMessage
 from pydantic_ai.toolsets import FunctionToolset
@@ -367,9 +370,156 @@ def test_outer_toolset_exit_failure_cannot_publish_success(tmp_path: Path) -> No
             terminal = [line for line in events if line["kind"] == "run_end"]
             assert terminal[-1]["run_id"] == "exit-failure"
             assert terminal[-1]["payload"]["status"] == "error"
+            host_events = await host_store.list_events(run_id="exit-failure")
+            assert host_events[-1].kind == "run_failed"
+            assert all(event.kind != "run_completed" for event in host_events)
 
             result = await runtime.run("after")
             assert result.output == "after"
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
+def test_duplicate_host_run_id_leaves_live_head_and_prior_snapshots_unchanged(tmp_path: Path) -> None:
+    with fake_engine(script=scripted_rounds("first answer", "second answer")) as engine:
+        runtime = AgentRuntime(make_model(engine), project_dir(tmp_path))
+        host_store = FileStepStore(tmp_path / "host-steps")
+
+        async def scenario() -> None:
+            for prompt, run_id in [("first", "duplicate"), ("second", "current")]:
+                await runtime.components.agent.run(
+                    prompt,
+                    message_history=runtime.messages,
+                    conversation_id=runtime.session_id,
+                    run_id=run_id,
+                    capabilities=runtime.hosted_capabilities(host_store),
+                )
+            live_head = dump(runtime.messages)
+            first_snapshots = await host_store.list_snapshots(run_id="duplicate", include_interrupted=True)
+
+            with pytest.raises(ValueError, match="single-shot"):
+                await runtime.components.agent.run(
+                    "reused",
+                    message_history=[],
+                    conversation_id=runtime.session_id,
+                    run_id="duplicate",
+                    capabilities=runtime.hosted_capabilities(host_store),
+                )
+
+            assert dump(runtime.messages) == live_head
+            assert runtime.status == "success"
+            assert len(await host_store.list_snapshots(run_id="duplicate", include_interrupted=True)) == len(
+                first_snapshots
+            )
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
+def test_child_host_run_does_not_inherit_outer_task_registration(tmp_path: Path) -> None:
+    with fake_engine(script=scripted_rounds("unused")) as engine:
+        model = BlockingAfterStartModel(engine.session(), sampling=SamplingPolicy(seed=1))
+        runtime = AgentRuntime(model, project_dir(tmp_path))
+        host_store = FileStepStore(tmp_path / "host-steps")
+
+        async def scenario() -> None:
+            parent = asyncio.current_task()
+            assert parent is not None
+            model.entered = asyncio.Event()
+            model.release = asyncio.Event()
+            runtime.begin_hosted_turn()
+            try:
+                child = asyncio.create_task(
+                    runtime.components.agent.run(
+                        "child",
+                        conversation_id=runtime.session_id,
+                        run_id="child-run",
+                        capabilities=runtime.hosted_capabilities(host_store),
+                    )
+                )
+                await asyncio.wait_for(model.entered.wait(), timeout=10)
+                runtime.cancel()
+                model.release.set()
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(child, timeout=5)
+                assert parent.cancelling() == 0
+            finally:
+                model.release.set()
+                runtime.end_hosted_turn()
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
+def test_hosted_run_stream_is_rejected_before_activity_admission(tmp_path: Path) -> None:
+    with fake_engine(script=scripted_rounds("after")) as engine:
+        runtime = AgentRuntime(make_model(engine), project_dir(tmp_path))
+        host_store = FileStepStore(tmp_path / "host-steps")
+
+        async def scenario() -> None:
+            with pytest.raises(EngineError, match=r"hosted runs require Agent\.run"):
+                async with runtime.components.agent.run_stream(
+                    "stream",
+                    conversation_id=runtime.session_id,
+                    capabilities=runtime.hosted_capabilities(host_store),
+                ):
+                    pass
+            assert runtime.status == "idle"
+
+            result = await runtime.run("after")
+            assert result.output == "after"
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
+class _CancellingExitToolset(FunctionToolset):
+    def __init__(self, scope: anyio.CancelScope) -> None:
+        super().__init__()
+        self.scope = scope
+
+    @override
+    async def __aexit__(self, *_args: object) -> None:
+        self.scope.cancel()
+        await anyio.lowlevel.checkpoint()
+
+
+def test_outer_exit_cancellation_finalizes_both_recorders(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path / "home")
+    with fake_engine(script=scripted_rounds("answer")) as engine:
+        runtime = AgentRuntime(make_model(engine), project_dir(tmp_path), store=store)
+        host_store = FileStepStore(tmp_path / "host-steps")
+        events = []
+        runtime.model.session.on_event(events.append)
+
+        async def scenario() -> None:
+            with anyio.CancelScope() as scope:
+                await runtime.components.agent.run(
+                    "hello",
+                    conversation_id=runtime.session_id,
+                    run_id="exit-cancellation",
+                    capabilities=runtime.hosted_capabilities(host_store),
+                    toolsets=[_CancellingExitToolset(scope)],
+                )
+            assert scope.cancel_called
+
+            assert runtime.status == "interrupted"
+            terminal = [event for event in events if event.kind == "run_end"]
+            assert terminal[-1].payload["status"] == "interrupted"
+            host_events = await host_store.list_events(run_id="exit-cancellation")
+            assert host_events[-1].kind == "run_failed"
+            snapshot = await host_store.latest_snapshot(run_id="exit-cancellation", include_interrupted=True)
+            assert snapshot is not None
+            assert snapshot.state == "interrupted"
 
         try:
             asyncio.run(scenario())
@@ -426,6 +576,63 @@ def test_adopt_saved_host_conversation_restores_native_state(tmp_path: Path) -> 
 
         try:
             asyncio.run(resume())
+        finally:
+            asyncio.run(restored.close())
+
+
+def test_adoption_reserves_identity_until_snapshot_selection_commits(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = project_dir(tmp_path)
+    store = SessionStore(tmp_path / "home")
+    with fake_engine(script=scripted_rounds("saved answer")) as engine:
+        saved = AgentRuntime(make_model(engine), project, store=store)
+
+        async def save() -> tuple[str, list[ModelMessage]]:
+            await saved.run("save this")
+            await saved.save()
+            return saved.session_id, saved.messages
+
+        try:
+            session_id, saved_messages = asyncio.run(save())
+        finally:
+            asyncio.run(saved.close())
+
+    with fake_engine(script=scripted_rounds("wrong answer")) as engine:
+        model = BlockingModel(engine.session(), sampling=SamplingPolicy(seed=1))
+        restored = AgentRuntime(model, project, store=store)
+
+        async def scenario() -> None:
+            model.entered = asyncio.Event()
+            model.release = asyncio.Event()
+            snapshot_ready = asyncio.Event()
+            release_snapshot = asyncio.Event()
+            original = restored._save_snapshot
+
+            async def delayed_snapshot(record: Any) -> Any:
+                snapshot = await original(record)
+                snapshot_ready.set()
+                await release_snapshot.wait()
+                return snapshot
+
+            monkeypatch.setattr(restored, "_save_snapshot", delayed_snapshot)
+            adoption = asyncio.create_task(restored.adopt_host_conversation(session_id, saved_messages))
+            await asyncio.wait_for(snapshot_ready.wait(), timeout=5)
+            old_prompt = asyncio.create_task(restored.run("old turn"))
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(model.entered.wait(), timeout=0.2)
+
+            release_snapshot.set()
+            await asyncio.wait_for(adoption, timeout=5)
+            model.release.set()
+            with pytest.raises(EngineError, match="conversation adoption is already active"):
+                await asyncio.wait_for(old_prompt, timeout=5)
+            assert restored.session_id == session_id
+            assert dump(restored.messages) == dump(saved_messages)
+
+        try:
+            asyncio.run(scenario())
         finally:
             asyncio.run(restored.close())
 
@@ -596,3 +803,22 @@ def test_adopt_missing_or_stale_native_save_forces_fresh_render(tmp_path: Path) 
             asyncio.run(missing())
         finally:
             asyncio.run(restored.close())
+
+
+@pytest.mark.parametrize("conversation_id", ["../escape", "nested/id", "a" * 175])
+def test_host_conversation_id_is_validated_before_store_access(tmp_path: Path, conversation_id: str) -> None:
+    store = SessionStore(tmp_path / "home")
+    with fake_engine(script=scripted_rounds("unused")) as engine:
+        runtime = AgentRuntime(make_model(engine), project_dir(tmp_path), store=store)
+        original_id = runtime.session_id
+
+        async def scenario() -> None:
+            with pytest.raises(EngineError, match="invalid hosted conversation ID"):
+                await runtime.adopt_host_conversation(conversation_id, [])
+            assert runtime.session_id == original_id
+            assert not store.session_dir(conversation_id).exists()
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
