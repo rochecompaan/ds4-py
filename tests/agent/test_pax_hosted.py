@@ -886,7 +886,7 @@ def test_adopt_missing_or_stale_native_save_forces_fresh_render(tmp_path: Path) 
             asyncio.run(restored.close())
 
 
-@pytest.mark.parametrize("conversation_id", ["../escape", "nested/id", "a" * 175])
+@pytest.mark.parametrize("conversation_id", ["../escape", "nested/id", ".", "abc.", "a" * 175])
 def test_host_conversation_id_is_validated_before_store_access(tmp_path: Path, conversation_id: str) -> None:
     store = SessionStore(tmp_path / "home")
     with fake_engine(script=scripted_rounds("unused")) as engine:

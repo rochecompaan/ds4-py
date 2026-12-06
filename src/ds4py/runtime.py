@@ -658,10 +658,14 @@ class AgentRuntime:
 
     @staticmethod
     def _validate_host_conversation_id(conversation_id: str) -> None:
-        if _HOST_CONVERSATION_ID.fullmatch(conversation_id) is None or ".." in conversation_id:
+        if (
+            _HOST_CONVERSATION_ID.fullmatch(conversation_id) is None
+            or ".." in conversation_id
+            or conversation_id.endswith(".")
+        ):
             raise EngineError(
                 "invalid hosted conversation ID: use 1-174 letters, digits, dots, underscores, or hyphens; "
-                "consecutive dots are not allowed"
+                "dots cannot be consecutive or trailing"
             )
 
     def _require_host_conversation(self, conversation_id: str | None) -> None:
