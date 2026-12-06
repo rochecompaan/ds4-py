@@ -55,7 +55,7 @@ if TYPE_CHECKING:
     from ds4py.engine.prefix import PrefixTurn
     from ds4py.engine.session import Session
     from ds4py.model import DS4Model
-from ds4py.runtime_persistence import build_save_record, build_save_snapshot, validate_save_messages
+from ds4py.runtime_persistence import DS4FileStepStore, build_save_record, build_save_snapshot, validate_save_messages
 from ds4py.runtime_restore import RestoreResult, plan_restore, prepare_restore_case, restore_snapshot
 from ds4py.store import (
     KV_HEADER,
@@ -364,7 +364,7 @@ class AgentRuntime:
             activity.task.cancel()
 
     def _step_store(self, session_id: str) -> FileStepStore:
-        return FileStepStore(self.store.session_dir(session_id) / "steps")
+        return DS4FileStepStore(self.store.session_dir(session_id) / "steps")
 
     def _holder(self) -> SessionStepStore:
         session_id = self._session.id

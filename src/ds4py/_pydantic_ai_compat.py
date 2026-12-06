@@ -2,22 +2,25 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Protocol, TypeIs, cast
 
 from pydantic_ai import messages as _messages
 from pydantic_ai.messages import RetryFeedbackPart, ToolReturnPart
 
+from ds4py.message_metadata import DS4_LEGACY_RETRY
+
 if TYPE_CHECKING:
     from datetime import datetime
 
-    from pydantic_ai.messages import ModelRequestPart
+    from pydantic_ai.messages import ModelMessage, ModelRequestPart
 
 
 class LegacyRetryPromptPart(Protocol):
     """The fields ds4 reads from a pre-2.79 retry-prompt part."""
 
     content: str
-    tool_name: str
+    tool_name: str | None
     tool_call_id: str
     timestamp: datetime
 
@@ -36,7 +39,7 @@ def is_framework_feedback(value: object) -> TypeIs[ToolReturnPart | RetryFeedbac
 def legacy_retry_prompt(
     content: str,
     *,
-    tool_name: str,
+    tool_name: str | None,
     tool_call_id: str,
     timestamp: datetime | None = None,
 ) -> ModelRequestPart:
@@ -48,4 +51,34 @@ def legacy_retry_prompt(
     return cast("ModelRequestPart", part_type(content, **fields))
 
 
-__all__ = ["LegacyRetryPromptPart", "is_framework_feedback", "is_legacy_retry_prompt", "legacy_retry_prompt"]
+def preserve_legacy_retry_metadata(messages: Sequence[ModelMessage], raw_messages: object) -> None:
+    """Retain old retry identities that 2.79 drops during stored-history migration."""
+    if not isinstance(raw_messages, Sequence) or isinstance(raw_messages, (str, bytes, bytearray)):
+        return
+    for message, raw_message in zip(messages, raw_messages, strict=False):
+        if not isinstance(raw_message, Mapping):
+            continue
+        raw_parts = raw_message.get("parts")
+        if not isinstance(raw_parts, Sequence) or isinstance(raw_parts, (str, bytes, bytearray)):
+            continue
+        legacy: dict[str, dict[str, object]] = {}
+        for index, raw_part in enumerate(raw_parts):
+            if not isinstance(raw_part, Mapping) or raw_part.get("part_kind") != "retry-prompt":
+                continue
+            tool_name = raw_part.get("tool_name")
+            tool_call_id = raw_part.get("tool_call_id")
+            if (isinstance(tool_name, str) or tool_name is None) and isinstance(tool_call_id, str):
+                legacy[str(index)] = {"tool_name": tool_name, "tool_call_id": tool_call_id}
+        if legacy:
+            metadata = dict(message.metadata or {})
+            metadata[DS4_LEGACY_RETRY] = legacy
+            message.metadata = metadata
+
+
+__all__ = [
+    "LegacyRetryPromptPart",
+    "is_framework_feedback",
+    "is_legacy_retry_prompt",
+    "legacy_retry_prompt",
+    "preserve_legacy_retry_metadata",
+]

@@ -1,8 +1,10 @@
+import json
 from copy import deepcopy
 from typing import cast
 
 import pytest
 from pydantic_ai.messages import (
+    ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
     RetryFeedbackPart,
@@ -12,17 +14,19 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
+from ds4py._pydantic_ai_compat import legacy_retry_prompt
 from ds4py.binding_provenance import (
     PreparedRequestViewProvenance,
     RequestViewMessageProvenance,
     _content_hash,
     message_content_hash,
+    prepare_provenance,
     prepare_request_view_provenance,
     validate_messages,
 )
 from ds4py.errors import EngineError
 from ds4py.message_metadata import DS4_CONTEXT_PAGING, DS4_KEY, DS4_VIEW_OF
-from ds4py.store import SegmentProvenance
+from ds4py.store import SaveRecord, SegmentProvenance
 
 
 def _request(text: str, key: str, **metadata: object) -> ModelRequest:
@@ -114,6 +118,52 @@ def test_tool_return_retry_outcome_changes_hash_without_affecting_ordinary_outco
 
     assert message_content_hash(success) == message_content_hash(failed)
     assert message_content_hash(success) != message_content_hash(retried)
+
+
+@pytest.mark.parametrize("tool_name", ["read", None])
+def test_pre_079_serialized_retry_save_validates_against_legacy_hash(tool_name: str | None) -> None:
+    old = ModelRequest(
+        [legacy_retry_prompt("try again", tool_name=tool_name, tool_call_id="legacy-call")],
+        metadata={DS4_KEY: "legacy-retry"},
+    )
+    legacy_hash = message_content_hash(old)
+    record = SaveRecord.from_dict(
+        {
+            "version": 2,
+            "session_id": "legacy-session",
+            "conversation_id": "legacy-session",
+            "run_id": "legacy-run",
+            "step_index": 0,
+            "model_id": 1,
+            "quant_bits": 4,
+            "ctx": 4096,
+            "title": "legacy",
+            "created_at": "2026-01-01T00:00:00Z",
+            "last_used": "2026-01-01T00:00:00Z",
+            "payload_bytes": 1,
+            "tokens": 1,
+            "tokens_sha256": "0" * 64,
+            "segments": [
+                {
+                    "start": 0,
+                    "end": 1,
+                    "kind": "tool",
+                    "key": "legacy-retry",
+                    "content_hash": legacy_hash,
+                    "source": "test",
+                }
+            ],
+            "request_view": json.loads(ModelMessagesTypeAdapter.dump_json([old])),
+        }
+    )
+
+    assert record.request_view is not None
+    migrated = record.request_view[0]
+    assert migrated.parts[0].part_kind != "retry-prompt"
+    prepared = prepare_provenance(record.request_view, record.segments, loaded=1)
+
+    assert prepared.records[0].content_hash == legacy_hash
+    assert prepared.bound_messages == (migrated,)
 
 
 def test_arbitrary_additional_canonical_messages_are_valid() -> None:

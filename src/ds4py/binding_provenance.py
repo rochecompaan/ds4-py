@@ -31,7 +31,7 @@ from ds4py._json import is_json_object, is_string_key_mapping
 from ds4py._pydantic_ai_compat import is_legacy_retry_prompt
 from ds4py.engine.transcript import Segment, validate_segment_coverage
 from ds4py.errors import EngineError
-from ds4py.message_metadata import DS4_CONTEXT_PAGING, DS4_KEY, DS4_SOURCE, DS4_VIEW_OF, PagingMarker
+from ds4py.message_metadata import DS4_CONTEXT_PAGING, DS4_KEY, DS4_LEGACY_RETRY, DS4_SOURCE, DS4_VIEW_OF, PagingMarker
 from ds4py.message_rendering import stable_text
 
 if TYPE_CHECKING:
@@ -215,6 +215,31 @@ def _content_hash(message: ModelMessage) -> str:
     return _digest(_projection(message))
 
 
+def _legacy_content_hash(message: ModelMessage) -> str:
+    """Reconstruct a pre-2.79 retry hash only for saved-provenance verification."""
+    projection = _projection(message)
+    raw_legacy = (message.metadata or {}).get(DS4_LEGACY_RETRY)
+    legacy_by_index = raw_legacy if isinstance(raw_legacy, Mapping) else {}
+    for index, (part, projected) in enumerate(zip(message.parts, projection["parts"], strict=True)):
+        if isinstance(part, ToolReturnPart) and part.outcome == "retried":
+            projected["kind"] = "retry-prompt"
+            projected.pop("retried", None)
+        elif isinstance(part, RetryFeedbackPart):
+            raw = legacy_by_index.get(str(index))
+            if not isinstance(raw, Mapping):
+                continue
+            tool_name = raw.get("tool_name")
+            tool_call_id = raw.get("tool_call_id")
+            if (isinstance(tool_name, str) or tool_name is None) and isinstance(tool_call_id, str):
+                projection["parts"][index] = {
+                    "kind": "retry-prompt",
+                    "name": tool_name,
+                    "content": projected["content"],
+                    "id": tool_call_id,
+                }
+    return _digest(projection)
+
+
 def message_content_hash(message: ModelMessage) -> str:
     """Return the canonical content hash without changing the message."""
     return _content_hash(message)
@@ -372,9 +397,10 @@ def prepare_provenance(  # noqa: C901, PLR0912, PLR0915 - Restore validation cov
             raise EngineError(f"the save record message key {key!r} is out of snapshot order")
         message = snapshot[position]
         content_hash = _content_hash(message)
-        if content_hash != hashes[key]:
+        saved_hash = hashes[key]
+        if content_hash != saved_hash and _legacy_content_hash(message) != saved_hash:
             raise EngineError(f"the save record content hash for message key {key!r} does not match the snapshot")
-        records.append(BoundMessage(key, content_hash, ranges[key][0], ranges[key][1]))
+        records.append(BoundMessage(key, saved_hash, ranges[key][0], ranges[key][1]))
         bound_messages.append(message)
         previous = position
 

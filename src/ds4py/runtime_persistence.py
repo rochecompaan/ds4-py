@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Mapping
 from copy import deepcopy
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, override
 
+import anyio
 from pydantic_ai.messages import BinaryContent, BinaryImage, ImageUrl, ToolReturnPart, UserPromptPart
-from pydantic_ai_harness.step_persistence import ContinuableSnapshot
+from pydantic_ai_harness.step_persistence import ContinuableSnapshot, FileStepStore
 
+from ds4py._pydantic_ai_compat import preserve_legacy_retry_metadata
 from ds4py.errors import EngineError
 from ds4py.store import SaveRecord, token_digest
 
@@ -17,6 +21,38 @@ if TYPE_CHECKING:
     from pydantic_ai.messages import ModelMessage
 
     from ds4py.store import SegmentProvenance
+
+
+class DS4FileStepStore(FileStepStore):
+    """Preserve serialized retry identity across the Harness 2.79 migration."""
+
+    @override
+    async def list_snapshots(self, *, run_id: str, include_interrupted: bool = False) -> list[ContinuableSnapshot]:
+        snapshots = await super().list_snapshots(run_id=run_id, include_interrupted=include_interrupted)
+        # Snapshot files are immutable per step. Re-read their raw JSON only to
+        # recover retry fields that Pydantic AI drops during migration.
+        texts = await anyio.to_thread.run_sync(self._sync_read_snapshot_texts, run_id)
+        raw_by_step: dict[int, object] = {}
+        for text in texts:
+            try:
+                data = json.loads(text)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, Mapping) and type(data.get("step_index")) is int:
+                raw_by_step[data["step_index"]] = data.get("messages")
+        for snapshot in snapshots:
+            preserve_legacy_retry_metadata(snapshot.messages, raw_by_step.get(snapshot.step_index))
+        return snapshots
+
+    @override
+    async def latest_snapshot(self, *, run_id: str, include_interrupted: bool = False) -> ContinuableSnapshot | None:
+        snapshot = await super().latest_snapshot(run_id=run_id, include_interrupted=include_interrupted)
+        if snapshot is None:
+            return None
+        loaded = await anyio.to_thread.run_sync(self._sync_load_latest_snapshot, run_id, include_interrupted)
+        if loaded is not None:
+            preserve_legacy_retry_metadata(snapshot.messages, loaded[1])
+        return snapshot
 
 
 def _contains_image(content: object) -> bool:
