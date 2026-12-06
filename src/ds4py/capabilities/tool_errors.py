@@ -9,7 +9,9 @@ from pydantic import ValidationError
 from pydantic_ai import CallToolsNode, ModelRequestNode
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ModelRetry, UnexpectedModelBehavior
-from pydantic_ai.messages import ModelRequest, RetryPromptPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import ModelRequest, ToolCallPart, ToolReturnPart
+
+from ds4py._pydantic_ai_compat import is_legacy_retry_prompt
 
 if TYPE_CHECKING:
     from pydantic_ai.capabilities import AgentNode, NodeResult
@@ -59,7 +61,9 @@ class ToolErrorRecovery(AbstractCapability[object]):
             raise error
 
         answered = {
-            part.tool_call_id for part in interrupted.parts if isinstance(part, ToolReturnPart | RetryPromptPart)
+            part.tool_call_id
+            for part in interrupted.parts
+            if isinstance(part, ToolReturnPart) or is_legacy_retry_prompt(part)
         }
         unanswered = [
             part

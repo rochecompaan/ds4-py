@@ -281,9 +281,13 @@ class SaveRecord:
         else:
             from pydantic_ai.messages import ModelMessagesTypeAdapter  # noqa: PLC0415 - Keep the optional harness lazy at import time.
 
+            from ds4py._pydantic_ai_compat import preserve_legacy_retry_metadata  # noqa: PLC0415 - Lazy harness compatibility.
+
             if not isinstance(raw_view, (list, tuple)):
                 raise ValueError("request_view must be a list")
-            request_view = tuple(ModelMessagesTypeAdapter.validate_python(list(raw_view)))
+            loaded_view = ModelMessagesTypeAdapter.validate_python(list(raw_view))
+            preserve_legacy_retry_metadata(loaded_view, raw_view)
+            request_view = tuple(loaded_view)
         return cls(
             version=_integer(data["version"], "version"),
             session_id=_string(data["session_id"], "session_id"),

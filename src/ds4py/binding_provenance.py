@@ -18,7 +18,7 @@ from pydantic_ai.messages import (
     ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
-    RetryPromptPart,
+    RetryFeedbackPart,
     SystemPromptPart,
     TextPart,
     ThinkingPart,
@@ -28,9 +28,10 @@ from pydantic_ai.messages import (
 )
 
 from ds4py._json import is_json_object, is_string_key_mapping
+from ds4py._pydantic_ai_compat import is_legacy_retry_prompt
 from ds4py.engine.transcript import Segment, validate_segment_coverage
 from ds4py.errors import EngineError
-from ds4py.message_metadata import DS4_CONTEXT_PAGING, DS4_KEY, DS4_SOURCE, DS4_VIEW_OF, PagingMarker
+from ds4py.message_metadata import DS4_CONTEXT_PAGING, DS4_KEY, DS4_LEGACY_RETRY, DS4_SOURCE, DS4_VIEW_OF, PagingMarker
 from ds4py.message_rendering import stable_text
 
 if TYPE_CHECKING:
@@ -47,6 +48,7 @@ class _ProjectionPart(TypedDict, total=False):
     args: dict[str, JsonValue]
     id: str
     raw: str
+    retried: bool
 
 
 class _MessageProjection(TypedDict):
@@ -114,12 +116,14 @@ def _json_safe_content(value: object) -> object:
     return value
 
 
-def _projection(message: ModelMessage) -> _MessageProjection:
+def _projection(message: ModelMessage, *, legacy: bool = False) -> _MessageProjection:
     dumped = ModelMessagesTypeAdapter.dump_python([message], warnings=False)[0]
     projected: _MessageProjection = {"kind": dumped["kind"], "parts": []}
     if isinstance(message, ModelRequest) and message.instructions is not None:
         projected["instructions"] = message.instructions
-    for part in dumped["parts"]:
+    raw_legacy = (message.metadata or {}).get(DS4_LEGACY_RETRY) if legacy else None
+    legacy_by_index = raw_legacy if isinstance(raw_legacy, Mapping) else {}
+    for index, part in enumerate(dumped["parts"]):
         kind = part["part_kind"]
         if kind in ("system-prompt", "instruction", "user-prompt", "text", "thinking"):
             projected["parts"].append({"kind": kind, "content": _json_safe_content(part["content"])})
@@ -136,14 +140,32 @@ def _projection(message: ModelMessage) -> _MessageProjection:
                 item["raw"] = raw
             projected["parts"].append(item)
         elif kind in {"tool-return", "retry-prompt"}:
-            projected["parts"].append(
-                {
-                    "kind": kind,
-                    "name": part["tool_name"],
-                    "content": stable_text(_json_safe_content(part["content"])),
-                    "id": part["tool_call_id"],
-                }
-            )
+            retried = part.get("outcome") == "retried"
+            content = part["content"]
+            raw = legacy_by_index.get(str(index))
+            if legacy and isinstance(raw, Mapping) and "content" in raw:
+                content = raw["content"]
+            result: _ProjectionPart = {
+                "kind": "retry-prompt" if legacy and retried else kind,
+                "name": part["tool_name"],
+                "content": stable_text(_json_safe_content(content)),
+                "id": part["tool_call_id"],
+            }
+            if retried and not legacy:
+                result["retried"] = True
+            projected["parts"].append(result)
+        elif kind == "retry-feedback":
+            content = stable_text(_json_safe_content(part["content"]))
+            raw = legacy_by_index.get(str(index))
+            if isinstance(raw, Mapping):
+                tool_name = raw.get("tool_name")
+                tool_call_id = raw.get("tool_call_id")
+                if (isinstance(tool_name, str) or tool_name is None) and isinstance(tool_call_id, str):
+                    projected["parts"].append(
+                        {"kind": "retry-prompt", "name": tool_name, "content": content, "id": tool_call_id}
+                    )
+                    continue
+            projected["parts"].append({"kind": kind, "content": content})
     return projected
 
 
@@ -210,6 +232,11 @@ def _content_hash(message: ModelMessage) -> str:
     return _digest(_projection(message))
 
 
+def _legacy_content_hash(message: ModelMessage) -> str:
+    """Reconstruct a pre-2.79 retry hash only for saved-provenance verification."""
+    return _digest(_projection(message, legacy=True))
+
+
 def message_content_hash(message: ModelMessage) -> str:
     """Return the canonical content hash without changing the message."""
     return _content_hash(message)
@@ -228,17 +255,20 @@ def _validate(messages: Sequence[ModelMessage]) -> None:
         for part in parts:
             if isinstance(part, UserPromptPart) and not isinstance(part.content, str):
                 raise EngineError("image input requires M5 vision support")
-            if isinstance(message, ModelRequest) and not isinstance(
-                part,
-                (
-                    SystemPromptPart,
-                    InstructionPart,
-                    InstructionBaselinePart,
-                    InstructionDeltaPart,
-                    UserPromptPart,
-                    ToolReturnPart,
-                    RetryPromptPart,
-                ),
+            if isinstance(message, ModelRequest) and not (
+                isinstance(
+                    part,
+                    (
+                        SystemPromptPart,
+                        InstructionPart,
+                        InstructionBaselinePart,
+                        InstructionDeltaPart,
+                        UserPromptPart,
+                        ToolReturnPart,
+                        RetryFeedbackPart,
+                    ),
+                )
+                or is_legacy_retry_prompt(part)
             ):
                 raise EngineError(f"unsupported harness request part: {type(part).__name__}")
             if isinstance(message, ModelResponse) and not isinstance(part, (TextPart, ThinkingPart, ToolCallPart)):
@@ -364,9 +394,10 @@ def prepare_provenance(  # noqa: C901, PLR0912, PLR0915 - Restore validation cov
             raise EngineError(f"the save record message key {key!r} is out of snapshot order")
         message = snapshot[position]
         content_hash = _content_hash(message)
-        if content_hash != hashes[key]:
+        saved_hash = hashes[key]
+        if content_hash != saved_hash and _legacy_content_hash(message) != saved_hash:
             raise EngineError(f"the save record content hash for message key {key!r} does not match the snapshot")
-        records.append(BoundMessage(key, content_hash, ranges[key][0], ranges[key][1]))
+        records.append(BoundMessage(key, saved_hash, ranges[key][0], ranges[key][1]))
         bound_messages.append(message)
         previous = position
 

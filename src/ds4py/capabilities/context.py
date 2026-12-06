@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Literal, override
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import ModelRequest, ToolReturn, ToolReturnPart
 
-from ds4py.binding_plan import request_instructions
 from ds4py.errors import ContextExhausted, EngineError
 from ds4py.summary_usage import summary_usage
 
@@ -221,7 +220,9 @@ class ContextStrategy(AbstractCapability, ABC):
         """Measure the effective configured projection, not the old bound chat."""
         params = request_context.model_request_parameters
         count = self.binder.project_request(
-            messages, tools=params.declared_tool_defs.values(), instructions=request_instructions(messages, params)
+            messages,
+            tools=params.declared_tool_defs.values(),
+            instructions=self.binder.instructions_for_request(messages, params),
         )
         return self.binder.reserve_overflow(count)
 

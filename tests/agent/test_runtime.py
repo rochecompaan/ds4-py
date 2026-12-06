@@ -54,6 +54,7 @@ def fake_engine(
     family: str = "qwen",
     model_id: int = 7,
     payload_support: bool | None = None,
+    think: ThinkMode = ThinkMode.NONE,
 ) -> Engine:
     info = replace(
         FakeNative()._info,
@@ -69,7 +70,7 @@ def fake_engine(
         if script is None
         else FakeNative(info=info, script=script, payload_support=payload_support)
     )
-    return ds4py.open("f.gguf", ctx=65536, think=ThinkMode.NONE, native=native)
+    return ds4py.open("f.gguf", ctx=65536, think=think, native=native)
 
 
 def scripted_rounds(*texts: Any) -> Any:

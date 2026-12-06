@@ -6,12 +6,14 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from pydantic_ai.messages import ModelRequest, RetryPromptPart, ToolReturnPart, UserPromptPart
-from pydantic_ai.models import Model
+from pydantic_ai.messages import ModelRequest, ModelResponse, RetryFeedbackPart, UserPromptPart
+from pydantic_ai.models import _instruction_parts_of
 
+from ds4py._pydantic_ai_compat import is_framework_feedback
 from ds4py.binding_provenance import BoundMessage, _validate, keyed_messages
 from ds4py.engine.prompt import PromptBuilder
 from ds4py.engine.transcript import Segment, Transcript, TranscriptReplacement, TranscriptView
+from ds4py.errors import EngineError
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -27,12 +29,45 @@ if TYPE_CHECKING:
 type Signature = tuple[str, str | None, int]
 type SavedNotes = tuple[tuple[str, tuple[tuple[str, str | None], ...]], ...]
 
-_RESERVE_CONTINUATION = (ToolReturnPart, RetryPromptPart)
+
+def _is_continuation(part: object) -> bool:
+    return is_framework_feedback(part)
 
 
-def request_instructions(messages: Sequence[ModelMessage], params: ModelRequestParameters) -> str | None:
-    """Resolve the same effective instructions for projection and preparation."""
-    parts = Model._get_instruction_parts(messages, params)
+def _validate_feedback_ownership(messages: Sequence[ModelMessage]) -> None:
+    for index, message in enumerate(messages):
+        if (
+            isinstance(message, ModelRequest)
+            and any(isinstance(part, RetryFeedbackPart) for part in message.parts)
+            and (index == 0 or not isinstance(messages[index - 1], ModelResponse))
+        ):
+            raise EngineError("retry feedback must follow its preceding response")
+
+
+def request_instructions(
+    messages: Sequence[ModelMessage],
+    params: ModelRequestParameters,
+    *,
+    prefer_history: bool = False,
+) -> str | None:
+    """Resolve instructions, preserving a saved baseline only for restored binding."""
+    if not prefer_history:
+        # The pinned extractor reads the newest request, including an explicit
+        # empty instruction override and requests without structured parameters.
+        parts = _instruction_parts_of(messages, params)
+    else:
+        # Keep the instruction baseline already bound into native history. Harness
+        # capabilities such as LocalWorkspace can otherwise change an old prefix on restore.
+        history_params = replace(params, instruction_parts=None)
+        is_new_turn = bool(
+            messages
+            and isinstance(messages[-1], ModelRequest)
+            and any(isinstance(part, UserPromptPart) for part in messages[-1].parts)
+        )
+        history = messages[:-1] if is_new_turn else messages
+        parts = _instruction_parts_of(history, history_params)
+        if parts is None:
+            parts = _instruction_parts_of(messages, params)
     if not bool(parts):
         return None
     return "\n\n".join(part.content for part in parts) or None
@@ -186,7 +221,7 @@ class _BoundaryBuilder:
 def _trailing_request(messages: Sequence[ModelMessage]) -> bool:
     if not messages or not isinstance(messages[-1], ModelRequest):
         return False
-    return any(isinstance(part, (UserPromptPart, ToolReturnPart, RetryPromptPart)) for part in messages[-1].parts)
+    return any(isinstance(part, UserPromptPart) or _is_continuation(part) for part in messages[-1].parts)
 
 
 def _continuation(messages: Sequence[ModelMessage]) -> bool:
@@ -194,7 +229,7 @@ def _continuation(messages: Sequence[ModelMessage]) -> bool:
         messages
         and isinstance(messages[-1], ModelRequest)
         and messages[-1].parts
-        and isinstance(messages[-1].parts[-1], _RESERVE_CONTINUATION)
+        and _is_continuation(messages[-1].parts[-1])
     )
 
 
@@ -319,6 +354,7 @@ def plan_transition(
     """Plan one transition from an immutable binder snapshot."""
     candidates = list(prepared.candidates)
     _validate(candidates)
+    _validate_feedback_ownership(candidates)
     keyed = keyed_messages(candidates, state.records)
     preview = provider.preview() if provider is not None else None
     restored = {key: list(notes) for key, notes in state.restored_notes.items()}

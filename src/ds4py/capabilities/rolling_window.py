@@ -13,7 +13,6 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 
-from ds4py.binding_plan import request_instructions
 from ds4py.binding_provenance import ensure_message_keys
 from ds4py.capabilities.context import TOOL_RESULT_DOES_NOT_FIT, ContextRequest, ContextStrategy, RoomResult
 from ds4py.capabilities.rolling_window_session import RollingWindowSession
@@ -397,9 +396,8 @@ class RollingWindow(ContextStrategy):
                     continue
             raise ContextExhausted("pending tool errors do not fit the rolling-window context") from selection_error
 
-    @staticmethod
-    def _instructions(messages: Sequence[ModelMessage], request_context: ModelRequestContext) -> str | None:
-        return request_instructions(messages, request_context.model_request_parameters)
+    def _instructions(self, messages: Sequence[ModelMessage], request_context: ModelRequestContext) -> str | None:
+        return self.binder.instructions_for_request(messages, request_context.model_request_parameters)
 
     def _select(  # noqa: PLR0913 - Tool fallback must share the exact recovery-window measurement.
         self,
