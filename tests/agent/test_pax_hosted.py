@@ -598,6 +598,67 @@ def test_unregistered_host_cancellation_is_terminal_and_clears_native_signal(tmp
             asyncio.run(runtime.close())
 
 
+class _GatedLatestSnapshotStore(FileStepStore):
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        self.lookup_started = asyncio.Event()
+        self.release_lookup = asyncio.Event()
+
+    @override
+    async def latest_snapshot(self, *, run_id: str, include_interrupted: bool = False) -> Any:
+        self.lookup_started.set()
+        await self.release_lookup.wait()
+        return await super().latest_snapshot(run_id=run_id, include_interrupted=include_interrupted)
+
+
+def test_repeated_cancellation_drains_terminal_reconciliation(tmp_path: Path) -> None:
+    """A second raw task cancellation must not abandon an in-flight terminal snapshot write."""
+    store = SessionStore(tmp_path / "home")
+    with fake_engine(script=scripted_rounds("unused")) as engine:
+        model = BlockingModel(engine.session(), sampling=SamplingPolicy(seed=1))
+        runtime = AgentRuntime(model, project_dir(tmp_path), store=store)
+        host_store = _GatedLatestSnapshotStore(tmp_path / "host-steps")
+
+        async def scenario() -> None:
+            model.entered = asyncio.Event()
+            model.release = asyncio.Event()
+
+            async def invoke() -> None:
+                runtime.begin_hosted_turn()
+                try:
+                    await runtime.components.agent.run(
+                        "interrupt",
+                        conversation_id=runtime.session_id,
+                        run_id="repeated-cancel",
+                        capabilities=runtime.hosted_capabilities(host_store),
+                    )
+                finally:
+                    await runtime.end_hosted_turn(outcome="cancelled", error=asyncio.CancelledError())
+
+            prompt = asyncio.create_task(invoke())
+            await asyncio.wait_for(model.entered.wait(), timeout=10)
+            runtime.cancel()
+            await asyncio.wait_for(host_store.lookup_started.wait(), timeout=5)
+            runtime.cancel()
+            host_store.release_lookup.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(prompt, timeout=5)
+
+            assert runtime._active is None
+            assert runtime.status == "interrupted"
+            events = read_events(store.session_dir(runtime.session_id) / "events.jsonl")
+            assert [line["payload"]["status"] for line in events if line["kind"] == "run_end"] == ["interrupted"]
+            host_events = await host_store.list_events(run_id="repeated-cancel")
+            assert [event.kind for event in host_events if event.kind in {"run_completed", "run_failed"}] == [
+                "run_failed"
+            ]
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
 class _TerminalWriteFailureStore(FileStepStore):
     @override
     async def append_event(self, event: StepEvent) -> None:

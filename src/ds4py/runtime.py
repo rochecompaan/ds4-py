@@ -126,6 +126,7 @@ class _HostedInvocation:
     caller: asyncio.Task[object] | None = None
     activity: _Activity | None = None
     registered: bool = False
+    finalization: asyncio.Task[None] | None = None
 
 
 def _bindable(messages: list[ModelMessage]) -> list[ModelMessage]:
@@ -802,6 +803,15 @@ class AgentRuntime:
             invocation.store.discard_terminal(invocation)
             if self._hosted_invocation is invocation:
                 self._hosted_invocation = None
+            return
+        if invocation.finalization is None:
+            invocation.finalization = asyncio.create_task(self._reconcile_hosted(invocation, error))
+        await await_retained(invocation.finalization)
+
+    async def _reconcile_hosted(self, invocation: _HostedInvocation, error: BaseException | None) -> None:
+        """Retain terminal publication independently of repeated caller cancellation."""
+        activity = invocation.activity
+        if activity is None:
             return
         with anyio.CancelScope(shield=True):
             try:
