@@ -51,23 +51,22 @@ def request_instructions(
     prefer_history: bool = False,
 ) -> str | None:
     """Resolve instructions, preserving a saved baseline only for restored binding."""
-    # Keep the instruction baseline already bound into native history. Harness
-    # capabilities such as LocalWorkspace can otherwise change an old prefix on restore.
-    history_params = replace(params, instruction_parts=None)
-    is_new_turn = bool(
-        messages
-        and isinstance(messages[-1], ModelRequest)
-        and any(isinstance(part, UserPromptPart) for part in messages[-1].parts)
-    )
-    history = messages[:-1] if is_new_turn else messages
-    if params.instruction_parts is not None and not prefer_history:
-        # An explicit current-request value, including an empty override, wins.
-        parts = params.instruction_parts
+    if not prefer_history:
+        # The pinned extractor reads the newest request, including an explicit
+        # empty instruction override and requests without structured parameters.
+        parts = _instruction_parts_of(messages, params)
     else:
+        # Keep the instruction baseline already bound into native history. Harness
+        # capabilities such as LocalWorkspace can otherwise change an old prefix on restore.
+        history_params = replace(params, instruction_parts=None)
+        is_new_turn = bool(
+            messages
+            and isinstance(messages[-1], ModelRequest)
+            and any(isinstance(part, UserPromptPart) for part in messages[-1].parts)
+        )
+        history = messages[:-1] if is_new_turn else messages
         parts = _instruction_parts_of(history, history_params)
         if parts is None:
-            # DS4Model supports inline system prompts, so its instance method delegates
-            # directly to this extractor without adding a framing announcement.
             parts = _instruction_parts_of(messages, params)
     if not bool(parts):
         return None

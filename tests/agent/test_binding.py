@@ -28,6 +28,7 @@ from ds4py import ThinkMode
 from ds4py._native.fake import FakeNative
 from ds4py._pydantic_ai_compat import legacy_retry_prompt
 from ds4py.binding import MessageBinder
+from ds4py.binding_plan import request_instructions
 from ds4py.binding_provenance import BoundMessage, _content_hash, prepare_provenance
 from ds4py.engine.session import Engine, Session
 from ds4py.errors import EngineError
@@ -244,6 +245,18 @@ def test_current_instruction_override_replaces_saved_baseline(override: str) -> 
         assert "old rules" not in decoded
         if override:
             assert override in decoded
+
+
+@pytest.mark.parametrize(("override", "expected"), [("new rules", "new rules"), ("", None)])
+def test_normal_request_uses_newest_structured_instructions(override: str, expected: str | None) -> None:
+    old = user("old")
+    old.instructions = "old rules"
+    current = user("current")
+    current.instructions = override
+    messages = [old, ModelResponse([TextPart("answer")]), current]
+
+    assert request_instructions(messages, ModelRequestParameters()) == expected
+    assert request_instructions(messages, ModelRequestParameters(), prefer_history=True) == "old rules"
 
 
 def test_system_and_instruction_parts_are_separate_system_segments() -> None:
