@@ -49,7 +49,13 @@ def _snapshot_data(text: str) -> Mapping[str, object]:
 
 
 class DS4FileStepStore(FileStepStore):
-    """Preserve serialized retry identity across the Harness 2.79 migration."""
+    """Preserve serialized retry identity across the Pydantic AI 2.79 migration.
+
+    These overrides mirror Harness 0.79.0 ``FileStepStore.list_snapshots`` and
+    ``FileStepStore.latest_snapshot`` so each snapshot keeps its raw retry metadata.
+    Recheck the mirrored methods and private media helpers on every Harness upgrade
+    until Harness exposes a snapshot decode hook.
+    """
 
     async def _decode_snapshot(self, run_id: str, data: Mapping[str, object]) -> ContinuableSnapshot:
         raw_messages = data["messages"]
