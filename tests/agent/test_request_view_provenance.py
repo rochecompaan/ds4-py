@@ -4,6 +4,7 @@ from typing import cast
 
 import pytest
 from pydantic_ai.messages import (
+    InstructionBaselinePart,
     ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
@@ -202,6 +203,17 @@ def test_mismatched_segment_hash_fails() -> None:
 
     with pytest.raises(EngineError, match=r"content hash.*does not match"):
         _prepare(canonical, request_view, segments)
+
+
+def test_stale_hash_with_resident_instruction_parts_raises_provenance_error() -> None:
+    message = ModelRequest(
+        [UserPromptPart("request"), InstructionBaselinePart(instructions=[])],
+        metadata={DS4_KEY: "old"},
+    )
+    segment = SegmentProvenance(0, 1, "user", "old", "0" * 64, "test")
+
+    with pytest.raises(EngineError, match=r"content hash.*does not match"):
+        prepare_provenance([message], [segment], loaded=1)
 
 
 def test_keyed_segment_must_resolve_to_one_view_message() -> None:
