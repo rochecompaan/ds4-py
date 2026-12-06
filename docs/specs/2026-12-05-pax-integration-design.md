@@ -2,13 +2,15 @@
 
 Date: 2026-12-05
 Issue: #48
-Status: Validated with Pax 0.79.0, fake-engine probes, and a Bonsai CUDA live smoke test
+Status: Hosted runtime foundation implemented; production launcher and remaining native live gates pending
 
 ## Decision
 
 Proceed with a bounded Pax integration. Pax can own the terminal and conversation head while ds4 owns the native engine and its state. The full plugin passed the headless and terminal probes.
 
 This decision does not approve a full TUI migration. A Bonsai CUDA smoke test passed native startup, text generation, two fresh-process continuations, and a write/read tool round. Live cancellation, compaction, deterministic replay parity, and interactive terminal behavior still require validation before migration.
+
+The production source now includes the 0.79 dependency pins, retry-provenance fixes, hosted run adapter, conversation adoption, and maintained fake-engine regression tests. The spike launchers and terminal probes remain evidence only; they are not part of the production package.
 
 ## Version compatibility
 
@@ -88,7 +90,7 @@ Background fork execution remains disabled. The proven foreground fork copies ho
 ## Required follow-up work
 
 1. **Remaining native live gate:** Run streaming, thinking, cancellation, compaction, and deterministic replay checks with a local model. The Bonsai smoke already covered native startup, text generation, fresh-process continuation, and tool calls.
-2. **Production launcher:** Move the spike plugin into a supported package entry point. Keep the isolated configuration and disabled-feature defaults.
+2. **Production launcher:** Move the spike plugin into a supported package entry point behind an explicit opt-in UI selection. Keep the stock TUI as the default and preserve the isolated configuration and disabled-feature defaults.
 3. **Native commands and status:** Map ds4 compaction, context, interruption, token usage, and engine errors to Pax commands and status displays.
 4. **Capability reload:** Rebuild the Pax agent and native capabilities together after a tool-set change. Do not mutate only one side.
 5. **Conformance automation:** Convert the PTY probe's terminal assertions into a maintained integration test with a fake native engine.
