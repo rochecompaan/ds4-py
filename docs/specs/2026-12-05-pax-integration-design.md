@@ -6,7 +6,7 @@ Status: Hosted runtime foundation implemented; production launcher and remaining
 
 ## Decision
 
-Proceed with a bounded Pax integration. Pax can own the terminal and conversation head while ds4 owns the native engine and its state. The full plugin passed the headless and terminal probes.
+Proceed with a bounded Pax integration. Pax can own the terminal and conversation head while ds4 owns the native engine and its state. Maintained fake-engine regressions drive a real Pax `Session` with its stock `Agent`, including Pax's plain persistence capability. Interactive terminal behavior remains outside the automated evidence.
 
 This decision does not approve a full TUI migration. A Bonsai CUDA smoke test passed native startup, text generation, two fresh-process continuations, and a write/read tool round. Live cancellation, compaction, deterministic replay parity, and interactive terminal behavior still require validation before migration.
 
@@ -16,7 +16,7 @@ The production source now includes the 0.79 dependency pins, retry-provenance fi
 
 | Component | Before the spike | Spike target | Result |
 | --- | --- | --- | --- |
-| Pax | Not installed | 0.79.0 | Full plugin and terminal probes passed |
+| Pax | Not installed | 0.79.0 | Real `Session` fake-engine regressions passed |
 | Harness | 0.59.0 | 0.79.0 | Portable suite passed |
 | Pydantic AI | 2.59.0 | 2.79.0 | Portable suite passed |
 
@@ -39,9 +39,9 @@ KV means the native model's key-value cache. A native save record links that cac
 
 `AgentRuntime.run()` delegates to `AgentRuntime._run_hosted()`. The adapter calls `runtime.components.agent` instead of keeping a second agent loop. Existing CLI and compaction behavior therefore uses the same integration path as Pax.
 
-`runtime.hosted_capabilities(store)` adds one Harness `StepPersistence` recorder for the host store. Pax persistence and ds4 `StepPersistence` have the same capability `id`, `store`, and `capture_frontier`; Pydantic AI merges same-ID capabilities field-by-field within a layer, and the persisted run/snapshot evidence shows one recorder's output rather than two desirable independent recorders. The hosted capabilities also add the run wrapper that synchronizes runtime status, messages, events, native usage, and failures. The caller must omit the runtime's ordinary persistence capability.
+`runtime.hosted_capabilities(store)` adds one plain Harness `StepPersistence` recorder over a delegating store. Pax persistence and ds4's recorder have the same capability class, `id`, and `capture_frontier`; Pydantic AI merges them within a layer, with ds4's delegating store retained last and writing through to the same host store. Intermediate events and snapshots write immediately. The store holds only the terminal event until the outer finalizer, so toolset-exit failure or cancellation replaces a tentative success rather than leaving contradictory terminal records. This is one recorder, not an independent second persistence stream. The hosted capabilities also add the run wrapper that synchronizes runtime status, messages, events, native usage, and failures. The caller must omit the runtime's ordinary persistence capability.
 
-`begin_hosted_turn()` registers the current outer task. `runtime.cancel()` signals native work and cancels that task. Native stream cleanup also handles direct cancellation of the outer Pax task and clears the worker cancellation flag.
+`begin_hosted_turn()` registers the current outer task. A host using its own stock `Agent` awaits `end_hosted_turn(outcome=..., error=...)` after `Agent.run` and all its toolsets have exited; completion, failure, and cancellation use their corresponding explicit outcomes. `AgentRuntime.run()` and ds4's composed agent retain their own outer-run finalization boundary. `runtime.cancel()` signals native work and cancels the registered task. Native stream cleanup also handles direct cancellation of the outer Pax task and clears the worker cancellation flag.
 
 At completion, `_run_hosted()` adopts the agent result's exact `all_messages()`. It then mirrors the native-binding view through `result._state.message_history`. Pydantic AI 2.79 has no public setter for that state. The full-plugin resume tests cover this isolated private compatibility seam.
 
@@ -54,30 +54,30 @@ At completion, `_run_hosted()` adopts the agent result's exact `all_messages()`.
 3. If the record is missing or the messages differ, reset native state.
 4. Keep the Pax messages and let the next model request render and prefill them.
 
-A completed Pax turn calls `runtime.save()`. This writes the native save record and moves the ds4 session artifacts when the Pax conversation ID changes. Interrupted and failed turns do not create a completed native save record.
+A completed Pax turn first awaits `end_hosted_turn(outcome="completed")`, then calls `runtime.save()`. This writes the native save record and moves the ds4 session artifacts when the Pax conversation ID changes. Failed and cancelled turns pass their error to `end_hosted_turn()` and do not create a completed native save record.
 
 ## Lifecycle conformance
 
 | Case | Evidence | Result |
 | --- | --- | --- |
-| Startup | `run_plugin.py` and `ui_probe.py` | Plugin loaded `ds4:current` and completed a turn |
+| Startup | `test_stock_pax_session_finalizes_hosted_turn_at_host_boundary` | A real Pax `Session` with a stock `Agent` adopted `ds4:current` and completed a turn |
 | Streaming text | Headless and terminal probes | Pax received text deltas |
 | Streaming thinking | Headless probe | Pax received `ThinkingPartDelta` events |
 | Native tool calls | Terminal probe, portable agent suite, and Bonsai live smoke | Real Pax `write_file` and `read_file` calls created and returned the requested file |
 | Images | Hosted test and persistent-host probe | ds4 rejected input before native writes; Pax removed only the rejected submission, and later text plus fresh resume passed |
-| Cancellation | Hosted native test and terminal Escape probe | Native generation stopped and the runtime became `interrupted` |
+| Cancellation | Hosted native tests; terminal Escape remains live follow-up evidence | Native generation stopped and the runtime became `interrupted` |
 | Context-reserve compaction | Existing runtime and compaction suites through `_run_hosted()` | Native compaction and cancellation tests passed |
 | `/new` and `/clear` | Headless and terminal probes | Pax changed the UUID and ds4 cleared messages and native tokens |
 | Resume with valid KV | Headless and fresh-process terminal probes | Exact messages and native tokens loaded before the next turn |
 | Resume with missing KV | `test_adopt_missing_or_stale_native_save_forces_fresh_render` | ds4 kept host history and reset native state for full prefill |
 | Resume with stale KV | Same test | ds4 rejected the mismatched native record and reset native state |
-| Interrupted turn | Hosted tests and both probes | The outer task ended, native work drained, and no stale cancel flag remained |
+| Interrupted turn | Hosted tests | The outer task ended, native work drained, and no stale cancel flag remained |
 | Rewind | Truncated `Session.fork(message_count=1)` in the headless probe | Pax kept the truncated head and ds4 reset native state |
 | Foreground fork | Full `Session.fork()` in the headless probe | Pax copied history under a new UUID and ds4 reset native state |
 | Live tool-set changes | Resolved by initial configuration | Rebuild the Pax session after capability changes |
 | Live Bonsai CUDA smoke | Bonsai source `2160d37b106e901b81ca3fc1659f2800bd4cab1d`, RTX 3090/sm_86, 16K context | Three prompts passed: exact text, arithmetic after `--continue`, and write/read after another `--continue` |
 
-The portable suite contains 3,109 passing tests with 17 deselected tests. The deselected tests require native builds or live services. The static gate also passes.
+The final whole-branch validation runs the portable suite with native-build and live-service tests deselected, plus the static gate. This document does not pin a transient passing-test count.
 
 ## Disabled Pax features
 

@@ -10,9 +10,12 @@ from typing import Any, override
 import anyio
 import anyio.lowlevel
 import pytest
+from pydantic_ai import Agent
 from pydantic_ai.messages import BinaryContent, ModelMessage
 from pydantic_ai.toolsets import FunctionToolset
-from pydantic_ai_harness.step_persistence import FileStepStore
+from pydantic_ai_harness.step_persistence import FileStepStore, StepPersistence
+from pydantic_ai_harness.step_persistence.conversations import SqliteSessionStore
+from pydantic_ai_pax import Session
 from test_runtime import (
     BlockingAfterStartModel,
     BlockingModel,
@@ -56,6 +59,84 @@ def test_hosted_run_adopts_history_and_records_once(tmp_path: Path) -> None:
             assert snapshot is not None
             assert snapshot.state == "complete"
             assert local_snapshot is None
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
+def test_stock_pax_session_finalizes_hosted_turn_at_host_boundary(tmp_path: Path) -> None:
+    """A full plugin must work with Pax's stock Agent, not only ds4's composed agent."""
+    with fake_engine(script=scripted_rounds("stock answer")) as engine:
+        runtime = AgentRuntime(make_model(engine), project_dir(tmp_path))
+        session = Session(
+            Agent(),
+            deps=None,
+            conversations=SqliteSessionStore(database=tmp_path / "sessions.db"),
+            workspace=tmp_path,
+        )
+        session.model = "ds4:current"
+        session.resolve_model = lambda name: runtime.model if name == "ds4:current" else name
+        store = session.step_store
+        assert store is not None
+        session.plugins = tuple(runtime.hosted_capabilities(store))
+
+        async def scenario() -> None:
+            await runtime.adopt_host_conversation(session.conversation_id, session.messages)
+            runtime.begin_hosted_turn()
+            result = await session.prompt("hello")
+            await runtime.end_hosted_turn(outcome="completed")
+
+            snapshot = await store.latest_snapshot(run_id=result.run_id)
+            assert result.output == "stock answer"
+            assert runtime.status == "success"
+            assert runtime._active is None
+            assert dump(runtime.messages) == dump(session.messages)
+            assert snapshot is not None
+            assert snapshot.state == "complete"
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
+def test_stock_pax_session_merges_plain_step_persistence_into_one_terminal_record(tmp_path: Path) -> None:
+    """Pax persistence and ds4's deferred store must retain one recorder and one coherent terminal write."""
+    with fake_engine(script=scripted_rounds("merged answer")) as engine:
+        runtime = AgentRuntime(make_model(engine), project_dir(tmp_path))
+        session = Session(
+            Agent(),
+            deps=None,
+            conversations=SqliteSessionStore(database=tmp_path / "sessions.db"),
+            workspace=tmp_path,
+        )
+        session.model = "ds4:current"
+        session.resolve_model = lambda name: runtime.model if name == "ds4:current" else name
+        store = session.step_store
+        assert store is not None
+        session.plugins = (
+            StepPersistence(store=store, capture_frontier=True),
+            *runtime.hosted_capabilities(store),
+        )
+
+        async def scenario() -> None:
+            await runtime.adopt_host_conversation(session.conversation_id, session.messages)
+            runtime.begin_hosted_turn()
+            result = await session.prompt("hello")
+            await runtime.end_hosted_turn(outcome="completed")
+
+            events = await store.list_events(run_id=result.run_id)
+            terminal = [event for event in events if event.kind in {"run_completed", "run_failed"}]
+            snapshot = await store.latest_snapshot(run_id=result.run_id)
+            assert [event.kind for event in terminal] == ["run_completed"]
+            assert snapshot is not None
+            assert snapshot.state == "complete"
+            assert dump(snapshot.messages) == dump(session.messages)
+            assert dump(runtime.messages) == dump(session.messages)
+            assert runtime.status == "success"
+            assert runtime._active is None
 
         try:
             asyncio.run(scenario())
@@ -142,7 +223,7 @@ def test_hosted_turn_cancel_targets_current_prompt_task(tmp_path: Path, register
                     )
                 finally:
                     if register_turn:
-                        runtime.end_hosted_turn()
+                        await runtime.end_hosted_turn(outcome="cancelled", error=asyncio.CancelledError())
 
             prompt = asyncio.create_task(invoke())
             await asyncio.wait_for(model.entered.wait(), timeout=10)
@@ -230,14 +311,14 @@ def test_hosted_registration_is_task_local_across_competing_callers(tmp_path: Pa
                         capabilities=runtime.hosted_capabilities(host_store),
                     )
                 finally:
-                    runtime.end_hosted_turn()
+                    await runtime.end_hosted_turn(outcome="cancelled", error=asyncio.CancelledError())
 
             prompt = asyncio.create_task(invoke())
             await asyncio.wait_for(registered.wait(), timeout=5)
 
             async def competing_registration() -> None:
                 runtime.begin_hosted_turn()
-                runtime.end_hosted_turn()
+                await runtime.end_hosted_turn(outcome="completed")
 
             await asyncio.create_task(competing_registration())
             proceed.set()
@@ -278,7 +359,7 @@ def test_rejected_host_run_does_not_steal_admitted_record_identity(tmp_path: Pat
                         capabilities=runtime.hosted_capabilities(host_store),
                     )
                 finally:
-                    runtime.end_hosted_turn()
+                    await runtime.end_hosted_turn(outcome="completed")
 
             prompt = asyncio.create_task(invoke())
             await asyncio.wait_for(model.entered.wait(), timeout=10)
@@ -450,7 +531,7 @@ def test_child_host_run_does_not_inherit_outer_task_registration(tmp_path: Path)
                 assert parent.cancelling() == 0
             finally:
                 model.release.set()
-                runtime.end_hosted_turn()
+                await runtime.end_hosted_turn(outcome="completed")
 
         try:
             asyncio.run(scenario())

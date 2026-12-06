@@ -11,7 +11,7 @@ import asyncio
 import re
 from contextvars import ContextVar
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Literal, TypedDict, cast, override
@@ -30,7 +30,6 @@ from pydantic_ai.messages import (
 from pydantic_ai.usage import UsageLimits
 from pydantic_ai_harness.step_persistence import (
     ContinuableSnapshot,
-    EventKind,
     FileStepStore,
     StepPersistence,
     StepStore,
@@ -53,6 +52,7 @@ if TYPE_CHECKING:
     from pydantic_ai.capabilities.abstract import WrapRunHandler
     from pydantic_ai.models import ModelRequestContext
     from pydantic_ai.tools import RunContext
+    from pydantic_ai_harness.step_persistence import StepEvent, ToolEffectRecord
 
     from ds4py.agent_composition import ToolProfile
     from ds4py.capabilities.compaction import CompactionResult
@@ -116,13 +116,9 @@ class _Activity:
 @dataclass
 class _HostedInvocation:
     run_id: str
-    store: StepStore
-    owner: asyncio.Task[object]
+    store: _HostedStepStore
     caller: asyncio.Task[object] | None = None
     activity: _Activity | None = None
-    ctx: RunContext[object] | None = None
-    persistence: _HostedStepPersistence | None = None
-    entered: bool = False
     registered: bool = False
 
 
@@ -188,20 +184,27 @@ class _ModelStepTrace(AbstractCapability):
 class _HostedRun(AbstractCapability):
     """Run AgentRuntime bookkeeping around a host-owned agent invocation."""
 
-    def __init__(self, runtime: AgentRuntime, store: StepStore) -> None:
+    def __init__(self, runtime: AgentRuntime, store: _HostedStepStore) -> None:
         self._runtime = runtime
         self._store = store
         self._invocation: _HostedInvocation | None = None
 
     @override
     async def for_run(self, ctx: RunContext[object]) -> AbstractCapability[object]:
-        """Accept only the invocation created by the outer Agent.run entry point."""
-        invocation = self._runtime._host_invocation.get()
-        if invocation is None or invocation.entered:
+        """Create one host-finalized invocation on the agent's invoking task."""
+        if isinstance(ctx.agent, _RuntimeAgent) and not self._runtime._agent_run.get():
             raise EngineError("hosted runs require Agent.run on the invoking task")
-        invocation.entered = True
-        invocation.run_id = ctx.run_id or invocation.run_id
-        invocation.ctx = ctx
+        agent_caller = self._runtime._agent_run.get()
+        registered = self._runtime._host_caller.get()
+        caller = registered if agent_caller is None else agent_caller
+        invocation = _HostedInvocation(
+            ctx.run_id or uuid4().hex,
+            self._store,
+            registered if registered is caller else None,
+        )
+        self._store.bind(invocation)
+        if caller is not None:
+            self._runtime._hosted_invocations[caller] = invocation
         prepared = _HostedRun(self._runtime, self._store)
         prepared._invocation = invocation
         return prepared
@@ -218,78 +221,101 @@ class _HostedRun(AbstractCapability):
         return await self._runtime._run_hosted(ctx, handler, self._invocation)
 
 
-@dataclass
-class _HostedStepPersistence(StepPersistence[object]):
-    """Keep intermediate checkpoints and defer terminal events to the outer boundary."""
+class _HostedStepStore:
+    """Delegate one recorder's store while holding its terminal event for the host boundary."""
 
-    runtime: AgentRuntime = field(kw_only=True, repr=False)
-    _publish_terminal: bool = field(default=False, init=False, repr=False)
+    def __init__(self, delegate: StepStore, runtime: AgentRuntime) -> None:
+        self._delegate = delegate
+        self._runtime = runtime
+        self._invocations: dict[str, _HostedInvocation] = {}
+        self._terminal: dict[str, StepEvent] = {}
 
-    @override
-    async def for_run(self, ctx: RunContext[object]) -> AbstractCapability[object]:
-        invocation = self.runtime._host_invocation.get()
-        prepared = cast("_HostedStepPersistence", await super().for_run(ctx))
-        if invocation is not None:
-            invocation.persistence = prepared
-        return prepared
+    def bind(self, invocation: _HostedInvocation) -> None:
+        self._invocations[invocation.run_id] = invocation
 
-    @override
-    async def before_run(self, ctx: RunContext[object]) -> None:
-        await super().before_run(ctx)
-        invocation = self.runtime._host_invocation.get()
-        if invocation is None:  # pragma: no cover - for_run establishes this invariant
-            raise AssertionError("hosted persistence lost its invocation")
-        invocation.registered = True
-        self.runtime._activate_hosted(invocation)
+    async def register_run(self, record: StepRunRecord) -> None:
+        await self._delegate.register_run(record)
+        invocation = self._invocations.get(record.run_id)
+        if invocation is not None and not invocation.registered:
+            invocation.registered = True
+            self._runtime._activate_hosted(invocation)
 
-    @override
-    async def _record_event(
+    async def get_run(self, *, run_id: str) -> StepRunRecord | None:
+        return await self._delegate.get_run(run_id=run_id)
+
+    async def list_runs(
         self,
-        ctx: RunContext[object],
         *,
-        kind: EventKind,
-        tool_call_id: str | None = None,
-        tool_name: str | None = None,
-        error: str | None = None,
-    ) -> None:
-        if kind in ("run_completed", "run_failed") and not self._publish_terminal:
+        parent_run_id: str | None = None,
+        conversation_id: str | None = None,
+    ) -> list[StepRunRecord]:
+        return await self._delegate.list_runs(parent_run_id=parent_run_id, conversation_id=conversation_id)
+
+    async def append_event(self, event: StepEvent) -> None:
+        if event.kind in ("run_completed", "run_failed") and event.run_id in self._invocations:
+            self._terminal[event.run_id] = event
             return
-        await super()._record_event(
-            ctx,
-            kind=kind,
-            tool_call_id=tool_call_id,
-            tool_name=tool_name,
-            error=error,
+        await self._delegate.append_event(event)
+
+    async def list_events(self, *, run_id: str) -> list[StepEvent]:
+        return await self._delegate.list_events(run_id=run_id)
+
+    async def save_snapshot(self, snapshot: ContinuableSnapshot) -> None:
+        await self._delegate.save_snapshot(snapshot)
+
+    async def latest_snapshot(
+        self,
+        *,
+        run_id: str,
+        include_interrupted: bool = False,
+    ) -> ContinuableSnapshot | None:
+        return await self._delegate.latest_snapshot(run_id=run_id, include_interrupted=include_interrupted)
+
+    async def record_tool_effect(self, record: ToolEffectRecord) -> None:
+        await self._delegate.record_tool_effect(record)
+
+    async def get_tool_effect(self, *, run_id: str, tool_call_id: str) -> ToolEffectRecord | None:
+        return await self._delegate.get_tool_effect(run_id=run_id, tool_call_id=tool_call_id)
+
+    async def list_unresolved_tool_effects(self, *, run_id: str) -> list[ToolEffectRecord]:
+        return await self._delegate.list_unresolved_tool_effects(run_id=run_id)
+
+    async def publish_terminal(self, run_id: str, error: BaseException | None) -> None:
+        """Publish exactly one terminal event with the outer host turn's outcome."""
+        pending = self._terminal.pop(run_id, None)
+        if pending is None:  # pragma: no cover - every admitted recorder reaches a terminal hook
+            raise AssertionError("hosted invocation has no deferred terminal event")
+        kind = "run_failed" if error is not None else "run_completed"
+        key = pending.idempotency_key
+        if key is not None and pending.kind != kind:
+            key = key.replace(pending.kind, kind)
+        await self._delegate.append_event(
+            replace(
+                pending,
+                kind=kind,
+                error=None if error is None else repr(error),
+                idempotency_key=key,
+            )
         )
 
-    async def publish_terminal(self, invocation: _HostedInvocation, error: BaseException | None) -> None:
-        """Publish the outer run outcome through this invocation's one recorder."""
-        if invocation.ctx is None:  # pragma: no cover - admission stores the context
-            raise AssertionError("hosted invocation has no run context")
-        self._publish_terminal = True
-        try:
-            await self._record_event(
-                invocation.ctx,
-                kind="run_failed" if error is not None else "run_completed",
-                error=None if error is None else repr(error),
-            )
-        finally:
-            self._publish_terminal = False
+    def discard_terminal(self, run_id: str) -> None:
+        self._terminal.pop(run_id, None)
+        self._invocations.pop(run_id, None)
 
 
 class _RuntimeAgent(Agent[object, str]):
-    """Keep runtime terminal publication outside Agent.run's resource cleanup."""
+    """Mark ds4's request-response entrypoint and finalize after its resources exit."""
 
     def __init__(self, agent: Agent[object, str], runtime: AgentRuntime) -> None:
-        # The agent is fully composed at this seam. Retain its tools, decorators,
-        # and capabilities while adding only the outer lifecycle boundary.
         self.__dict__.update(agent.__dict__)
         self._runtime = runtime
 
     @override
     async def run(self, user_prompt: object = None, **kwargs: object) -> AgentRunResult[str]:
-        """Forward the dynamic Agent API and finalize after every resource exits."""
-        self._runtime._prepare_hosted_invocation(kwargs)
+        caller = asyncio.current_task()
+        if caller is None:  # pragma: no cover - Agent.run always executes in a task
+            raise AssertionError("hosted runs require an asyncio task")
+        token = self._runtime._agent_run.set(caller)
         runner = cast("Callable[..., Awaitable[AgentRunResult[str]]]", super().run)
         try:
             result = await runner(user_prompt, **kwargs)
@@ -300,7 +326,9 @@ class _RuntimeAgent(Agent[object, str]):
         else:
             return result
         finally:
-            self._runtime._host_invocation.set(None)
+            self._runtime._agent_run.reset(token)
+            if self._runtime._host_caller.get() is not caller:
+                self._runtime._hosted_invocations.pop(caller, None)
 
 
 class AgentRuntime:
@@ -350,7 +378,8 @@ class AgentRuntime:
         self._closed = False
         self._active: _Activity | None = None
         self._host_caller: ContextVar[asyncio.Task[object] | None] = ContextVar("ds4_host_caller", default=None)
-        self._host_invocation: ContextVar[_HostedInvocation | None] = ContextVar("ds4_host_invocation", default=None)
+        self._hosted_invocations: dict[asyncio.Task[object], _HostedInvocation] = {}
+        self._agent_run: ContextVar[asyncio.Task[object] | None] = ContextVar("ds4_agent_run", default=None)
         self._interrupted = False
         self._trace_failure: OSError | None = None
         self._request_limit = request_limit
@@ -601,18 +630,31 @@ class AgentRuntime:
     def begin_hosted_turn(self) -> None:
         """Register the outer host task that a plugin turn must cancel.
 
-        Adapters exposing ``components.agent`` directly must bracket every prompt
-        with this method and ``end_hosted_turn``. Without registration, cancellation
-        signals native work but cannot interrupt the outer ``Agent.run`` await.
+        Host adapters bracket every prompt with this method and ``end_hosted_turn``.
+        Without registration, cancellation signals native work but cannot interrupt
+        the outer ``Agent.run`` await.
         """
         caller = asyncio.current_task()
         if caller is None:
             raise AssertionError("hosted turns require an asyncio task")
         self._host_caller.set(caller)
 
-    def end_hosted_turn(self) -> None:
-        """Release the host task registered for the completed plugin turn."""
-        self._host_caller.set(None)
+    async def end_hosted_turn(
+        self,
+        *,
+        outcome: Literal["completed", "failed", "cancelled"],
+        error: BaseException | None = None,
+    ) -> None:
+        """Finalize an admitted run after the host's agent and toolsets have exited."""
+        if outcome != "completed" and error is None:
+            error = asyncio.CancelledError() if outcome == "cancelled" else EngineError("hosted turn failed")
+        try:
+            await self._finish_hosted(None if outcome == "completed" else error)
+        finally:
+            caller = asyncio.current_task()
+            if caller is not None:
+                self._hosted_invocations.pop(caller, None)
+            self._host_caller.set(None)
 
     @staticmethod
     def _validate_host_conversation_id(conversation_id: str) -> None:
@@ -631,42 +673,22 @@ class AgentRuntime:
             )
 
     def hosted_capabilities(self, store: StepStore) -> list[AbstractCapability]:
-        """Wrap a host-driven agent run with the normal runtime lifecycle and one recorder."""
+        """Wrap a host-driven agent run with the normal runtime lifecycle and one plain recorder."""
+        deferred = _HostedStepStore(store, self)
         return [
-            _HostedRun(self, store),
+            _HostedRun(self, deferred),
             # Stash the canonical list before the first request, including
-            # reserve commits followed by errors.
-            _HostedStepPersistence(runtime=self, store=store, capture_frontier=True),
+            # reserve commits followed by errors. This plain capability merges
+            # with Pax's recorder; the later deferred store wins their shared field.
+            StepPersistence(store=deferred, capture_frontier=True),
             _ModelStepTrace(self._session),
         ]
-
-    def _prepare_hosted_invocation(self, kwargs: dict[str, object]) -> None:
-        capabilities = kwargs.get("capabilities")
-        if not isinstance(capabilities, (list, tuple)):
-            return
-        hosted = next(
-            (item for item in capabilities if isinstance(item, _HostedRun) and item._runtime is self),
-            None,
-        )
-        if hosted is not None:
-            owner = asyncio.current_task()
-            if owner is None:
-                raise AssertionError("hosted runs require an asyncio task")
-            registered = self._host_caller.get()
-            run_id = kwargs.get("run_id")
-            invocation = _HostedInvocation(
-                run_id if isinstance(run_id, str) and run_id else uuid4().hex,
-                hosted._store,
-                owner,
-                registered if registered is owner else None,
-            )
-            self._host_invocation.set(invocation)
 
     async def run(self, prompt: str) -> AgentRunResult[object]:
         """Run one prompt as one harness run and record its terminal status."""
         self.begin_hosted_turn()
         try:
-            return await self._agent.run(
+            result = await self._agent.run(
                 prompt,
                 message_history=self._history_for_harness(),
                 conversation_id=self._session.id,
@@ -674,8 +696,15 @@ class AgentRuntime:
                 usage_limits=UsageLimits(request_limit=self._request_limit),
                 capabilities=self.hosted_capabilities(self._holder().current),
             )
-        finally:
-            self.end_hosted_turn()
+        except BaseException as error:
+            await self.end_hosted_turn(
+                outcome="cancelled" if isinstance(error, asyncio.CancelledError) else "failed",
+                error=error,
+            )
+            raise
+        else:
+            await self.end_hosted_turn(outcome="completed")
+            return result
 
     def _activate_hosted(self, invocation: _HostedInvocation) -> None:
         """Start ds4 recording only after the host accepts this run registration."""
@@ -720,9 +749,7 @@ class AgentRuntime:
             except OSError as failure:
                 raise EngineError(f"run record failed: {failure}") from failure
         self._note_title()
-        if invocation.persistence is None:  # pragma: no cover - registration installs the recorder
-            raise AssertionError("registered hosted invocation has no persistence recorder")
-        await invocation.persistence.publish_terminal(invocation, None)
+        await invocation.store.publish_terminal(invocation.run_id, None)
         self._status = "success"
         self._session.emit("run_end", run_id=invocation.run_id, status="success")
 
@@ -734,15 +761,17 @@ class AgentRuntime:
             None if isinstance(error, asyncio.CancelledError) else error,
             store=invocation.store,
         )
-        if invocation.persistence is None:  # pragma: no cover - registration installs the recorder
-            raise AssertionError("registered hosted invocation has no persistence recorder")
-        await invocation.persistence.publish_terminal(invocation, error)
+        await invocation.store.publish_terminal(invocation.run_id, error)
 
     async def _finish_hosted(self, error: BaseException | None) -> None:
         """Finalize an admitted run once, after every Agent-owned resource exits."""
-        invocation = self._host_invocation.get()
+        caller = asyncio.current_task()
+        invocation = self._hosted_invocations.get(caller) if caller is not None else None
         activity = invocation.activity if invocation is not None else None
-        if invocation is None or activity is None:
+        if invocation is None:
+            return
+        if activity is None:
+            invocation.store.discard_terminal(invocation.run_id)
             return
         with anyio.CancelScope(shield=True):
             try:
@@ -760,6 +789,7 @@ class AgentRuntime:
                 else:
                     await self._publish_hosted_failure(invocation, error)
             finally:
+                invocation.store.discard_terminal(invocation.run_id)
                 invocation.activity = None
                 self._release_activity(activity)
 
