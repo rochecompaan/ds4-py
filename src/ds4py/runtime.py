@@ -478,6 +478,8 @@ class AgentRuntime:
                 raise
             try:
                 await self._adopt_history(run_id, list(result.all_messages()))
+                # Keep the returned host history on the same canonical native-binding view.
+                result._state.message_history = deepcopy(self._messages)
             except asyncio.CancelledError:
                 await self._fail(run_id, "interrupted", None, persist=False)
                 raise

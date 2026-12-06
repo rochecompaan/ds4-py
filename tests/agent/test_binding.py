@@ -1,5 +1,6 @@
 from copy import deepcopy
 from dataclasses import replace
+from datetime import timedelta
 from typing import Any, cast
 
 import pytest
@@ -11,7 +12,6 @@ from pydantic_ai.messages import (
     ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
-    RetryPromptPart,
     SystemPromptPart,
     TextPart,
     ToolCallPart,
@@ -23,6 +23,7 @@ from pydantic_ai.tools import ToolDefinition
 import ds4py
 from ds4py import ThinkMode
 from ds4py._native.fake import FakeNative
+from ds4py._pydantic_ai_compat import legacy_retry_prompt
 from ds4py.binding import MessageBinder
 from ds4py.binding_provenance import BoundMessage, _content_hash, prepare_provenance
 from ds4py.engine.session import Engine, Session
@@ -311,7 +312,7 @@ def test_unknown_tool_result_uses_tool_error_text() -> None:
             [
                 ModelRequest(
                     [
-                        RetryPromptPart(
+                        legacy_retry_prompt(
                             "Tool error: unknown tool missing",
                             tool_name="missing",
                             tool_call_id="call-1",
@@ -382,6 +383,50 @@ def test_canonicalize_leaves_nonmatching_view_only_requests_untouched() -> None:
         view: list[ModelMessage] = [changed]
         assert binder.canonicalize(view) is view
         assert view[0] is changed
+
+
+@pytest.mark.parametrize("parts_equal", [True, False], ids=["identical", "changed-part-metadata"])
+def test_adopt_writes_request_bookkeeping_only_for_changed_parts(
+    monkeypatch: pytest.MonkeyPatch, parts_equal: bool
+) -> None:
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        bound = ModelRequest(
+            [UserPromptPart("hello")],
+            instructions="bound instructions",
+            metadata={"ds4.key": "request"},
+        )
+        candidate = deepcopy(bound)
+        candidate.instructions = "processed instructions"
+        if not parts_equal:
+            part = candidate.parts[0]
+            assert isinstance(part, UserPromptPart)
+            part.timestamp += timedelta(seconds=1)
+        candidate.metadata = {**(candidate.metadata or {}), "processed": True}
+        record = BoundMessage("request", _content_hash(bound), 0, 1)
+        binder._records = [record]
+        binder._bound_messages = [bound]
+        writes: list[tuple[int, int, dict[str, object]]] = []
+
+        def track_write(start: int, end: int, metadata: dict[str, object]) -> None:
+            writes.append((start, end, metadata))
+
+        monkeypatch.setattr(session.history, "annotate_range", track_write)
+
+        [adopted] = binder.adopt([candidate])
+
+        assert isinstance(adopted, ModelRequest)
+        assert adopted.instructions == "bound instructions"
+        assert (adopted.metadata or {})["processed"] is True
+        assert len(writes) == (not parts_equal)
+        if parts_equal:
+            assert binder._records[0] is record
+            assert binder._bound_messages[0] is bound
+        else:
+            assert binder._records[0] is not record
+            assert binder._bound_messages[0] is not bound
+            assert binder._bound_messages[0].parts == candidate.parts
 
 
 def test_canonicalize_does_not_discard_changed_framework_parts() -> None:

@@ -6,8 +6,9 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from pydantic_ai.messages import RetryPromptPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import ToolCallPart, ToolReturnPart
 
+from ds4py._pydantic_ai_compat import is_framework_feedback, is_legacy_retry_prompt
 from ds4py.engine.transcript import TranscriptReplacement
 from ds4py.errors import EngineError
 from ds4py.message_metadata import DS4_KEY
@@ -99,10 +100,15 @@ def _exchange_start(messages: Sequence[ModelMessage], cut: int) -> int:
     }
     while True:
         dependencies: list[int] = [cut]
-        for message in messages[cut:]:
+        for index, message in enumerate(messages[cut:], start=cut):
             for part in message.parts:
-                if isinstance(part, (ToolReturnPart, RetryPromptPart)) and part.tool_call_id:
-                    dependencies.append(calls.get(part.tool_call_id, cut))
+                if not is_framework_feedback(part):
+                    continue
+                if isinstance(part, ToolReturnPart) or is_legacy_retry_prompt(part):
+                    if part.tool_call_id:
+                        dependencies.append(calls.get(part.tool_call_id, cut))
+                else:
+                    dependencies.append(max(0, index - 1))
         start = min(dependencies)
         if start >= cut:
             return cut

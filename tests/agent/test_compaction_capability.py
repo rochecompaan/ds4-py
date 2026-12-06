@@ -10,6 +10,8 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    RetryFeedbackPart,
+    RetryInfo,
     TextPart,
     ToolCallPart,
     ToolReturnPart,
@@ -26,6 +28,7 @@ from ds4py.capabilities.compaction import LLMCompaction
 from ds4py.capabilities.compaction_tail import plan_tail, tail_boundary
 from ds4py.capabilities.context import ContextRequest, RoomResult
 from ds4py.capabilities.system_notes import DS4SystemNotes
+from ds4py.context_paging.history import ModelTurnHistoryItem, project_history
 from ds4py.engine.lifecycle import SessionEvent
 from ds4py.errors import EngineError
 
@@ -127,6 +130,35 @@ def test_tail_budget_and_whole_tool_exchange(ctx: int, budget: int) -> None:
         assert planned.messages == tuple(messages[2:])
         assert planned.bottom_tokens == binder.records()[2].start
         assert planned.retained.tokens == binder.session.transcript.tokens[planned.bottom_tokens :]
+
+
+def test_tail_compaction_retains_response_for_output_retry_feedback(monkeypatch: pytest.MonkeyPatch) -> None:
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=FakeNative(script=script)) as engine:
+        binder = MessageBinder(engine.session())
+        messages: list[ModelMessage] = [
+            user("old"),
+            ModelResponse([TextPart("first answer")]),
+            ModelRequest([RetryFeedbackPart("try again", retry=RetryInfo("model_retry", attempt=1))]),
+            ModelResponse([TextPart("second answer")]),
+        ]
+        binder.prepare(messages)
+
+        def cut_at_feedback(*_args: Any) -> int:
+            return binder.records()[2].start + 1
+
+        monkeypatch.setattr("ds4py.capabilities.compaction_tail.tail_boundary", cut_at_feedback)
+        result = asyncio.run(LLMCompaction(binder).compact_messages(messages, reason="manual"))
+
+        assert (result.dropped, result.kept) == (1, 3)
+        projection = project_history(messages)
+        assert len(projection.items) == 3
+        first_turn = projection.items[1]
+        assert isinstance(first_turn, ModelTurnHistoryItem)
+        assert first_turn.response is messages[1]
+        assert first_turn.result_messages == (messages[2],)
+        second_turn = projection.items[2]
+        assert isinstance(second_turn, ModelTurnHistoryItem)
+        assert second_turn.response is messages[3]
 
 
 @pytest.mark.parametrize("phase", ["summary", "replacement"])

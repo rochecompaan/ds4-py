@@ -11,7 +11,7 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
-    RetryPromptPart,
+    RetryFeedbackPart,
     SystemPromptPart,
     TextPart,
     ThinkingPart,
@@ -20,6 +20,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
+from ds4py._pydantic_ai_compat import LegacyRetryPromptPart, is_legacy_retry_prompt
 from ds4py.engine.prompt import PromptBuilder, RenderedSegment
 from ds4py.engine.tool_syntax.render import render_tool_call
 from ds4py.message_metadata import DS4_SAMPLED, DS4_SOURCE
@@ -112,7 +113,7 @@ def _recorded_sampled_segments(
     return segments
 
 
-def _retry_text(part: RetryPromptPart) -> str:
+def _retry_text(part: LegacyRetryPromptPart | RetryFeedbackPart | ToolReturnPart) -> str:
     text = stable_text(part.content)
     return text if text.startswith("Tool error:") else "Tool error: " + text
 
@@ -162,14 +163,19 @@ class MessageRenderer:
                 index += 1
             else:
                 results = []
-                while index < len(parts) and isinstance(parts[index], (ToolReturnPart, RetryPromptPart)):
+                while index < len(parts) and (
+                    isinstance(parts[index], (ToolReturnPart, RetryFeedbackPart))
+                    or is_legacy_retry_prompt(parts[index])
+                ):
                     current = parts[index]
-                    if isinstance(current, ToolReturnPart):
+                    if isinstance(current, ToolReturnPart) and current.outcome != "retried":
                         results.append(
                             f"Tool result {len(results) + 1} ({current.tool_name}):\n{stable_text(current.content)}"
                         )
                     else:
-                        results.append(_retry_text(cast("RetryPromptPart", current)))
+                        results.append(
+                            _retry_text(cast("LegacyRetryPromptPart | RetryFeedbackPart | ToolReturnPart", current))
+                        )
                     index += 1
                 if self.engine.info.family == "hermes":
                     append_results(results)
