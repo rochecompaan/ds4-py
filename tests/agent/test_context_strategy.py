@@ -19,6 +19,7 @@ from ds4py import ThinkMode
 from ds4py._native.fake import FAKE_EOS, FakeNative
 from ds4py._native.fake_chat import tokenize_rendered
 from ds4py.binding import MessageBinder
+from ds4py.binding_plan import request_instructions
 from ds4py.capabilities.context import ContextRequest, ContextStrategy, RoomResult
 from ds4py.engine.prompt import PromptBuilder
 from ds4py.engine.sampling import SamplingPolicy
@@ -27,7 +28,7 @@ from ds4py.errors import ContextExhausted
 from ds4py.model import DS4Model
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Sequence
 
     from pydantic_ai.messages import ModelMessage
 
@@ -52,6 +53,13 @@ class StubBinder:
             transcript=_TranscriptView(transcript_tokens),
             engine=SimpleNamespace(config=SimpleNamespace(ctx=ctx)),
         )
+
+    def instructions_for_request(
+        self,
+        messages: Sequence[ModelMessage],
+        params: ModelRequestParameters,
+    ) -> str | None:
+        return request_instructions(messages, params)
 
     def project_request(
         self, messages: list[ModelMessage], *, tools: object = (), instructions: str | None = None, bound: bool = False
