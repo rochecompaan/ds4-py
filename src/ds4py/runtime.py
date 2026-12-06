@@ -31,6 +31,7 @@ from pydantic_ai.usage import UsageLimits
 from pydantic_ai_harness.step_persistence import (
     ContinuableSnapshot,
     FileStepStore,
+    StepEvent,
     StepPersistence,
     StepStore,
 )
@@ -52,7 +53,7 @@ if TYPE_CHECKING:
     from pydantic_ai.capabilities.abstract import WrapRunHandler
     from pydantic_ai.models import ModelRequestContext
     from pydantic_ai.tools import RunContext
-    from pydantic_ai_harness.step_persistence import StepEvent, ToolEffectRecord
+    from pydantic_ai_harness.step_persistence import ToolEffectRecord
 
     from ds4py.agent_composition import ToolProfile
     from ds4py.capabilities.compaction import CompactionResult
@@ -288,8 +289,21 @@ class _HostedStepStore:
     async def publish_terminal(self, run_id: str, error: BaseException | None) -> None:
         """Publish exactly one terminal event with the outer host turn's outcome."""
         pending = self._terminal.get(run_id)
-        if pending is None:  # pragma: no cover - every admitted recorder reaches a terminal hook
-            raise AssertionError("hosted invocation has no deferred terminal event")
+        if pending is None:
+            if error is None:  # pragma: no cover - a successful recorder always reaches its terminal hook
+                raise AssertionError("hosted invocation has no deferred terminal event")
+            registration = await self._delegate.get_run(run_id=run_id)
+            if registration is None:  # pragma: no cover - admission activates only after host registration
+                raise AssertionError("hosted invocation has no run registration")
+            pending = StepEvent(
+                run_id=run_id,
+                kind="run_failed",
+                step_index=0,
+                conversation_id=registration.conversation_id,
+                parent_run_id=registration.parent_run_id,
+                agent_name=registration.agent_name,
+                metadata=dict(registration.metadata),
+            )
         kind = "run_failed" if error is not None else "run_completed"
         key = pending.idempotency_key
         if key is not None and pending.kind != kind:
@@ -784,7 +798,10 @@ class AgentRuntime:
             None if isinstance(error, asyncio.CancelledError) else error,
             store=invocation.store,
         )
-        await invocation.store.publish_terminal(invocation.run_id, error)
+        try:
+            await invocation.store.publish_terminal(invocation.run_id, error)
+        except BaseException as publication_error:
+            raise error from publication_error
 
     async def _finish_hosted(
         self,

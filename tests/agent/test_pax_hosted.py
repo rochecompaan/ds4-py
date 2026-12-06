@@ -702,6 +702,48 @@ def test_host_terminal_write_failure_records_only_ds4_error(tmp_path: Path) -> N
             asyncio.run(runtime.close())
 
 
+class _StartWriteFailureStore(FileStepStore):
+    @override
+    async def append_event(self, event: StepEvent) -> None:
+        if event.kind == "run_started":
+            raise OSError("host start write failed")
+        await super().append_event(event)
+
+
+def test_host_start_write_failure_preserves_error_and_records_failure(tmp_path: Path) -> None:
+    """Registration without a deferred terminal must still finalize as a startup failure."""
+    store = SessionStore(tmp_path / "home")
+    with fake_engine(script=scripted_rounds("unused")) as engine:
+        runtime = AgentRuntime(make_model(engine), project_dir(tmp_path), store=store)
+        host_store = _StartWriteFailureStore(tmp_path / "host-steps")
+
+        async def scenario() -> None:
+            with pytest.raises(OSError, match=r"^host start write failed$"):
+                await runtime.components.agent.run(
+                    "hello",
+                    conversation_id=runtime.session_id,
+                    run_id="host-start-failure",
+                    capabilities=runtime.hosted_capabilities(host_store),
+                )
+
+            events = read_events(store.session_dir(runtime.session_id) / "events.jsonl")
+            terminal = [line for line in events if line["kind"] == "run_end"]
+            assert [line["payload"]["status"] for line in terminal] == ["error"]
+            assert terminal[0]["run_id"] == "host-start-failure"
+            assert terminal[0]["payload"]["error"] == "host start write failed"
+            assert runtime.status == "error"
+            assert runtime._active is None
+
+            host_events = await host_store.list_events(run_id="host-start-failure")
+            assert [event.kind for event in host_events] == ["run_failed"]
+            assert host_events[0].error == "OSError('host start write failed')"
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
 class _FailingExitToolset(FunctionToolset):
     @override
     async def __aexit__(self, *_args: object) -> None:
