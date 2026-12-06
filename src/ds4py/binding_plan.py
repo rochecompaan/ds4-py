@@ -44,8 +44,13 @@ def _validate_feedback_ownership(messages: Sequence[ModelMessage]) -> None:
             raise EngineError("retry feedback must follow its preceding response")
 
 
-def request_instructions(messages: Sequence[ModelMessage], params: ModelRequestParameters) -> str | None:
-    """Resolve the same effective instructions for projection and preparation."""
+def request_instructions(
+    messages: Sequence[ModelMessage],
+    params: ModelRequestParameters,
+    *,
+    prefer_history: bool = False,
+) -> str | None:
+    """Resolve instructions, preserving a saved baseline only for restored binding."""
     # Keep the instruction baseline already bound into native history. Harness
     # capabilities such as LocalWorkspace can otherwise change an old prefix on restore.
     history_params = replace(params, instruction_parts=None)
@@ -55,7 +60,7 @@ def request_instructions(messages: Sequence[ModelMessage], params: ModelRequestP
         and any(isinstance(part, UserPromptPart) for part in messages[-1].parts)
     )
     history = messages[:-1] if is_new_turn else messages
-    if params.instruction_parts is not None:
+    if params.instruction_parts is not None and not prefer_history:
         # An explicit current-request value, including an empty override, wins.
         parts = params.instruction_parts
     else:

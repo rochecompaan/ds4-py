@@ -120,6 +120,14 @@ class MessageBinder:
         self._restored = False
         self._restored_notes: dict[str, list[tuple[str, str | None]]] = {}
 
+    def instructions_for_request(
+        self,
+        messages: Sequence[ModelMessage],
+        params: ModelRequestParameters,
+    ) -> str | None:
+        """Keep saved instructions through the first post-restore plan only."""
+        return request_instructions(messages, params, prefer_history=self._restored)
+
     def render_request(self, message: ModelRequest, *, prefix: TranscriptReplacement) -> TranscriptReplacement:
         """Render a keyed request after an exact prefix, without an assistant prefix."""
         scratch = ScratchSession(self.session.engine)
@@ -483,7 +491,7 @@ class MessageBinder:
         provider = note_provider if note_provider is not None else self.note_provider
         with self.session.binding_transaction() as transaction:
             prepared = self.prepare_messages(messages)
-            effective = request_instructions(prepared.targets, params) if params is not None else instructions
+            effective = self.instructions_for_request(prepared.targets, params) if params is not None else instructions
             config = self._configured_config(tools, effective)
             plan = self._plan(prepared, config, provider, system_changed=self._system_changed(config))
             return prepared, self._apply_plan(transaction, plan, provider, prepared.targets)
@@ -575,7 +583,7 @@ class MessageBinder:
     ) -> RequestProjection:
         """Project only the candidate view through the exact scratch planner."""
         prepared = self.prepare_messages(candidate_messages)
-        effective = request_instructions(prepared.targets, params)
+        effective = self.instructions_for_request(prepared.targets, params)
         config = self._configured_config(params.declared_tool_defs.values(), effective)
         plan = self._plan(prepared, config, self.note_provider, system_changed=self._system_changed(config))
         return build_request_projection(
@@ -592,7 +600,7 @@ class MessageBinder:
     ) -> RenderedRequestView:
         """Render a replacement for reserve recovery without publishing a new request."""
         prepared = self.prepare_messages(messages)
-        effective = request_instructions(prepared.targets, params)
+        effective = self.instructions_for_request(prepared.targets, params)
         config = self._configured_config(params.declared_tool_defs.values(), effective)
         plan = self._plan(prepared, config, self.note_provider, system_changed=self._system_changed(config))
         current = TranscriptReplacement(self.session.transcript.tokens, self.session.transcript.segments)
