@@ -58,6 +58,7 @@ class DS4RunRecord(AbstractCapability):
         self.path = Path(path)
         self.failure: OSError | None = None
         self._run_id: str | None = None
+        self._defer_identity = False
         self._written_run_end = None
         self._subscribed = False
         if hasattr(session, "on_event"):
@@ -73,7 +74,13 @@ class DS4RunRecord(AbstractCapability):
         if not self._subscribed and hasattr(self.session, "on_event"):
             self.session.on_event(self._on_engine_event)
             self._subscribed = True
+        if not self._defer_identity:
+            self._run_id = getattr(ctx, "run_id", None)
         return self
+
+    def defer_identity(self) -> None:
+        """Let an owning runtime set identity after admitting each run."""
+        self._defer_identity = True
 
     def begin_run(self, run_id: str) -> None:
         """Set shared event identity only after runtime admission succeeds."""

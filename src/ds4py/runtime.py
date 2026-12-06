@@ -313,6 +313,8 @@ class AgentRuntime:
             (item for item in self.components.components if isinstance(item, DS4RunRecord)),
             None,
         )
+        if self._record is not None:
+            self._record.defer_identity()
         if self._notes is not None:
             # build_agent_components owns the wall clock; a runtime clock keeps a
             # fresh render byte-identical to the transcript it was saved from.
