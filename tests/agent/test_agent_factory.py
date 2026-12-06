@@ -3,6 +3,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, cast
 
+from _helpers import expected_composed_instructions
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
@@ -222,7 +223,7 @@ def test_factory_applies_default_coding_instructions(tmp_path: Path) -> None:
 
     first_message = result.all_messages()[0]
     assert isinstance(first_message, ModelRequest)
-    assert first_message.instructions == DEFAULT_CODING_AGENT_INSTRUCTIONS
+    assert first_message.instructions == expected_composed_instructions(DEFAULT_CODING_AGENT_INSTRUCTIONS, tmp_path)
 
 
 def test_factory_applies_persistent_instructions(tmp_path: Path) -> None:
@@ -248,7 +249,7 @@ def test_factory_applies_persistent_instructions(tmp_path: Path) -> None:
 
     first_message = result.all_messages()[0]
     assert isinstance(first_message, ModelRequest)
-    assert first_message.instructions == "persistent rules"
+    assert first_message.instructions == expected_composed_instructions("persistent rules", tmp_path)
 
 
 def test_no_ask_user_unless_interactive(tmp_path: Path) -> None:

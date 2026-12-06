@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from pydantic_ai.messages import ModelRequest, RetryPromptPart, ToolReturnPart, UserPromptPart
-from pydantic_ai.models import Model
+from pydantic_ai.models import _instruction_parts_of
 
 from ds4py.binding_provenance import BoundMessage, _validate, keyed_messages
 from ds4py.engine.prompt import PromptBuilder
@@ -32,7 +32,7 @@ _RESERVE_CONTINUATION = (ToolReturnPart, RetryPromptPart)
 
 def request_instructions(messages: Sequence[ModelMessage], params: ModelRequestParameters) -> str | None:
     """Resolve the same effective instructions for projection and preparation."""
-    parts = Model._get_instruction_parts(messages, params)
+    parts = _instruction_parts_of(messages, params)
     if not bool(parts):
         return None
     return "\n\n".join(part.content for part in parts) or None
