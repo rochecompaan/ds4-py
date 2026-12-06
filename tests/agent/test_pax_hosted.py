@@ -10,12 +10,13 @@ from typing import Any, override
 import anyio
 import anyio.lowlevel
 import pytest
-from pydantic_ai import Agent
+from pydantic_ai import Agent, AgentRunResult
 from pydantic_ai.messages import BinaryContent, ModelMessage
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai_harness.step_persistence import FileStepStore, StepEvent, StepPersistence
 from pydantic_ai_harness.step_persistence.conversations import SqliteSessionStore
 from pydantic_ai_pax import Session
+from pydantic_ai_pax.ui.prompt.interrupts import Interrupts
 from test_runtime import (
     BlockingAfterStartModel,
     BlockingModel,
@@ -67,8 +68,8 @@ def test_hosted_run_adopts_history_and_records_once(tmp_path: Path) -> None:
 
 
 def test_stock_pax_session_finalizes_hosted_turn_at_host_boundary(tmp_path: Path) -> None:
-    """A full plugin must work with Pax's stock Agent, not only ds4's composed agent."""
-    with fake_engine(script=scripted_rounds("stock answer")) as engine:
+    """Pax's separate TurnStart/prompt and TurnEnd tasks must release the turn before the next prompt."""
+    with fake_engine(script=scripted_rounds("stock answer", "second answer")) as engine:
         runtime = AgentRuntime(make_model(engine), project_dir(tmp_path))
         session = Session(
             Agent(),
@@ -84,17 +85,86 @@ def test_stock_pax_session_finalizes_hosted_turn_at_host_boundary(tmp_path: Path
 
         async def scenario() -> None:
             await runtime.adopt_host_conversation(session.conversation_id, session.messages)
-            runtime.begin_hosted_turn()
-            result = await session.prompt("hello")
-            await runtime.end_hosted_turn(outcome="completed")
+            interrupts = Interrupts(signals=False)
+            hook_tasks = []
 
-            snapshot = await store.latest_snapshot(run_id=result.run_id)
-            assert result.output == "stock answer"
+            async def prompt(text: str) -> None:
+                hook_tasks.append(asyncio.current_task())
+                runtime.begin_hosted_turn()
+                result = await session.prompt(text)
+                assert result.output == text
+
+            async def end() -> None:
+                hook_tasks.append(asyncio.current_task())
+                await runtime.end_hosted_turn(outcome="completed")
+
+            assert await interrupts.run(prompt("stock answer"))
+            assert await interrupts.run(end())
+            assert runtime.status == "success"
+            assert runtime._active is None
+
+            assert await interrupts.run(prompt("second answer"))
+            assert await interrupts.run(end())
+            assert hook_tasks[0] is not hook_tasks[1]
+            assert hook_tasks[2] is not hook_tasks[3]
             assert runtime.status == "success"
             assert runtime._active is None
             assert dump(runtime.messages) == dump(session.messages)
+            runs = await store.list_runs()
+            assert len(runs) == 2
+            for run in runs:
+                snapshot = await store.latest_snapshot(run_id=run.run_id)
+                assert snapshot is not None
+                assert snapshot.state == "complete"
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
+def test_stock_pax_cancellation_finalizes_on_separate_turn_end_task(tmp_path: Path) -> None:
+    """A cancelled foreground prompt must still reconcile when Pax dispatches TurnEnd in a new task."""
+    with fake_engine(script=scripted_rounds("unused")) as engine:
+        model = BlockingModel(engine.session(), sampling=SamplingPolicy(seed=1))
+        runtime = AgentRuntime(model, project_dir(tmp_path))
+        session = Session(
+            Agent(),
+            deps=None,
+            conversations=SqliteSessionStore(database=tmp_path / "sessions.db"),
+            workspace=tmp_path,
+        )
+        session.model = "ds4:current"
+        session.resolve_model = lambda name: runtime.model if name == "ds4:current" else name
+        store = session.step_store
+        assert store is not None
+        session.plugins = tuple(runtime.hosted_capabilities(store))
+
+        async def scenario() -> None:
+            await runtime.adopt_host_conversation(session.conversation_id, session.messages)
+            model.entered = asyncio.Event()
+            model.release = asyncio.Event()
+            interrupts = Interrupts(signals=False)
+
+            async def prompt() -> None:
+                runtime.begin_hosted_turn()
+                await session.prompt("interrupt")
+
+            operation = asyncio.create_task(interrupts.run(prompt()))
+            await asyncio.wait_for(model.entered.wait(), timeout=10)
+            assert interrupts.cancel()
+            assert not await asyncio.wait_for(operation, timeout=5)
+            assert await interrupts.run(runtime.end_hosted_turn(outcome="cancelled", error=asyncio.CancelledError()))
+
+            assert runtime.status == "interrupted"
+            assert runtime._active is None
+            runs = await store.list_runs()
+            assert len(runs) == 1
+            events = await store.list_events(run_id=runs[0].run_id)
+            assert [event.kind for event in events if event.kind in {"run_completed", "run_failed"}] == ["run_failed"]
+            snapshot = await store.latest_snapshot(run_id=runs[0].run_id, include_interrupted=True)
             assert snapshot is not None
-            assert snapshot.state == "complete"
+            assert snapshot.state == "interrupted"
 
         try:
             asyncio.run(scenario())
@@ -331,6 +401,109 @@ def test_hosted_registration_is_task_local_across_competing_callers(tmp_path: Pa
             await asyncio.gather(prompt, return_exceptions=True)
             assert prompt in done, "another task replaced the admitted caller registration"
             assert prompt.cancelled()
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
+def test_overlapping_duplicate_run_does_not_replace_admitted_store_entry(tmp_path: Path) -> None:
+    """A rejected call reusing capabilities must leave the admitted run's deferred terminal intact."""
+    store = SessionStore(tmp_path / "home")
+    with fake_engine(script=scripted_rounds("answer")) as engine:
+        model = BlockingModel(engine.session(), sampling=SamplingPolicy(seed=1))
+        runtime = AgentRuntime(model, project_dir(tmp_path), store=store)
+        host_store = FileStepStore(tmp_path / "host-steps")
+
+        async def scenario() -> None:
+            model.entered = asyncio.Event()
+            model.release = asyncio.Event()
+            capabilities = runtime.hosted_capabilities(host_store)
+            prompt = asyncio.create_task(
+                runtime.components.agent.run(
+                    "first",
+                    conversation_id=runtime.session_id,
+                    run_id="shared-run",
+                    capabilities=capabilities,
+                )
+            )
+            await asyncio.wait_for(model.entered.wait(), timeout=10)
+            with pytest.raises(EngineError, match="run is already active"):
+                await runtime.components.agent.run(
+                    "rejected",
+                    conversation_id=runtime.session_id,
+                    run_id="shared-run",
+                    capabilities=capabilities,
+                )
+            model.release.set()
+            result = await asyncio.wait_for(prompt, timeout=5)
+
+            assert result.output == "answer"
+            assert runtime.status == "success"
+            assert runtime._active is None
+            events = await host_store.list_events(run_id="shared-run")
+            assert [event.kind for event in events if event.kind in {"run_completed", "run_failed"}] == [
+                "run_completed"
+            ]
+            ds4_events = read_events(store.session_dir(runtime.session_id) / "events.jsonl")
+            assert [line["payload"]["status"] for line in ds4_events if line["kind"] == "run_end"] == ["success"]
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
+def test_inherited_registration_cannot_displace_stock_parent_invocation(tmp_path: Path) -> None:
+    """A stock-agent child must not inherit its parent's host registration or admitted recorder slot."""
+    with fake_engine(script=scripted_rounds("parent answer")) as engine:
+        model = BlockingModel(engine.session(), sampling=SamplingPolicy(seed=1))
+        runtime = AgentRuntime(model, project_dir(tmp_path))
+        session = Session(
+            Agent(),
+            deps=None,
+            conversations=SqliteSessionStore(database=tmp_path / "sessions.db"),
+            workspace=tmp_path,
+        )
+        session.model = "ds4:current"
+        session.resolve_model = lambda name: runtime.model if name == "ds4:current" else name
+        host_store = session.step_store
+        assert host_store is not None
+        capabilities = tuple(runtime.hosted_capabilities(host_store))
+        session.plugins = capabilities
+
+        async def scenario() -> None:
+            await runtime.adopt_host_conversation(session.conversation_id, session.messages)
+            model.entered = asyncio.Event()
+            model.release = asyncio.Event()
+
+            async def invoke() -> AgentRunResult[str]:
+                runtime.begin_hosted_turn()
+                parent = asyncio.create_task(session.prompt("parent"))
+                await asyncio.wait_for(model.entered.wait(), timeout=10)
+                with pytest.raises(EngineError, match="does not match adopted session"):
+                    await session.agent.run(
+                        "child",
+                        model=runtime.model,
+                        conversation_id="unadopted-child",
+                        run_id="child-run",
+                        capabilities=capabilities,
+                    )
+                model.release.set()
+                result = await asyncio.wait_for(parent, timeout=5)
+                assert result.output == "parent answer"
+                await runtime.end_hosted_turn(outcome="completed")
+                return result
+
+            result = await invoke()
+            assert runtime.status == "success"
+            assert runtime._active is None
+            assert await host_store.get_run(run_id="child-run") is None
+            events = await host_store.list_events(run_id=result.run_id)
+            assert [event.kind for event in events if event.kind in {"run_completed", "run_failed"}] == [
+                "run_completed"
+            ]
 
         try:
             asyncio.run(scenario())

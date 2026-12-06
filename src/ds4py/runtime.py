@@ -113,10 +113,16 @@ class _Activity:
     cancel_requested: bool = False
 
 
+@dataclass(frozen=True)
+class _HostedTurn:
+    caller: asyncio.Task[object] | None
+
+
 @dataclass
 class _HostedInvocation:
     run_id: str
     store: _HostedStepStore
+    turn: _HostedTurn | None
     caller: asyncio.Task[object] | None = None
     activity: _Activity | None = None
     registered: bool = False
@@ -194,17 +200,15 @@ class _HostedRun(AbstractCapability):
         """Create one host-finalized invocation on the agent's invoking task."""
         if isinstance(ctx.agent, _RuntimeAgent) and not self._runtime._agent_run.get():
             raise EngineError("hosted runs require Agent.run on the invoking task")
-        agent_caller = self._runtime._agent_run.get()
+        agent_turn = self._runtime._agent_run.get()
         registered = self._runtime._host_caller.get()
-        caller = registered if agent_caller is None else agent_caller
+        caller = registered if agent_turn is None else agent_turn.caller
         invocation = _HostedInvocation(
             ctx.run_id or uuid4().hex,
             self._store,
+            agent_turn,
             registered if registered is caller else None,
         )
-        self._store.bind(invocation)
-        if caller is not None:
-            self._runtime._hosted_invocations[caller] = invocation
         prepared = _HostedRun(self._runtime, self._store)
         prepared._invocation = invocation
         return prepared
@@ -299,9 +303,11 @@ class _HostedStepStore:
         )
         self._terminal.pop(run_id, None)
 
-    def discard_terminal(self, run_id: str) -> None:
-        self._terminal.pop(run_id, None)
-        self._invocations.pop(run_id, None)
+    def discard_terminal(self, invocation: _HostedInvocation) -> None:
+        if self._invocations.get(invocation.run_id) is not invocation:
+            return
+        self._terminal.pop(invocation.run_id, None)
+        self._invocations.pop(invocation.run_id, None)
 
 
 class _RuntimeAgent(Agent[object, str]):
@@ -316,20 +322,19 @@ class _RuntimeAgent(Agent[object, str]):
         caller = asyncio.current_task()
         if caller is None:  # pragma: no cover - Agent.run always executes in a task
             raise AssertionError("hosted runs require an asyncio task")
-        token = self._runtime._agent_run.set(caller)
+        turn = _HostedTurn(caller)
+        token = self._runtime._agent_run.set(turn)
         runner = cast("Callable[..., Awaitable[AgentRunResult[str]]]", super().run)
         try:
             result = await runner(user_prompt, **kwargs)
-            await self._runtime._finish_hosted(None)
+            await self._runtime._finish_hosted(None, expected_turn=turn)
         except BaseException as error:
-            await self._runtime._finish_hosted(error)
+            await self._runtime._finish_hosted(error, expected_turn=turn)
             raise
         else:
             return result
         finally:
             self._runtime._agent_run.reset(token)
-            if self._runtime._host_caller.get() is not caller:
-                self._runtime._hosted_invocations.pop(caller, None)
 
 
 class AgentRuntime:
@@ -379,8 +384,8 @@ class AgentRuntime:
         self._closed = False
         self._active: _Activity | None = None
         self._host_caller: ContextVar[asyncio.Task[object] | None] = ContextVar("ds4_host_caller", default=None)
-        self._hosted_invocations: dict[asyncio.Task[object], _HostedInvocation] = {}
-        self._agent_run: ContextVar[asyncio.Task[object] | None] = ContextVar("ds4_agent_run", default=None)
+        self._hosted_invocation: _HostedInvocation | None = None
+        self._agent_run: ContextVar[_HostedTurn | None] = ContextVar("ds4_agent_run", default=None)
         self._interrupted = False
         self._trace_failure: OSError | None = None
         self._request_limit = request_limit
@@ -652,9 +657,6 @@ class AgentRuntime:
         try:
             await self._finish_hosted(None if outcome == "completed" else error)
         finally:
-            caller = asyncio.current_task()
-            if caller is not None:
-                self._hosted_invocations.pop(caller, None)
             self._host_caller.set(None)
 
     @staticmethod
@@ -721,6 +723,15 @@ class AgentRuntime:
         self._trace_failure = None
         self._session.emit("run_start", run_id=invocation.run_id)
 
+    def _admit_hosted(self, ctx: RunContext[object], invocation: _HostedInvocation) -> None:
+        """Install one invocation only after its conversation and activity are admitted."""
+        self._require_host_conversation(ctx.conversation_id)
+        if self._hosted_invocation is not None:
+            raise EngineError(_REJECTIONS["run"])
+        invocation.activity = self._claim_activity("run", invocation.caller)
+        invocation.store.bind(invocation)
+        self._hosted_invocation = invocation
+
     async def _run_hosted(
         self,
         ctx: RunContext[object],
@@ -728,9 +739,10 @@ class AgentRuntime:
         invocation: _HostedInvocation,
     ) -> AgentRunResult[object]:
         """Apply runtime bookkeeping without replacing a host's agent-loop arguments."""
-        self._require_host_conversation(ctx.conversation_id)
-        activity = self._claim_activity("run", invocation.caller)
-        invocation.activity = activity
+        self._admit_hosted(ctx, invocation)
+        activity = invocation.activity
+        if activity is None:
+            raise AssertionError("hosted invocation was not admitted")
         result = cast("AgentRunResult[object]", await handler())
         if activity.cancel_requested and self._interrupted:
             # Native-only cancellation can return a partial harness result. The
@@ -773,15 +785,23 @@ class AgentRuntime:
         )
         await invocation.store.publish_terminal(invocation.run_id, error)
 
-    async def _finish_hosted(self, error: BaseException | None) -> None:
+    async def _finish_hosted(
+        self,
+        error: BaseException | None,
+        *,
+        expected_turn: _HostedTurn | None = None,
+    ) -> None:
         """Finalize an admitted run once, after every Agent-owned resource exits."""
-        caller = asyncio.current_task()
-        invocation = self._hosted_invocations.get(caller) if caller is not None else None
+        invocation = self._hosted_invocation
+        if expected_turn is not None and (invocation is None or invocation.turn is not expected_turn):
+            return
         activity = invocation.activity if invocation is not None else None
         if invocation is None:
             return
         if activity is None:
-            invocation.store.discard_terminal(invocation.run_id)
+            invocation.store.discard_terminal(invocation)
+            if self._hosted_invocation is invocation:
+                self._hosted_invocation = None
             return
         with anyio.CancelScope(shield=True):
             try:
@@ -799,9 +819,11 @@ class AgentRuntime:
                 else:
                     await self._publish_hosted_failure(invocation, error)
             finally:
-                invocation.store.discard_terminal(invocation.run_id)
+                invocation.store.discard_terminal(invocation)
                 invocation.activity = None
                 self._release_activity(activity)
+                if self._hosted_invocation is invocation:
+                    self._hosted_invocation = None
 
     async def adopt_host_conversation(self, conversation_id: str, messages: Sequence[ModelMessage]) -> None:
         """Align native identity with a host's new or resumed conversation.
