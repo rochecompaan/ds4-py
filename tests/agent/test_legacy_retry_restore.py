@@ -38,6 +38,32 @@ def test_snapshot_store_preserves_legacy_retry_provenance(tmp_path: Path, tool_n
 
 
 @pytest.mark.parametrize("tool_name", ["read", None])
+def test_legacy_retry_metadata_stays_with_its_own_snapshot(tmp_path: Path, tool_name: str | None) -> None:
+    old = ModelRequest(
+        [legacy_retry_prompt("try again", tool_name=tool_name, tool_call_id="legacy-call")],
+        metadata={DS4_KEY: "legacy-retry"},
+    )
+    legacy_hash = message_content_hash(old)
+    segment = SegmentProvenance(0, 1, "tool", "legacy-retry", legacy_hash, "test")
+
+    async def scenario() -> list[PreparedProvenance]:
+        store = DS4FileStepStore(tmp_path / "steps")
+        await store.save_snapshot(build_save_snapshot(run_id="legacy-run", session_id="legacy", messages=[old]))
+        first = await store.latest_snapshot(run_id="legacy-run", include_interrupted=True)
+        assert first is not None
+        await store.save_snapshot(
+            build_save_snapshot(run_id="legacy-run", session_id="legacy", messages=first.messages)
+        )
+        snapshots = await store.list_snapshots(run_id="legacy-run", include_interrupted=True)
+        assert len(snapshots) == 2
+        return [prepare_provenance(snapshot.messages, [segment], loaded=1) for snapshot in snapshots]
+
+    prepared = asyncio.run(scenario())
+
+    assert [item.records[0].content_hash for item in prepared] == [legacy_hash, legacy_hash]
+
+
+@pytest.mark.parametrize("tool_name", ["read", None])
 def test_legacy_retry_save_switches_and_continues(tmp_path: Path, tool_name: str | None) -> None:
     project = project_dir(tmp_path)
     store = SessionStore(tmp_path / "home")
