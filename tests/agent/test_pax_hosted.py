@@ -13,7 +13,7 @@ import pytest
 from pydantic_ai import Agent
 from pydantic_ai.messages import BinaryContent, ModelMessage
 from pydantic_ai.toolsets import FunctionToolset
-from pydantic_ai_harness.step_persistence import FileStepStore, StepPersistence
+from pydantic_ai_harness.step_persistence import FileStepStore, StepEvent, StepPersistence
 from pydantic_ai_harness.step_persistence.conversations import SqliteSessionStore
 from pydantic_ai_pax import Session
 from test_runtime import (
@@ -418,6 +418,49 @@ def test_unregistered_host_cancellation_is_terminal_and_clears_native_signal(tmp
             result = await runtime.run("after")
             assert result.output == "after"
             assert runtime.status == "success"
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
+class _TerminalWriteFailureStore(FileStepStore):
+    @override
+    async def append_event(self, event: StepEvent) -> None:
+        if event.kind in {"run_completed", "run_failed"}:
+            raise OSError("host terminal write failed")
+        await super().append_event(event)
+
+
+def test_host_terminal_write_failure_records_only_ds4_error(tmp_path: Path) -> None:
+    """A failed host commit must not leave both success and error in ds4's terminal log."""
+    store = SessionStore(tmp_path / "home")
+    with fake_engine(script=scripted_rounds("answer")) as engine:
+        runtime = AgentRuntime(make_model(engine), project_dir(tmp_path), store=store)
+        host_store = _TerminalWriteFailureStore(tmp_path / "host-steps")
+        terminal_events = []
+        runtime.on_event(terminal_events.append, kinds={"run_end"})
+
+        async def scenario() -> None:
+            with pytest.raises(OSError, match=r"^host terminal write failed$"):
+                await runtime.components.agent.run(
+                    "hello",
+                    conversation_id=runtime.session_id,
+                    run_id="host-terminal-failure",
+                    capabilities=runtime.hosted_capabilities(host_store),
+                )
+
+            events = read_events(store.session_dir(runtime.session_id) / "events.jsonl")
+            terminal = [line for line in events if line["kind"] == "run_end"]
+            assert [line["payload"]["status"] for line in terminal] == ["error"]
+            assert terminal[0]["run_id"] == "host-terminal-failure"
+            assert terminal[0]["payload"]["error"] == "host terminal write failed"
+            assert runtime.status == "error"
+            assert runtime._active is None
+            assert [event.payload["status"] for event in terminal_events] == ["error"]
+            host_events = await host_store.list_events(run_id="host-terminal-failure")
+            assert all(event.kind not in {"run_completed", "run_failed"} for event in host_events)
 
         try:
             asyncio.run(scenario())

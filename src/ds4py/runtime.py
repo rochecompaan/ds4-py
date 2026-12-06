@@ -282,7 +282,7 @@ class _HostedStepStore:
 
     async def publish_terminal(self, run_id: str, error: BaseException | None) -> None:
         """Publish exactly one terminal event with the outer host turn's outcome."""
-        pending = self._terminal.pop(run_id, None)
+        pending = self._terminal.get(run_id)
         if pending is None:  # pragma: no cover - every admitted recorder reaches a terminal hook
             raise AssertionError("hosted invocation has no deferred terminal event")
         kind = "run_failed" if error is not None else "run_completed"
@@ -297,6 +297,7 @@ class _HostedStepStore:
                 idempotency_key=key,
             )
         )
+        self._terminal.pop(run_id, None)
 
     def discard_terminal(self, run_id: str) -> None:
         self._terminal.pop(run_id, None)
@@ -753,7 +754,12 @@ class AgentRuntime:
             except OSError as failure:
                 raise EngineError(f"run record failed: {failure}") from failure
         self._note_title()
-        await invocation.store.publish_terminal(invocation.run_id, None)
+        try:
+            await invocation.store.publish_terminal(invocation.run_id, None)
+        except BaseException:
+            if self._record is not None:
+                self._record.rollback_run_end()
+            raise
         self._status = "success"
         self._session.emit("run_end", run_id=invocation.run_id, status="success")
 
