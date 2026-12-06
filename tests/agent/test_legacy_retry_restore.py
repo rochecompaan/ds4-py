@@ -1,8 +1,11 @@
 import asyncio
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart
+from pydantic import BaseModel, ValidationError
+from pydantic_ai import messages as ai_messages
+from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from test_runtime import fake_engine, make_model, project_dir, scripted_rounds
 
 from ds4py._pydantic_ai_compat import legacy_retry_prompt
@@ -11,6 +14,77 @@ from ds4py.message_metadata import DS4_KEY
 from ds4py.runtime import AgentRuntime
 from ds4py.runtime_persistence import DS4FileStepStore, build_save_snapshot
 from ds4py.store import SegmentProvenance, SessionStore
+
+
+def test_structured_legacy_validation_retry_switches_to_exact_kv(tmp_path: Path) -> None:
+    """Migration must not erase repeated raw inputs needed by the legacy content hash."""
+    project = project_dir(tmp_path)
+    store = SessionStore(tmp_path / "home")
+
+    class Arguments(BaseModel):
+        first: int
+        second: int
+
+    try:
+        Arguments(first="same-invalid", second="same-invalid")
+    except ValidationError as error:
+        retry_type = vars(ai_messages)["RetryPromptPart"]
+        retry = retry_type.from_error(
+            error,
+            tool_name="calculate",
+            tool_call_id="structured-retry",
+        )
+    else:  # pragma: no cover - the fixture requires two validation failures
+        raise AssertionError("invalid integer arguments unexpectedly validated")
+
+    old = [
+        ModelResponse(
+            [
+                ToolCallPart(
+                    "calculate", {"first": "same-invalid", "second": "same-invalid"}, tool_call_id="structured-retry"
+                )
+            ],
+            metadata={DS4_KEY: "structured-response"},
+        ),
+        ModelRequest([retry], metadata={DS4_KEY: "structured-retry"}),
+    ]
+    assert len(retry.content) == 2
+    assert retry.content[0]["input"] == retry.content[1]["input"] == "same-invalid"
+
+    with fake_engine(script=scripted_rounds("unused")) as engine:
+        runtime = AgentRuntime(make_model(engine), project, store=store)
+
+        async def save_legacy() -> tuple[str, tuple[int, ...]]:
+            runtime.model.binder.prepare(old)
+            runtime._messages = old
+            await runtime.save()
+            return runtime.session_id, runtime.model.session.transcript.tokens
+
+        try:
+            session_id, saved_tokens = asyncio.run(save_legacy())
+        finally:
+            asyncio.run(runtime.close())
+
+    with fake_engine(script=scripted_rounds("next answer")) as engine:
+        restored = AgentRuntime(make_model(engine), project, store=store)
+
+        async def switch_legacy() -> None:
+            await restored.switch(session_id)
+            assert restored.model.session.transcript.tokens == saved_tokens
+            part = restored.messages[1].parts[0]
+            assert isinstance(part, ToolReturnPart)
+            assert part.outcome == "retried"
+            content = cast("list[dict[str, Any]]", part.content)
+            assert content[0]["input"] == "same-invalid"
+            assert "input" not in content[1]
+
+        try:
+            asyncio.run(switch_legacy())
+        finally:
+            asyncio.run(restored.close())
+
+    events = (store.session_dir(session_id) / "events.jsonl").read_text()
+    assert '"restore_path":"kv"' in events.replace(" ", "")
 
 
 @pytest.mark.parametrize("tool_name", ["read", None])

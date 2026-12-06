@@ -141,10 +141,14 @@ def _projection(message: ModelMessage, *, legacy: bool = False) -> _MessageProje
             projected["parts"].append(item)
         elif kind in {"tool-return", "retry-prompt"}:
             retried = part.get("outcome") == "retried"
+            content = part["content"]
+            raw = legacy_by_index.get(str(index))
+            if legacy and isinstance(raw, Mapping) and "content" in raw:
+                content = raw["content"]
             result: _ProjectionPart = {
                 "kind": "retry-prompt" if legacy and retried else kind,
                 "name": part["tool_name"],
-                "content": stable_text(_json_safe_content(part["content"])),
+                "content": stable_text(_json_safe_content(content)),
                 "id": part["tool_call_id"],
             }
             if retried and not legacy:

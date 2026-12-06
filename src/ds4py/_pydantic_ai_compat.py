@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 class LegacyRetryPromptPart(Protocol):
     """The fields ds4 reads from a pre-2.79 retry-prompt part."""
 
-    content: str
+    content: object
     tool_name: str | None
     tool_call_id: str
     timestamp: datetime
@@ -52,7 +52,7 @@ def legacy_retry_prompt(
 
 
 def preserve_legacy_retry_metadata(messages: Sequence[ModelMessage], raw_messages: object) -> None:
-    """Retain old retry identities that 2.79 drops during stored-history migration."""
+    """Retain old retry projections that 2.79 changes during stored-history migration."""
     if not isinstance(raw_messages, Sequence) or isinstance(raw_messages, (str, bytes, bytearray)):
         return
     for message, raw_message in zip(messages, raw_messages, strict=False):
@@ -68,7 +68,11 @@ def preserve_legacy_retry_metadata(messages: Sequence[ModelMessage], raw_message
             tool_name = raw_part.get("tool_name")
             tool_call_id = raw_part.get("tool_call_id")
             if (isinstance(tool_name, str) or tool_name is None) and isinstance(tool_call_id, str):
-                legacy[str(index)] = {"tool_name": tool_name, "tool_call_id": tool_call_id}
+                legacy[str(index)] = {
+                    "tool_name": tool_name,
+                    "tool_call_id": tool_call_id,
+                    "content": raw_part.get("content"),
+                }
         if legacy:
             metadata = dict(message.metadata or {})
             metadata[DS4_LEGACY_RETRY] = legacy
