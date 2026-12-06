@@ -245,6 +245,7 @@ def test_factory_applies_persistent_instructions(tmp_path: Path) -> None:
     )
 
     assert not any(isinstance(c, StepPersistence) for c in components.components)
+    assert components.instructions == "persistent rules"
     result = asyncio.run(components.agent.run("hello"))
 
     first_message = result.all_messages()[0]
