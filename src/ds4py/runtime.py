@@ -670,7 +670,10 @@ class AgentRuntime:
         if outcome != "completed" and error is None:
             error = asyncio.CancelledError() if outcome == "cancelled" else EngineError("hosted turn failed")
         try:
-            await self._finish_hosted(None if outcome == "completed" else error)
+            await self._finish_hosted(
+                None if outcome == "completed" else error,
+                expected_caller=self._host_caller.get(),
+            )
         finally:
             self._host_caller.set(None)
 
@@ -808,10 +811,13 @@ class AgentRuntime:
         error: BaseException | None,
         *,
         expected_turn: _HostedTurn | None = None,
+        expected_caller: asyncio.Task[object] | None = None,
     ) -> None:
         """Finalize an admitted run once, after every Agent-owned resource exits."""
         invocation = self._hosted_invocation
         if expected_turn is not None and (invocation is None or invocation.turn is not expected_turn):
+            return
+        if expected_caller is not None and (invocation is None or invocation.caller is not expected_caller):
             return
         activity = invocation.activity if invocation is not None else None
         if invocation is None:
