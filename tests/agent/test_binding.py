@@ -12,6 +12,8 @@ from pydantic_ai.messages import (
     ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
+    RetryFeedbackPart,
+    RetryInfo,
     SystemPromptPart,
     TextPart,
     ToolCallPart,
@@ -322,6 +324,21 @@ def test_unknown_tool_result_uses_tool_error_text() -> None:
             ]
         )
         assert "Tool error: unknown tool missing" in decode(engine, session.transcript.tokens)
+
+
+def test_orphaned_retry_feedback_fails_before_mutating_the_transcript() -> None:
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        orphan = ModelRequest([RetryFeedbackPart("try again", retry=RetryInfo("model_retry"))])
+
+        with pytest.raises(EngineError, match="preceding response"):
+            binder.prepare([orphan])
+
+        assert session.transcript.tokens == ()
+        assert session.transcript.segments == ()
+        assert binder.records() == ()
+        assert orphan.metadata is None
 
 
 def test_images_fail_before_mutating_the_transcript() -> None:

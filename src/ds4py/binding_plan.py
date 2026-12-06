@@ -6,13 +6,14 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from pydantic_ai.messages import ModelRequest, UserPromptPart
+from pydantic_ai.messages import ModelRequest, ModelResponse, RetryFeedbackPart, UserPromptPart
 from pydantic_ai.models import _instruction_parts_of
 
 from ds4py._pydantic_ai_compat import is_framework_feedback
 from ds4py.binding_provenance import BoundMessage, _validate, keyed_messages
 from ds4py.engine.prompt import PromptBuilder
 from ds4py.engine.transcript import Segment, Transcript, TranscriptReplacement, TranscriptView
+from ds4py.errors import EngineError
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
@@ -31,6 +32,16 @@ type SavedNotes = tuple[tuple[str, tuple[tuple[str, str | None], ...]], ...]
 
 def _is_continuation(part: object) -> bool:
     return is_framework_feedback(part)
+
+
+def _validate_feedback_ownership(messages: Sequence[ModelMessage]) -> None:
+    for index, message in enumerate(messages):
+        if (
+            isinstance(message, ModelRequest)
+            and any(isinstance(part, RetryFeedbackPart) for part in message.parts)
+            and (index == 0 or not isinstance(messages[index - 1], ModelResponse))
+        ):
+            raise EngineError("retry feedback must follow its preceding response")
 
 
 def request_instructions(messages: Sequence[ModelMessage], params: ModelRequestParameters) -> str | None:
@@ -335,6 +346,7 @@ def plan_transition(
     """Plan one transition from an immutable binder snapshot."""
     candidates = list(prepared.candidates)
     _validate(candidates)
+    _validate_feedback_ownership(candidates)
     keyed = keyed_messages(candidates, state.records)
     preview = provider.preview() if provider is not None else None
     restored = {key: list(notes) for key, notes in state.restored_notes.items()}
