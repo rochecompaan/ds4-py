@@ -98,11 +98,12 @@ _REJECTIONS: _ActivityRejection = {
 }
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Activity:
     task: asyncio.Task[object] | None
     done: asyncio.Future[None]
     kind: _ActivityKind
+    cancel_requested: bool = False
 
 
 @dataclass
@@ -407,6 +408,7 @@ class AgentRuntime:
         activity.done.set_result(None)
 
     def _cancel_activity(self, activity: _Activity) -> None:
+        activity.cancel_requested = True
         self._session.cancel()
         if activity.task is not None:
             activity.task.cancel()
@@ -622,9 +624,9 @@ class AgentRuntime:
                 store=store,
             )
             raise
-        if self._interrupted:
-            # Native-only cancellation has no outer task to cancel. The harness
-            # may return a partial result, but it is still an interrupted turn.
+        if activity.cancel_requested and self._interrupted:
+            # Runtime native-only cancellation has no outer task to cancel. The
+            # harness may return a partial result, but this turn was cancelled.
             invocation.failed = True
             await self._fail(run_id, "interrupted", None, store=store)
             raise asyncio.CancelledError
