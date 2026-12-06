@@ -598,11 +598,13 @@ class AgentRuntime:
             return
         if conversation_id != self._session.id and host_messages:
             try:
-                record, _record_path = self.store.find(conversation_id)
-                snapshot = await self._save_snapshot(record)
-                if list(snapshot.messages) == host_messages:
-                    await self.switch(record.session_id)
-                    return
+                record_path = self.store.session_dir(conversation_id) / "save.json"
+                record = self.store.read_record(record_path)
+                if record.session_id == conversation_id and record.conversation_id == conversation_id:
+                    snapshot = await self._save_snapshot(record)
+                    if list(snapshot.messages) == host_messages:
+                        await self._restore_record(record, snapshot)
+                        return
             except StoreError:
                 pass
 
@@ -810,9 +812,14 @@ class AgentRuntime:
         self._require_open()
         await self._stop_active()
         record, _record_path = self.store.find(session_prefix)
+        snapshot = await self._save_snapshot(record)
+        await self._restore_record(record, snapshot)
+        return record
+
+    async def _restore_record(self, record: SaveRecord, snapshot: ContinuableSnapshot) -> None:
+        """Restore the exact record and snapshot already selected by the caller."""
         self.store.validate_for_engine(record, self._session.engine.info)
         session_dir = self.store.session_dir(record.session_id)
-        snapshot = await self._save_snapshot(record)
         plan = plan_restore(record, session_dir, self.store)
         owner = self._context_owner
         case, frontier = prepare_restore_case(
@@ -884,7 +891,6 @@ class AgentRuntime:
                 record=record.to_dict(),
                 mismatch=outcome["rejected"],
             )
-        return record
 
     async def new(self) -> str:
         """Start a clean session; the old directory and its files stay intact."""

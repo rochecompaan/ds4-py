@@ -4,7 +4,7 @@ import asyncio
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import pytest
 from pydantic_ai.messages import BinaryContent, ModelMessage
@@ -240,6 +240,90 @@ def test_adopt_saved_host_conversation_restores_native_state(tmp_path: Path) -> 
             assert restored.session_id == session_id
             assert dump(restored.messages) == expected_messages
             assert restored.model.session.transcript.tokens == expected_tokens
+
+        try:
+            asyncio.run(resume())
+        finally:
+            asyncio.run(restored.close())
+
+
+def test_adopt_host_conversation_does_not_resolve_prefixes(tmp_path: Path) -> None:
+    project = project_dir(tmp_path)
+    store = SessionStore(tmp_path / "home")
+    with fake_engine(script=scripted_rounds("saved answer")) as engine:
+        runtime = AgentRuntime(make_model(engine), project, store=store)
+
+        async def save() -> tuple[str, list[ModelMessage]]:
+            await runtime.run("save this")
+            await runtime.save()
+            return runtime.session_id, runtime.messages
+
+        try:
+            session_id, saved_messages = asyncio.run(save())
+        finally:
+            asyncio.run(runtime.close())
+
+    host_id = session_id[:8]
+    with fake_engine(script=scripted_rounds("unused")) as engine:
+        restored = AgentRuntime(make_model(engine), project, store=store)
+
+        async def resume() -> None:
+            await restored.adopt_host_conversation(host_id, saved_messages)
+            assert restored.session_id == host_id
+            assert restored.messages == saved_messages
+            assert restored.model.session.transcript.tokens == ()
+
+        try:
+            asyncio.run(resume())
+        finally:
+            asyncio.run(restored.close())
+
+
+class _ChangingStore(SessionStore):
+    def __init__(self, root: Path, first: Path, second: Path) -> None:
+        super().__init__(root)
+        self.first = first
+        self.second = second
+        self.reads = 0
+
+    @override
+    def read_record(self, path: Any) -> Any:
+        self.reads += 1
+        return super().read_record(self.first if self.reads == 1 else self.second)
+
+
+def test_adopt_host_conversation_restores_the_compared_record_and_snapshot(tmp_path: Path) -> None:
+    project = project_dir(tmp_path)
+    store = SessionStore(tmp_path / "home")
+
+    def save(prompt: str) -> tuple[str, list[ModelMessage], Path]:
+        with fake_engine(script=scripted_rounds(f"{prompt} answer")) as engine:
+            runtime = AgentRuntime(make_model(engine), project, store=store)
+
+            async def scenario() -> tuple[str, list[ModelMessage], Path]:
+                await runtime.run(prompt)
+                await runtime.save()
+                return (
+                    runtime.session_id,
+                    runtime.messages,
+                    store.session_dir(runtime.session_id) / "save.json",
+                )
+
+            try:
+                return asyncio.run(scenario())
+            finally:
+                asyncio.run(runtime.close())
+
+    first_id, first_messages, first_path = save("first")
+    _second_id, _second_messages, second_path = save("second")
+    changing = _ChangingStore(tmp_path / "home", first_path, second_path)
+    with fake_engine(script=scripted_rounds("unused")) as engine:
+        restored = AgentRuntime(make_model(engine), project, store=changing)
+
+        async def resume() -> None:
+            await restored.adopt_host_conversation(first_id, first_messages)
+            assert restored.session_id == first_id
+            assert dump(restored.messages) == dump(first_messages)
 
         try:
             asyncio.run(resume())
