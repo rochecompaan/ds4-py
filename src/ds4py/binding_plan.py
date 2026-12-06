@@ -55,11 +55,15 @@ def request_instructions(messages: Sequence[ModelMessage], params: ModelRequestP
         and any(isinstance(part, UserPromptPart) for part in messages[-1].parts)
     )
     history = messages[:-1] if is_new_turn else messages
-    parts = _instruction_parts_of(history, history_params)
-    if parts is None:
-        # DS4Model supports inline system prompts, so its instance method delegates
-        # directly to this extractor without adding a framing announcement.
-        parts = _instruction_parts_of(messages, params)
+    if params.instruction_parts is not None:
+        # An explicit current-request value, including an empty override, wins.
+        parts = params.instruction_parts
+    else:
+        parts = _instruction_parts_of(history, history_params)
+        if parts is None:
+            # DS4Model supports inline system prompts, so its instance method delegates
+            # directly to this extractor without adding a framing announcement.
+            parts = _instruction_parts_of(messages, params)
     if not bool(parts):
         return None
     return "\n\n".join(part.content for part in parts) or None

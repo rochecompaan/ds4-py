@@ -20,6 +20,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
+from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.tools import ToolDefinition
 
 import ds4py
@@ -219,6 +220,30 @@ def test_apply_compaction_assigns_records_without_restore_state() -> None:
         assert binder.records() == prepared.records
         assert binder._signature == signature
         assert binder._restored is False
+
+
+@pytest.mark.parametrize("override", ["new rules", ""])
+def test_current_instruction_override_replaces_saved_baseline(override: str) -> None:
+    with fake_engine() as engine:
+        binder = MessageBinder(engine.session())
+        first = user("first")
+        first.instructions = "old rules"
+        binder.prepare_model_request(
+            [first],
+            ModelRequestParameters(instruction_parts=[InstructionPart("old rules")]),
+        )
+        second = user("second")
+        second.instructions = override
+
+        binder.prepare_model_request(
+            [first, second],
+            ModelRequestParameters(instruction_parts=[InstructionPart(override)] if override else []),
+        )
+
+        decoded = decode(engine, binder.session.transcript.tokens)
+        assert "old rules" not in decoded
+        if override:
+            assert override in decoded
 
 
 def test_system_and_instruction_parts_are_separate_system_segments() -> None:
