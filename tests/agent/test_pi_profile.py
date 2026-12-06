@@ -286,8 +286,11 @@ def test_pi_edit_workspace_timeout_is_a_terminal_tool_failure(tmp_path: Path, mo
         [("edit", {"path": "data.txt", "edits": [{"oldText": "a", "newText": "b"}]})],
     )
     parts = [part for message in result.all_messages() for part in message.parts]
-    assert not any(is_legacy_retry_prompt(part) for part in parts)
-    assert any(isinstance(part, ToolReturnPart) and "read timed out" in str(part.content) for part in parts)
+    assert retries(result) == []
+    assert any(
+        isinstance(part, ToolReturnPart) and part.outcome != "retried" and "read timed out" in str(part.content)
+        for part in parts
+    )
 
 
 def test_pi_bash_round_trip_and_timeout_forwarding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
