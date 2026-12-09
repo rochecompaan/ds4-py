@@ -174,6 +174,10 @@ lint.per-file-ignores."src/ds4py/message_rendering.py" = [
 lint.per-file-ignores."src/ds4py/noninteractive.py" = [
   "BLE001", # CLI exit codes and diagnostics cover every failure path.
 ]
+lint.per-file-ignores."src/ds4py/pax_plugin.py" = [
+  "TC001", # Pydantic resolves ToolProfile when it builds the settings model.
+  "TC003", # Pydantic resolves Path when it builds the settings model.
+]
 lint.per-file-ignores."src/ds4py/runtime.py" = [
   "FBT001", # Existing runtime options keep positional booleans for API compatibility.
 ]
