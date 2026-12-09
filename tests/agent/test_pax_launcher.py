@@ -1,5 +1,6 @@
 """The opt-in Pax launcher configures an installed plugin and real child process."""
 
+import importlib
 import json
 import os
 import sys
@@ -118,6 +119,10 @@ def test_pax_ui_launches_installed_plugin_with_safe_isolated_settings(
     assert launched.request_limit == 9
     [plugin] = [plugin for plugin in store.plugins() if plugin.id == "ds4"]
     assert plugin.factory == "ds4py.pax_plugin:DS4Plugin"
+    from ds4py.pax_plugin import DS4Plugin
+
+    module_name, class_name = plugin.factory.split(":", 1)
+    assert getattr(importlib.import_module(module_name), class_name) is DS4Plugin
     assert plugin.enabled is True
     assert plugin.settings == {
         "model": "custom.gguf",
