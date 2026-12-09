@@ -1,0 +1,193 @@
+"""The opt-in Pax launcher configures an installed plugin and real child process."""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from pydantic_ai_pax.config.settings_store import SettingsStore
+
+from ds4py import ThinkMode, cli
+
+
+def _settings_store(home: Path) -> SettingsStore:
+    return SettingsStore(home / "config" / "pydantic-ai-pax" / "config.db")
+
+
+def _install_fake_pax(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    executable = root / "bin" / "pax"
+    executable.parent.mkdir()
+    executable.write_text(
+        f"""#!{sys.executable}
+import json
+import os
+import sys
+from pathlib import Path
+
+root = Path(os.environ["PAX_PROBE_ROOT"])
+(root / "argv.json").write_text(json.dumps(sys.argv[1:]))
+(root / "env.json").write_text(json.dumps({{
+    key: os.environ.get(key)
+    for key in ("DS4_PAX_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "PYTHONPATH")
+}}))
+raise SystemExit(int(os.environ.get("PAX_PROBE_EXIT", "0")))
+"""
+    )
+    executable.chmod(0o755)
+    monkeypatch.setenv("PATH", str(executable.parent))
+    monkeypatch.setenv("PAX_PROBE_ROOT", str(root))
+
+
+def _prepare_launch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SettingsStore:
+    home = tmp_path / "pax-home"
+    monkeypatch.setenv("DS4_PAX_HOME", str(home))
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    store = _settings_store(home)
+    store.set("sessions.naming", True)
+    store.set("run.code_mode", True)
+    store.set("run.speculative_code_mode", True)
+    _install_fake_pax(monkeypatch, tmp_path)
+    return store
+
+
+def test_pax_ui_launches_installed_plugin_with_safe_isolated_settings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A launch must not inherit unsafe naming/code-mode preferences or require spike files."""
+    store = _prepare_launch(monkeypatch, tmp_path)
+    home = Path(os.environ["DS4_PAX_HOME"])
+    library = tmp_path / "libds4.so"
+
+    result = cli.main(
+        [
+            "--ui",
+            "pax",
+            "--model",
+            "custom.gguf",
+            "--ctx",
+            "32000",
+            "--tokens",
+            "1234",
+            "--cpu",
+            "--think",
+            "low",
+            "--seed",
+            "7",
+            "--threads",
+            "3",
+            "--lib",
+            str(library),
+            "--read-only",
+            "--trust-project-settings",
+            "--system",
+            "persistent rules",
+            "--tool-profile",
+            "native",
+            "--request-limit",
+            "9",
+            "--temp",
+            "0.2",
+            "--top-k",
+            "4",
+            "--top-p",
+            "0.8",
+            "--min-p",
+            "0.1",
+        ]
+    )
+
+    assert result == 0
+    assert json.loads((tmp_path / "argv.json").read_text()) == [
+        "--minimal",
+        "-x",
+        "ds4",
+        "-m",
+        "ds4:current",
+    ]
+    assert json.loads((tmp_path / "env.json").read_text()) == {
+        "DS4_PAX_HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / "config"),
+        "XDG_STATE_HOME": str(home / "state"),
+        "PYTHONPATH": None,
+    }
+    launched = store.load()
+    assert launched.session_namer is False
+    assert launched.code_mode is False
+    assert launched.speculative_code_mode is False
+    assert launched.request_limit == 9
+    [plugin] = [plugin for plugin in store.plugins() if plugin.id == "ds4"]
+    assert plugin.factory == "ds4py.pax_plugin:DS4Plugin"
+    assert plugin.enabled is True
+    assert plugin.settings == {
+        "model": "custom.gguf",
+        "ctx": 32000,
+        "tokens": 1234,
+        "backend": "cpu",
+        "think": int(ThinkMode.LOW),
+        "seed": 7,
+        "threads": 3,
+        "lib": str(library),
+        "temperature": 0.2,
+        "top_k": 4,
+        "top_p": 0.8,
+        "min_p": 0.1,
+        "tool_profile": "native",
+        "read_only": True,
+        "trust_project": True,
+        "system": "persistent rules",
+        "store_root": str(home / "ds4-native"),
+        "request_limit": 9,
+    }
+
+
+@pytest.mark.parametrize("prompt_file", [False, True])
+def test_pax_ui_maps_noninteractive_prompts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prompt_file: bool) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    argv = ["--ui", "pax", "--non-interactive"]
+    if prompt_file:
+        source = tmp_path / "prompt.txt"
+        source.write_text("hello from a file")
+        argv.extend(["--prompt-file", str(source)])
+        expected = "hello from a file"
+    else:
+        argv.extend(["--prompt", "hello"])
+        expected = "hello"
+
+    assert cli.main(argv) == 0
+    assert json.loads((tmp_path / "argv.json").read_text())[-2:] == ["-p", expected]
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        ["--trace", "trace.jsonl"],
+        ["--prefix-file", "prefix.txt"],
+        ["--context-strategy", "rolling"],
+    ],
+)
+def test_pax_ui_rejects_stock_only_options(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], option: list[str]
+) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+
+    assert cli.main(["--ui", "pax", *option]) == 1
+    assert "not supported with --ui pax" in capsys.readouterr().err
+    assert not (tmp_path / "argv.json").exists()
+
+
+def test_pax_ui_reports_a_missing_pax_executable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("DS4_PAX_HOME", str(tmp_path / "pax-home"))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
+
+    assert cli.main(["--ui", "pax"]) == 1
+    assert "pax executable not found" in capsys.readouterr().err
+
+
+def test_pax_ui_returns_the_child_exit_status(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    monkeypatch.setenv("PAX_PROBE_EXIT", "23")
+
+    assert cli.main(["--ui", "pax"]) == 23

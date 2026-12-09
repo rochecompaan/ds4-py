@@ -49,6 +49,7 @@ def _positive_int(value: str) -> int:
 def parser(extension: AgentExtension | None = None) -> argparse.ArgumentParser:
     extension = DefaultAgentExtension() if extension is None else extension
     result = argparse.ArgumentParser(prog=extension.program)
+    result.add_argument("--ui", choices=("stock", "pax"), default="stock")
     result.add_argument("--non-interactive", action="store_true")
     prompts = result.add_mutually_exclusive_group()
     prompts.add_argument("--prompt")
@@ -258,6 +259,14 @@ async def _run_tui(
     return await tui.run()
 
 
+def _run_pax(args: argparse.Namespace, *, extension: AgentExtension | None) -> int:
+    if extension is not None:
+        raise Ds4pyError("--ui pax does not support agent extensions")
+    from ds4py.pax_launcher import run_pax
+
+    return run_pax(args)
+
+
 def main(argv: list[str], *, extension: AgentExtension | None = None) -> int:
     active_extension = DefaultAgentExtension() if extension is None else extension
     arg_parser = parser(active_extension)
@@ -266,6 +275,8 @@ def main(argv: list[str], *, extension: AgentExtension | None = None) -> int:
         arg_parser.error("--non-interactive requires --prompt or --prompt-file")
     project_dir = Path.cwd()
     try:
+        if args.ui == "pax":
+            return _run_pax(args, extension=extension)
         extension_config = active_extension.resolve_extension_config(args, project_dir)
         return command(
             args,
