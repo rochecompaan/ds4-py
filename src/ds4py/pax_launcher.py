@@ -91,7 +91,8 @@ def run_pax(args: argparse.Namespace) -> int:
         prompt = args.prompt_file.read_bytes().decode("utf-8")
     command = [executable, "--minimal", "-x", "ds4", "-m", "ds4:current"]
     if prompt is not None:
-        command.extend(["-p", prompt])
+        # Join the value so Pax cannot reparse a dash-leading prompt as its own option.
+        command.append(f"--prompt={prompt}")
     env = os.environ.copy()
     env.update(
         {
