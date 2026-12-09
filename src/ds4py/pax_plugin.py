@@ -7,9 +7,8 @@ from typing import TYPE_CHECKING, override
 
 from pydantic import BaseModel, ConfigDict
 from pydantic_ai import UserError
-from pydantic_ai.capabilities import AbstractCapability, AgentCapability, Instrumentation
+from pydantic_ai.capabilities import AbstractCapability, AgentCapability
 from pydantic_ai.messages import ModelRequest, UserPromptPart
-from pydantic_ai_harness import AskUser, Shell, Skills, ToolOutputLimits
 from pydantic_ai_pax.plugins import (
     ConversationChanged,
     ModelProvider,
@@ -22,11 +21,8 @@ from pydantic_ai_pax.plugins import (
 )
 
 from ds4py import ThinkMode
-from ds4py.agent_composition import DefaultAgentExtension, EngineOpenOptions, ToolProfile
-from ds4py.capabilities.file_system import DS4FileSystem
-from ds4py.capabilities.shell_jobs import DS4ShellJobs
+from ds4py.agent_composition import EngineOpenOptions, ToolProfile, compose_runtime
 from ds4py.errors import VisionUnsupported
-from ds4py.model import DS4Model
 from ds4py.runtime import AgentRuntime
 from ds4py.store import SessionStore
 
@@ -89,24 +85,15 @@ def _open_runtime(settings: DS4Settings, project_dir: Path) -> tuple[AgentRuntim
         min_p=settings.min_p,
         tool_profile=settings.tool_profile,
     )
-    configured = DefaultAgentExtension().open_session(options, project_dir, None).__enter__()
-    try:
-        model = DS4Model(configured.session, sampling=configured.sampling, max_tokens=options.tokens)
-        runtime = AgentRuntime(
-            model,
-            project_dir,
-            read_only=settings.read_only,
-            system=settings.system,
-            interactive=True,
-            store=SessionStore(settings.store_root),
-            request_limit=settings.request_limit,
-            tool_profile=settings.tool_profile,
-            project_trusted=settings.trust_project,
-        )
-    except BaseException:
-        configured.close()
-        raise
-    return runtime, configured.close
+    return compose_runtime(
+        options,
+        project_dir,
+        read_only=settings.read_only,
+        system=settings.system,
+        store=SessionStore(settings.store_root),
+        request_limit=settings.request_limit,
+        project_trusted=settings.trust_project,
+    )
 
 
 class DS4Plugin(Plugin[DS4Settings]):
@@ -122,13 +109,9 @@ class DS4Plugin(Plugin[DS4Settings]):
         store = self.host.conversation.step_store
         if store is None:
             raise RuntimeError("the ds4 Pax plugin requires conversation persistence")
-        stock_types = (DS4FileSystem, DS4ShellJobs, AskUser, Shell, Skills, ToolOutputLimits, Instrumentation)
-        native_components = [
-            component for component in self.runtime.components.components if not isinstance(component, stock_types)
-        ]
         return [
             _StaticInstructions(self.runtime.components.instructions),
-            *native_components,
+            *self.runtime.components.hosted_components,
             *self.runtime.hosted_capabilities(store),
         ]
 
