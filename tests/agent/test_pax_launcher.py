@@ -142,20 +142,23 @@ def test_pax_ui_launches_installed_plugin_with_safe_isolated_settings(
 
 
 @pytest.mark.parametrize("prompt_file", [False, True])
-def test_pax_ui_maps_noninteractive_prompts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prompt_file: bool) -> None:
+@pytest.mark.parametrize("prompt", ["hello", "--version"])
+def test_pax_ui_maps_noninteractive_prompts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prompt_file: bool, prompt: str
+) -> None:
+    """Pax must receive even a dash-leading prompt as one literal option value."""
     _prepare_launch(monkeypatch, tmp_path)
     argv = ["--ui", "pax", "--non-interactive"]
     if prompt_file:
         source = tmp_path / "prompt.txt"
-        source.write_text("hello from a file")
+        source.write_text(prompt)
         argv.extend(["--prompt-file", str(source)])
-        expected = "hello from a file"
     else:
-        argv.extend(["--prompt", "hello"])
-        expected = "hello"
+        # The outer argparse parser also needs the joined form for a dash-leading value.
+        argv.append(f"--prompt={prompt}")
 
     assert cli.main(argv) == 0
-    assert json.loads((tmp_path / "argv.json").read_text())[-2:] == ["-p", expected]
+    assert json.loads((tmp_path / "argv.json").read_text())[-1] == f"--prompt={prompt}"
 
 
 @pytest.mark.parametrize(
