@@ -2,7 +2,7 @@
 
 Date: 2026-12-05
 Issue: #48
-Status: Hosted runtime foundation implemented; production launcher and remaining native live gates pending
+Status: Hosted runtime foundation and experimental Pax frontend implemented; remaining native live gates pending
 
 ## Decision
 
@@ -10,7 +10,7 @@ Proceed with a bounded Pax integration. Pax can own the terminal and conversatio
 
 This decision does not approve a full TUI migration. A Bonsai CUDA smoke test passed native startup, text generation, two fresh-process continuations, and a write/read tool round. Live cancellation, compaction, deterministic replay parity, and interactive terminal behavior still require validation before migration.
 
-The production source now includes the 0.79 dependency pins, retry-provenance fixes, hosted run adapter, conversation adoption, and maintained fake-engine regression tests. The spike launchers and terminal probes remain evidence only; they are not part of the production package.
+The production source now includes the 0.79 dependency pins, retry-provenance fixes, hosted run adapter, conversation adoption, packaged plugin, opt-in launcher, and maintained fake-engine regression tests. The spike launchers and terminal probes remain evidence only; they are not part of the production package.
 
 ## Version compatibility
 
@@ -56,15 +56,23 @@ At completion, `_run_hosted()` adopts the agent result's exact `all_messages()`.
 
 A completed Pax turn first awaits `end_hosted_turn(outcome="completed")`, then calls `runtime.save()`. This writes the native save record and moves the ds4 session artifacts when the Pax conversation ID changes. Failed and cancelled turns pass their error to `end_hosted_turn()` and do not create a completed native save record.
 
+## Experimental frontend
+
+`ds4py --ui pax` selects the packaged frontend; omitting `--ui` keeps the stock prompt-toolkit TUI. The launcher writes a trusted `ds4py.pax_plugin:DS4Plugin` declaration into an isolated Pax configuration and starts `pax --minimal -x ds4 -m ds4:current`. It does not copy a spike plugin or modify `PYTHONPATH`.
+
+`DS4_PAX_HOME` overrides the default `${XDG_CACHE_HOME:-$HOME/.cache}/ds4py/pax` location. Pax configuration, host conversations, and native save records stay together under that root. The launcher passes the existing native model, engine, sampling, tool-profile, request-limit, read-only, trust, and system settings to the plugin. It rejects token traces, prefix files, and rolling context paging until those interfaces have explicit Pax behavior.
+
+Maintained tests drive the packaged plugin through a real Pax `Session` and stock `Agent`. They cover a completed prompt with one recorder and one terminal event, plus removal of a rejected image submission followed by a successful text turn. Launcher tests use a real temporary `pax` executable to check isolated configuration, disabled features, prompt forwarding, and exit status. These are fake-native integration tests, not live inference or terminal acceptance.
+
 ## Lifecycle conformance
 
 | Case | Evidence | Result |
 | --- | --- | --- |
-| Startup | `test_stock_pax_session_finalizes_hosted_turn_at_host_boundary` | A real Pax `Session` with a stock `Agent` adopted `ds4:current` and completed a turn |
+| Startup | `test_stock_pax_session_finalizes_hosted_turn_at_host_boundary` and `test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder` | A real Pax `Session` with a stock `Agent` adopted `ds4:current` and completed a turn through the hosted API and packaged plugin |
 | Streaming text | Headless and terminal probes | Pax received text deltas |
 | Streaming thinking | Headless probe | Pax received `ThinkingPartDelta` events |
 | Native tool calls | Terminal probe, portable agent suite, and Bonsai live smoke | Real Pax `write_file` and `read_file` calls created and returned the requested file |
-| Images | Hosted test and persistent-host probe | ds4 rejected input before native writes; Pax removed only the rejected submission, and later text plus fresh resume passed |
+| Images | Hosted test, `test_plugin_discards_only_the_rejected_image_submission`, and persistent-host probe | ds4 rejected input before native writes; the packaged plugin removed only the rejected submission and later text passed; the probe also passed fresh resume |
 | Cancellation | Hosted native tests; terminal Escape remains live follow-up evidence | Native generation stopped and the runtime became `interrupted` |
 | Context-reserve compaction | Existing runtime and compaction suites through `_run_hosted()` | Native compaction and cancellation tests passed |
 | `/new` and `/clear` | Headless and terminal probes | Pax changed the UUID and ds4 cleared messages and native tokens |
@@ -81,7 +89,7 @@ The final whole-branch validation runs the portable suite with native-build and 
 
 ## Disabled Pax features
 
-The prototype launcher uses `--minimal`. This excludes Pax compaction, sub-agent task control, and multiple web sessions. ds4 native compaction remains active.
+The experimental launcher uses `--minimal`. This excludes Pax compaction, sub-agent task control, and multiple web sessions. ds4 native compaction remains active.
 
 The launcher sets `sessions.naming=false` in its isolated Pax configuration. Automatic naming must not run a second agent on the single native ds4 session. It also sets `run.code_mode=false` and `run.speculative_code_mode=false`. Code mode is a setting, not a plugin excluded by `--minimal`; disabling it keeps Pax's `WorkspaceCodeMode` from folding ds4's tools into `run_code`.
 
@@ -90,12 +98,11 @@ Background fork execution remains disabled. The proven foreground fork copies ho
 ## Required follow-up work
 
 1. **Remaining native live gate:** Run streaming, thinking, cancellation, compaction, and deterministic replay checks with a local model. The Bonsai smoke already covered native startup, text generation, fresh-process continuation, and tool calls.
-2. **Production launcher:** Move the spike plugin into a supported package entry point behind an explicit opt-in UI selection. Keep the stock TUI as the default and preserve the isolated configuration and disabled-feature defaults.
-3. **Native commands and status:** Map ds4 compaction, context, interruption, token usage, and engine errors to Pax commands and status displays.
-4. **Capability reload:** Rebuild the Pax agent and native capabilities together after a tool-set change. Do not mutate only one side.
-5. **Conformance automation:** Convert the PTY probe's terminal assertions into a maintained integration test with a fake native engine.
-6. **Public history setter:** Replace `result._state.message_history` when Pydantic AI exposes a supported way to synchronize the host head.
-7. **Migration decision:** Review the live native evidence before replacing the existing TUI.
+2. **Native commands and status:** Map ds4 compaction, context, interruption, token usage, and engine errors to Pax commands and status displays.
+3. **Capability reload:** Rebuild the Pax agent and native capabilities together after a tool-set change. Do not mutate only one side.
+4. **Conformance automation:** Convert the PTY probe's terminal assertions into a maintained integration test with a fake native engine.
+5. **Public history setter:** Replace `result._state.message_history` when Pydantic AI exposes a supported way to synchronize the host head.
+6. **Migration decision:** Review the live native evidence before replacing the existing TUI.
 
 ## Scope limits
 
