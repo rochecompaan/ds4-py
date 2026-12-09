@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from ds4py import ThinkMode
 from ds4py._native.protocol import THINK_LEVEL_BASE
-from ds4py.agent_composition import AgentExtension, DefaultAgentExtension, EngineOpenOptions
+from ds4py.agent_composition import AgentExtension, DefaultAgentExtension, EngineOpenOptions, compose_runtime
 from ds4py.errors import Ds4pyError
 
 if TYPE_CHECKING:
@@ -130,8 +130,6 @@ def open_runtime(
 ) -> Generator[AgentRuntime]:
     """Open the canonical agent stack with its CLI interaction services."""
     from ds4py.capabilities.context import ContextComposition
-    from ds4py.model import DS4Model
-    from ds4py.runtime import AgentRuntime
 
     hooks_configured = extension is not None
     extension = DefaultAgentExtension() if extension is None else extension
@@ -164,34 +162,35 @@ def open_runtime(
         min_p=args.min_p,
         tool_profile=args.tool_profile,
     )
-    with extension.open_session(options, project_dir, extension_config) as configured:
-        model = DS4Model(configured.session, sampling=configured.sampling, max_tokens=options.tokens)
-        runtime = AgentRuntime(
-            model,
-            project_dir,
-            read_only=read_only,
-            system=args.system,
-            interactive=options.interactive,
-            question_answerer=_question_answerer if options.interactive else None,
-            request_limit=args.request_limit,
-            tool_profile=options.tool_profile,
-            context=(
-                None
-                if rolling_settings is None
-                else ContextComposition.rolling(
-                    enabled=rolling_settings.enabled,
-                    token_budget=rolling_settings.token_budget,
-                    trim_to=rolling_settings.trim_to if rolling_settings.trim_to_explicit else None,
-                )
-            ),
-            project_trusted=args.trust_project_settings,
-            before_identity_change=extension.before_identity_change if hooks_configured else None,
-            after_identity_change=extension.after_identity_change if hooks_configured else None,
-        )
+    runtime, close = compose_runtime(
+        options,
+        project_dir,
+        read_only=read_only,
+        system=args.system,
+        question_answerer=_question_answerer if options.interactive else None,
+        request_limit=args.request_limit,
+        context=(
+            None
+            if rolling_settings is None
+            else ContextComposition.rolling(
+                enabled=rolling_settings.enabled,
+                token_budget=rolling_settings.token_budget,
+                trim_to=rolling_settings.trim_to if rolling_settings.trim_to_explicit else None,
+            )
+        ),
+        project_trusted=args.trust_project_settings,
+        extension=extension,
+        extension_config=extension_config,
+        before_identity_change=extension.before_identity_change if hooks_configured else None,
+        after_identity_change=extension.after_identity_change if hooks_configured else None,
+    )
+    try:
         try:
             yield runtime
         finally:
             asyncio.run(runtime.close())
+    finally:
+        close()
 
 
 def command(
