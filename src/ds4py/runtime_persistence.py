@@ -23,7 +23,7 @@ from pydantic_ai_harness.step_persistence import ContinuableSnapshot, FileStepSt
 
 from ds4py._json import is_string_key_mapping
 from ds4py._pydantic_ai_compat import preserve_legacy_retry_metadata
-from ds4py.errors import EngineError
+from ds4py.errors import VisionUnsupported
 from ds4py.store import SaveRecord, token_digest
 
 if TYPE_CHECKING:
@@ -125,9 +125,9 @@ def validate_save_messages(*message_groups: Sequence[ModelMessage]) -> None:
         for message in messages:
             for part in message.parts:
                 if isinstance(part, UserPromptPart) and not isinstance(part.content, str):
-                    raise EngineError("image input requires M5 vision support")
+                    raise VisionUnsupported("image input requires M5 vision support")
                 if isinstance(part, ToolReturnPart) and _contains_image(part.content):
-                    raise EngineError("image input requires M5 vision support")
+                    raise VisionUnsupported("image input requires M5 vision support")
 
 
 def build_save_snapshot(

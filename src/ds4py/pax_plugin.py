@@ -25,7 +25,7 @@ from ds4py import ThinkMode
 from ds4py.agent_composition import DefaultAgentExtension, EngineOpenOptions, ToolProfile
 from ds4py.capabilities.file_system import DS4FileSystem
 from ds4py.capabilities.shell_jobs import DS4ShellJobs
-from ds4py.errors import EngineError
+from ds4py.errors import VisionUnsupported
 from ds4py.model import DS4Model
 from ds4py.runtime import AgentRuntime
 from ds4py.store import SessionStore
@@ -156,7 +156,7 @@ class DS4Plugin(Plugin[DS4Settings]):
         )
 
     async def _discard_rejected_image(self, error: BaseException | None) -> None:
-        if not isinstance(error, EngineError) or str(error) != "image input requires M5 vision support":
+        if not isinstance(error, VisionUnsupported):
             return
         previous = self._turn_messages
         current = list(self.host.conversation.messages)

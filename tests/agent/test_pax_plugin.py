@@ -132,6 +132,8 @@ def test_plugin_discards_only_the_rejected_image_submission(monkeypatch: pytest.
         with pytest.raises(EngineError) as rejection:
             await session.prompt("look", images=[BinaryContent(data=b"png", media_type="image/png")])
         assert str(rejection.value) == "image input requires M5 vision support"
+        # A backend may add its own wording; rejection repair must use the error type.
+        rejection.value.args = ("vision backend rejected the image",)
         await loaded.dispatch(TurnEnd(text="look", outcome="failed", error=rejection.value))
 
         assert session.messages == accepted

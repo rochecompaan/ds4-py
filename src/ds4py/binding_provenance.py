@@ -30,7 +30,7 @@ from pydantic_ai.messages import (
 from ds4py._json import is_json_object, is_string_key_mapping
 from ds4py._pydantic_ai_compat import is_legacy_retry_prompt
 from ds4py.engine.transcript import Segment, validate_segment_coverage
-from ds4py.errors import EngineError
+from ds4py.errors import EngineError, VisionUnsupported
 from ds4py.message_metadata import DS4_CONTEXT_PAGING, DS4_KEY, DS4_LEGACY_RETRY, DS4_SOURCE, DS4_VIEW_OF, PagingMarker
 from ds4py.message_rendering import stable_text
 
@@ -254,7 +254,7 @@ def _validate(messages: Sequence[ModelMessage]) -> None:
         parts = message.parts
         for part in parts:
             if isinstance(part, UserPromptPart) and not isinstance(part.content, str):
-                raise EngineError("image input requires M5 vision support")
+                raise VisionUnsupported("image input requires M5 vision support")
             if isinstance(message, ModelRequest) and not (
                 isinstance(
                     part,

@@ -37,6 +37,10 @@ class EngineError(Ds4pyError):
     """Engine failure."""
 
 
+class VisionUnsupported(EngineError):
+    """The native engine rejected image input or image persistence."""
+
+
 class PayloadLoadError(EngineError):
     """A native payload could not be loaded as a verified prefix."""
 
