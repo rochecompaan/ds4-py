@@ -52,7 +52,6 @@ class DS4Settings(BaseModel):
     min_p: float | None = None
     tool_profile: ToolProfile = "auto"
     read_only: bool = False
-    trust_project: bool = False
     system: str | None = None
     store_root: Path
     request_limit: int = 100
@@ -92,7 +91,6 @@ def _open_runtime(settings: DS4Settings, project_dir: Path) -> tuple[AgentRuntim
         system=settings.system,
         store=SessionStore(settings.store_root),
         request_limit=settings.request_limit,
-        project_trusted=settings.trust_project,
     )
 
 
