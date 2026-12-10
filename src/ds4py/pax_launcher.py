@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 from pydantic_ai_pax.config import PluginSettings
 from pydantic_ai_pax.config.settings_store import SettingsStore
 
-from ds4py.agent_cli import _think_mode
+from ds4py.agent_composition import think_mode
 from ds4py.errors import Ds4pyError
 from ds4py.pax_plugin import DS4Settings
 
@@ -34,7 +34,7 @@ def _settings_from_args(args: argparse.Namespace, home: Path) -> DS4Settings:
         ctx=args.ctx,
         tokens=args.tokens,
         backend=args.backend,
-        think=_think_mode(args),
+        think=think_mode(args),
         seed=args.seed,
         threads=args.threads,
         lib=args.lib,

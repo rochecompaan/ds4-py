@@ -7,9 +7,31 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, Self, TypedDict
 
+from ds4py import ThinkMode
+from ds4py._native.protocol import THINK_LEVEL_BASE
 from ds4py.engine.sampling import SamplingPolicy
 
 type ToolProfile = Literal["auto", "native", "pi"]
+
+THINK_MODES = {
+    "none": ThinkMode.NONE,
+    "high": ThinkMode.HIGH,
+    "max": ThinkMode.MAX,
+    "low": ThinkMode.LOW,
+    "medium": ThinkMode.MEDIUM,
+}
+
+
+def think_mode(args: Namespace) -> int:
+    """Resolve the CLI's mutually exclusive think options to a native mode."""
+    if args.think_mode is not None:
+        return int(args.think_mode)
+    if args.think_level is not None:
+        return THINK_LEVEL_BASE + int(args.think_level)
+    if args.think is not None:
+        return THINK_MODES[args.think]
+    return ThinkMode.HIGH
+
 
 if TYPE_CHECKING:
     from argparse import ArgumentParser, Namespace
