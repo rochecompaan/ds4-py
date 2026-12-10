@@ -8,8 +8,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ds4py import ThinkMode
-from ds4py._native.protocol import THINK_LEVEL_BASE
-from ds4py.agent_composition import AgentExtension, DefaultAgentExtension, EngineOpenOptions, compose_runtime
+from ds4py.agent_composition import (
+    THINK_MODES,
+    AgentExtension,
+    DefaultAgentExtension,
+    EngineOpenOptions,
+    compose_runtime,
+    think_mode,
+)
 from ds4py.errors import Ds4pyError
 
 if TYPE_CHECKING:
@@ -22,14 +28,6 @@ if TYPE_CHECKING:
 
 
 _MAX_THINK_LEVEL = 100
-
-_THINK_MODES = {
-    "none": ThinkMode.NONE,
-    "high": ThinkMode.HIGH,
-    "max": ThinkMode.MAX,
-    "low": ThinkMode.LOW,
-    "medium": ThinkMode.MEDIUM,
-}
 
 
 def _level(value: str) -> int:
@@ -73,7 +71,7 @@ def parser(extension: AgentExtension | None = None) -> argparse.ArgumentParser:
     result.add_argument("--min-p", type=float)
     result.add_argument("--seed", type=int)
     think = result.add_mutually_exclusive_group()
-    think.add_argument("--think", nargs="?", const="high", choices=tuple(_THINK_MODES))
+    think.add_argument("--think", nargs="?", const="high", choices=tuple(THINK_MODES))
     think.add_argument("--think-level", type=_level)
     think.add_argument("--think-max", dest="think_mode", action="store_const", const=ThinkMode.MAX)
     think.add_argument("--nothink", dest="think_mode", action="store_const", const=ThinkMode.NONE)
@@ -85,16 +83,6 @@ def parser(extension: AgentExtension | None = None) -> argparse.ArgumentParser:
     result.add_argument("--lib", type=Path)
     extension.configure_parser(result)
     return result
-
-
-def _think_mode(args: argparse.Namespace) -> int:
-    if args.think_mode is not None:
-        return int(args.think_mode)
-    if args.think_level is not None:
-        return THINK_LEVEL_BASE + int(args.think_level)
-    if args.think is not None:
-        return _THINK_MODES[args.think]
-    return ThinkMode.HIGH
 
 
 async def _question_answerer(request: AskUserRequest) -> AskUserResponse:
@@ -150,7 +138,7 @@ def open_runtime(
         model=args.model,
         ctx=args.ctx if rolling_settings is None else min(args.ctx, rolling_settings.token_budget),
         backend=args.backend,
-        think=_think_mode(args),
+        think=think_mode(args),
         seed=args.seed,
         threads=args.threads,
         lib=args.lib,
