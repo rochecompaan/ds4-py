@@ -140,6 +140,7 @@ def test_pax_ui_launches_installed_plugin_with_safe_isolated_settings(
         "min_p": 0.1,
         "tool_profile": "native",
         "read_only": True,
+        "interactive": True,
         "system": "persistent rules",
         "store_root": str(home / "ds4-native"),
         "request_limit": 9,
@@ -164,6 +165,8 @@ def test_pax_ui_maps_noninteractive_prompts(
 
     assert cli.main(argv) == 0
     assert json.loads((tmp_path / "argv.json").read_text())[-1] == f"--prompt={prompt}"
+    [plugin] = [plugin for plugin in _settings_store(Path(os.environ["DS4_PAX_HOME"])).plugins() if plugin.id == "ds4"]
+    assert plugin.settings["interactive"] is False
 
 
 @pytest.mark.parametrize(

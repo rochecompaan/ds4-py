@@ -7,6 +7,7 @@ import pytest
 from pydantic_ai import Agent
 from pydantic_ai.capabilities import AgentCapability, LocalWorkspace
 from pydantic_ai.messages import BinaryContent
+from pydantic_ai_harness import AskUser
 from pydantic_ai_harness.step_persistence import StepPersistence
 from pydantic_ai_harness.step_persistence.conversations import SqliteSessionStore
 from pydantic_ai_pax import Session
@@ -17,7 +18,6 @@ from test_runtime import dump, fake_engine, project_dir, scripted_rounds
 
 import ds4py
 from ds4py import ThinkMode
-from ds4py.capabilities.pi_profile import PiProfile
 from ds4py.errors import EngineError
 from ds4py.pax_plugin import DS4Plugin, DS4Settings
 from ds4py.runtime import AgentRuntime
@@ -97,8 +97,9 @@ def test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder(
         top_k=4,
         top_p=0.8,
         min_p=0.1,
-        tool_profile="pi",
+        tool_profile="native",
         read_only=True,
+        interactive=True,
         system="persistent rules",
         store_root=tmp_path / "native",
         request_limit=9,
@@ -128,7 +129,7 @@ def test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder(
         assert runtime._request_limit == 9
         workspace = next(item for item in loaded.capabilities if isinstance(item, LocalWorkspace))
         assert workspace.read_only is True
-        assert any(isinstance(item, PiProfile) for item in loaded.capabilities)
+        assert any(isinstance(item, AskUser) for item in runtime.components.components)
 
         await loaded.dispatch(SessionStart(agent=runtime.components.agent))
         await loaded.dispatch(TurnStart(text="hello"))
@@ -159,7 +160,7 @@ def test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder(
 def test_plugin_discards_only_the_rejected_image_submission(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A vision refusal must not poison the persistent Pax head or the next text turn."""
     project = project_dir(tmp_path)
-    settings = DS4Settings(store_root=tmp_path / "native")
+    settings = DS4Settings(store_root=tmp_path / "native", interactive=False)
     engine = fake_engine(
         script=scripted_rounds("before thought</think>before image", "after thought</think>after image"),
         think=ThinkMode.HIGH,
@@ -171,6 +172,7 @@ def test_plugin_discards_only_the_rejected_image_submission(monkeypatch: pytest.
     async def scenario() -> None:
         loaded, runtime, _ = _load_plugin(session, host)
         runtimes.append(runtime)
+        assert not any(isinstance(item, AskUser) for item in runtime.components.components)
         await loaded.dispatch(SessionStart(agent=runtime.components.agent))
 
         await loaded.dispatch(TurnStart(text="before image"))
