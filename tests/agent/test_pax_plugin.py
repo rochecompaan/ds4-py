@@ -99,7 +99,6 @@ def test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder(
         min_p=0.1,
         tool_profile="pi",
         read_only=True,
-        trust_project=True,
         system="persistent rules",
         store_root=tmp_path / "native",
         request_limit=9,

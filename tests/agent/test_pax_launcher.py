@@ -80,7 +80,6 @@ def test_pax_ui_launches_installed_plugin_with_safe_isolated_settings(
             "--lib",
             str(library),
             "--read-only",
-            "--trust-project-settings",
             "--system",
             "persistent rules",
             "--tool-profile",
@@ -139,7 +138,6 @@ def test_pax_ui_launches_installed_plugin_with_safe_isolated_settings(
         "min_p": 0.1,
         "tool_profile": "native",
         "read_only": True,
-        "trust_project": True,
         "system": "persistent rules",
         "store_root": str(home / "ds4-native"),
         "request_limit": 9,
@@ -171,6 +169,7 @@ def test_pax_ui_maps_noninteractive_prompts(
     [
         ["--trace", "trace.jsonl"],
         ["--prefix-file", "prefix.txt"],
+        ["--trust-project-settings"],
         ["--context-strategy", "rolling"],
     ],
 )

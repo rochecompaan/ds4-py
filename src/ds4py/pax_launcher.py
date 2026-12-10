@@ -43,7 +43,6 @@ def _settings_from_args(args: argparse.Namespace, home: Path) -> DS4Settings:
         min_p=args.min_p,
         tool_profile=args.tool_profile,
         read_only=args.read_only,
-        trust_project=args.trust_project_settings,
         system=args.system,
         store_root=home / "ds4-native",
         request_limit=args.request_limit,
@@ -56,6 +55,8 @@ def _validate_options(args: argparse.Namespace) -> None:
     for name, option in (("trace", "--trace"), ("prefix_file", "--prefix-file")):
         if getattr(args, name) is not None:
             raise Ds4pyError(f"{option} is not supported with --ui pax")
+    if args.trust_project_settings:
+        raise Ds4pyError("--trust-project-settings is not supported with --ui pax")
     if args.context_strategy != "compaction":
         raise Ds4pyError("--context-strategy rolling is not supported with --ui pax")
 
