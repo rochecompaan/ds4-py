@@ -44,6 +44,7 @@ def _settings_from_args(args: argparse.Namespace, home: Path) -> DS4Settings:
         min_p=args.min_p,
         tool_profile=args.tool_profile,
         read_only=args.read_only,
+        interactive=not args.non_interactive,
         system=args.system,
         store_root=home / "ds4-native",
         request_limit=args.request_limit,
