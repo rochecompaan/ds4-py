@@ -28,6 +28,7 @@ from pathlib import Path
 
 root = Path(os.environ["PAX_PROBE_ROOT"])
 (root / "argv.json").write_text(json.dumps(sys.argv[1:]))
+(root / "executable.txt").write_text(sys.argv[0])
 (root / "env.json").write_text(json.dumps({{
     key: os.environ.get(key)
     for key in ("DS4_PAX_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "PYTHONPATH")
@@ -49,6 +50,7 @@ def _prepare_launch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Settings
     store.set("run.code_mode", True)
     store.set("run.speculative_code_mode", True)
     _install_fake_pax(monkeypatch, tmp_path)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "bin" / "python"))
     return store
 
 
@@ -202,10 +204,24 @@ def test_pax_ui_rejects_interactive_one_shot_prompts(
     assert not (tmp_path / "argv.json").exists()
 
 
+def test_pax_ui_prefers_the_installed_sibling_executable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    fallback = tmp_path / "fallback-bin"
+    fallback.mkdir()
+    fallback_pax = fallback / "pax"
+    fallback_pax.write_bytes((tmp_path / "bin" / "pax").read_bytes())
+    fallback_pax.chmod(0o755)
+    monkeypatch.setenv("PATH", str(fallback))
+
+    assert cli.main(["--ui", "pax"]) == 0
+    assert (tmp_path / "executable.txt").read_text() == str(tmp_path / "bin" / "pax")
+
+
 def test_pax_ui_reports_a_missing_pax_executable(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("DS4_PAX_HOME", str(tmp_path / "pax-home"))
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "missing" / "python"))
     monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
 
     assert cli.main(["--ui", "pax"]) == 1

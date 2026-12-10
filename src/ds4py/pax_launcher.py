@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -80,12 +81,20 @@ def _configure(home: Path, settings: DS4Settings) -> SettingsStore:
     return store
 
 
-def run_pax(args: argparse.Namespace) -> int:
-    """Configure the isolated Pax home and return the real Pax process status."""
-    _validate_options(args)
+def _find_executable() -> str:
+    sibling = Path(sys.executable).with_name("pax.exe" if os.name == "nt" else "pax")
+    if sibling.is_file() and os.access(sibling, os.X_OK):
+        return str(sibling)
     executable = shutil.which("pax")
     if executable is None:
         raise Ds4pyError("pax executable not found; install ds4py with the agent extra")
+    return executable
+
+
+def run_pax(args: argparse.Namespace) -> int:
+    """Configure the isolated Pax home and return the real Pax process status."""
+    _validate_options(args)
+    executable = _find_executable()
     home = _home()
     settings = _settings_from_args(args, home)
     _configure(home, settings)
