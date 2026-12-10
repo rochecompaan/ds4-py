@@ -184,6 +184,25 @@ def test_pax_ui_rejects_stock_only_options(
     assert not (tmp_path / "argv.json").exists()
 
 
+@pytest.mark.parametrize("prompt_file", [False, True])
+def test_pax_ui_rejects_interactive_one_shot_prompts(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    prompt_file: bool,
+) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    prompt_args = ["--prompt=hello"]
+    if prompt_file:
+        source = tmp_path / "prompt.txt"
+        source.write_text("hello")
+        prompt_args = ["--prompt-file", str(source)]
+
+    assert cli.main(["--ui", "pax", *prompt_args]) == 1
+    assert "require --non-interactive with --ui pax" in capsys.readouterr().err
+    assert not (tmp_path / "argv.json").exists()
+
+
 def test_pax_ui_reports_a_missing_pax_executable(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

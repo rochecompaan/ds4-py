@@ -61,7 +61,9 @@ uv run --extra agent ds4py \
 ```
 
 Run one headless Pax prompt with `--non-interactive --prompt "Explain this
-repository"` (or `--prompt-file`). The Pax frontend accepts the same model,
+repository"` (or `--prompt-file`). Interactive Pax sessions do not accept an
+initial prompt; the launcher rejects `--prompt` and `--prompt-file` without
+`--non-interactive`. The Pax frontend accepts the same model,
 engine, sampling, tool-profile, request-limit, read-only, project-trust, and
 system-instruction options. It rejects `--trace`, `--prefix-file`, and rolling
 context paging rather than ignoring them. Use `--ui stock` or omit `--ui` to
