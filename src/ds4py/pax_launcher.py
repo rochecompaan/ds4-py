@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
+from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -82,27 +82,18 @@ def _configure(home: Path, settings: DS4Settings) -> SettingsStore:
     return store
 
 
-def _find_executable() -> str:
-    sibling = Path(sys.executable).with_name("pax.exe" if os.name == "nt" else "pax")
-    if sibling.is_file() and os.access(sibling, os.X_OK):
-        return str(sibling)
-    executable = shutil.which("pax")
-    if executable is None:
-        raise Ds4pyError("pax executable not found; install ds4py with the agent extra")
-    return executable
-
-
 def run_pax(args: argparse.Namespace) -> int:
     """Configure the isolated Pax home and return the real Pax process status."""
     _validate_options(args)
-    executable = _find_executable()
+    if find_spec("pydantic_ai_pax") is None:
+        raise Ds4pyError("pydantic-ai-pax not found; install ds4py with the agent extra")
     home = _home()
     settings = _settings_from_args(args, home)
     _configure(home, settings)
     prompt = args.prompt
     if args.prompt_file is not None:
         prompt = args.prompt_file.read_bytes().decode("utf-8")
-    command = [executable, "--minimal", "-x", "ds4", "-m", "ds4:current"]
+    command = [sys.executable, "-m", "ds4py.pax_entrypoint", "--minimal", "-x", "ds4", "-m", "ds4:current"]
     if prompt is not None:
         # Join the value so Pax cannot reparse a dash-leading prompt as its own option.
         command.append(f"--prompt={prompt}")
