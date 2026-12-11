@@ -4,20 +4,50 @@ from __future__ import annotations
 
 from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, Protocol, Self
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, Protocol, Self, TypedDict
 
+from ds4py import ThinkMode
+from ds4py._native.protocol import THINK_LEVEL_BASE
 from ds4py.engine.sampling import SamplingPolicy
 
 type ToolProfile = Literal["auto", "native", "pi"]
 
+THINK_MODES = {
+    "none": ThinkMode.NONE,
+    "high": ThinkMode.HIGH,
+    "max": ThinkMode.MAX,
+    "low": ThinkMode.LOW,
+    "medium": ThinkMode.MEDIUM,
+}
+
+
+def think_mode(args: Namespace) -> int:
+    """Resolve the CLI's mutually exclusive think options to a native mode."""
+    if args.think_mode is not None:
+        return int(args.think_mode)
+    if args.think_level is not None:
+        return THINK_LEVEL_BASE + int(args.think_level)
+    if args.think is not None:
+        return THINK_MODES[args.think]
+    return ThinkMode.HIGH
+
+
 if TYPE_CHECKING:
     from argparse import ArgumentParser, Namespace
     from collections.abc import Callable
-    from pathlib import Path
 
+    from pydantic_ai_harness.ask_user import Answerer as QuestionAnswerer
+
+    from ds4py.capabilities.context import ContextComposition
     from ds4py.engine.session import Session
     from ds4py.runtime import AgentRuntime
+    from ds4py.store import SessionStore
     from ds4py.tui_commands import SlashCommandRegistry
+
+
+class _RuntimeStoreOptions(TypedDict, total=False):
+    store: SessionStore
 
 
 @dataclass(frozen=True)
@@ -136,3 +166,49 @@ class DefaultAgentExtension:
 
     def after_identity_change(self) -> None:
         pass
+
+
+def compose_runtime(  # noqa: PLR0913 - Runtime composition mirrors the public runtime feature set.
+    options: EngineOpenOptions,
+    project_dir: str | Path,
+    *,
+    read_only: bool = False,
+    system: str | None = None,
+    question_answerer: QuestionAnswerer | None = None,
+    request_limit: int = 50,
+    context: ContextComposition | None = None,
+    store: SessionStore | None = None,
+    project_trusted: bool = False,
+    extension: AgentExtension | None = None,
+    extension_config: object = None,
+    before_identity_change: Callable[[], None] | None = None,
+    after_identity_change: Callable[[], None] | None = None,
+) -> tuple[AgentRuntime, Callable[[], None]]:
+    """Compose one runtime and return the engine closer owned by its caller."""
+    from ds4py.model import DS4Model  # noqa: PLC0415 - Avoid the runtime composition import cycle.
+    from ds4py.runtime import AgentRuntime  # noqa: PLC0415 - Avoid the runtime composition import cycle.
+
+    extension = DefaultAgentExtension() if extension is None else extension
+    store_options: _RuntimeStoreOptions = {} if store is None else {"store": store}
+    configured = extension.open_session(options, Path(project_dir), extension_config).__enter__()
+    try:
+        model = DS4Model(configured.session, sampling=configured.sampling, max_tokens=options.tokens)
+        runtime = AgentRuntime(
+            model,
+            project_dir,
+            read_only=read_only,
+            system=system,
+            interactive=options.interactive,
+            question_answerer=question_answerer,
+            request_limit=request_limit,
+            tool_profile=options.tool_profile,
+            context=context,
+            project_trusted=project_trusted,
+            before_identity_change=before_identity_change,
+            after_identity_change=after_identity_change,
+            **store_options,
+        )
+    except BaseException:
+        configured.close()
+        raise
+    return runtime, configured.close

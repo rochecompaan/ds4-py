@@ -15,7 +15,8 @@ import ds4py
 from bench.comparison import TOP_K, StepCapture, TopLogit
 from bench.provenance import provenance_from_environment
 from bench.trace_selection import replay_round
-from ds4py.agent_cli import _think_mode, parser
+from ds4py.agent_cli import parser
+from ds4py.agent_composition import think_mode
 from ds4py.engine.replay import read_replay
 from ds4py.engine.sampling import Rng, SamplingPolicy
 from ds4py.engine.worker import SyncJob
@@ -245,7 +246,7 @@ def same_history_command(argv: Sequence[str]) -> int:
         backend=args.backend,
         lib=args.lib,
         seed=args.seed,
-        think=_think_mode(args),
+        think=think_mode(args),
     ) as engine:
         capture = replay_saved_history(
             engine,

@@ -8,8 +8,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ds4py import ThinkMode
-from ds4py._native.protocol import THINK_LEVEL_BASE
-from ds4py.agent_composition import AgentExtension, DefaultAgentExtension, EngineOpenOptions
+from ds4py.agent_composition import (
+    THINK_MODES,
+    AgentExtension,
+    DefaultAgentExtension,
+    EngineOpenOptions,
+    compose_runtime,
+    think_mode,
+)
 from ds4py.errors import Ds4pyError
 
 if TYPE_CHECKING:
@@ -22,14 +28,6 @@ if TYPE_CHECKING:
 
 
 _MAX_THINK_LEVEL = 100
-
-_THINK_MODES = {
-    "none": ThinkMode.NONE,
-    "high": ThinkMode.HIGH,
-    "max": ThinkMode.MAX,
-    "low": ThinkMode.LOW,
-    "medium": ThinkMode.MEDIUM,
-}
 
 
 def _level(value: str) -> int:
@@ -49,6 +47,7 @@ def _positive_int(value: str) -> int:
 def parser(extension: AgentExtension | None = None) -> argparse.ArgumentParser:
     extension = DefaultAgentExtension() if extension is None else extension
     result = argparse.ArgumentParser(prog=extension.program)
+    result.add_argument("--ui", choices=("stock", "pax"), default="stock")
     result.add_argument("--non-interactive", action="store_true")
     prompts = result.add_mutually_exclusive_group()
     prompts.add_argument("--prompt")
@@ -72,7 +71,7 @@ def parser(extension: AgentExtension | None = None) -> argparse.ArgumentParser:
     result.add_argument("--min-p", type=float)
     result.add_argument("--seed", type=int)
     think = result.add_mutually_exclusive_group()
-    think.add_argument("--think", nargs="?", const="high", choices=tuple(_THINK_MODES))
+    think.add_argument("--think", nargs="?", const="high", choices=tuple(THINK_MODES))
     think.add_argument("--think-level", type=_level)
     think.add_argument("--think-max", dest="think_mode", action="store_const", const=ThinkMode.MAX)
     think.add_argument("--nothink", dest="think_mode", action="store_const", const=ThinkMode.NONE)
@@ -84,16 +83,6 @@ def parser(extension: AgentExtension | None = None) -> argparse.ArgumentParser:
     result.add_argument("--lib", type=Path)
     extension.configure_parser(result)
     return result
-
-
-def _think_mode(args: argparse.Namespace) -> int:
-    if args.think_mode is not None:
-        return int(args.think_mode)
-    if args.think_level is not None:
-        return THINK_LEVEL_BASE + int(args.think_level)
-    if args.think is not None:
-        return _THINK_MODES[args.think]
-    return ThinkMode.HIGH
 
 
 async def _question_answerer(request: AskUserRequest) -> AskUserResponse:
@@ -129,8 +118,6 @@ def open_runtime(
 ) -> Generator[AgentRuntime]:
     """Open the canonical agent stack with its CLI interaction services."""
     from ds4py.capabilities.context import ContextComposition
-    from ds4py.model import DS4Model
-    from ds4py.runtime import AgentRuntime
 
     hooks_configured = extension is not None
     extension = DefaultAgentExtension() if extension is None else extension
@@ -151,7 +138,7 @@ def open_runtime(
         model=args.model,
         ctx=args.ctx if rolling_settings is None else min(args.ctx, rolling_settings.token_budget),
         backend=args.backend,
-        think=_think_mode(args),
+        think=think_mode(args),
         seed=args.seed,
         threads=args.threads,
         lib=args.lib,
@@ -163,34 +150,35 @@ def open_runtime(
         min_p=args.min_p,
         tool_profile=args.tool_profile,
     )
-    with extension.open_session(options, project_dir, extension_config) as configured:
-        model = DS4Model(configured.session, sampling=configured.sampling, max_tokens=options.tokens)
-        runtime = AgentRuntime(
-            model,
-            project_dir,
-            read_only=read_only,
-            system=args.system,
-            interactive=options.interactive,
-            question_answerer=_question_answerer if options.interactive else None,
-            request_limit=args.request_limit,
-            tool_profile=options.tool_profile,
-            context=(
-                None
-                if rolling_settings is None
-                else ContextComposition.rolling(
-                    enabled=rolling_settings.enabled,
-                    token_budget=rolling_settings.token_budget,
-                    trim_to=rolling_settings.trim_to if rolling_settings.trim_to_explicit else None,
-                )
-            ),
-            project_trusted=args.trust_project_settings,
-            before_identity_change=extension.before_identity_change if hooks_configured else None,
-            after_identity_change=extension.after_identity_change if hooks_configured else None,
-        )
+    runtime, close = compose_runtime(
+        options,
+        project_dir,
+        read_only=read_only,
+        system=args.system,
+        question_answerer=_question_answerer if options.interactive else None,
+        request_limit=args.request_limit,
+        context=(
+            None
+            if rolling_settings is None
+            else ContextComposition.rolling(
+                enabled=rolling_settings.enabled,
+                token_budget=rolling_settings.token_budget,
+                trim_to=rolling_settings.trim_to if rolling_settings.trim_to_explicit else None,
+            )
+        ),
+        project_trusted=args.trust_project_settings,
+        extension=extension,
+        extension_config=extension_config,
+        before_identity_change=extension.before_identity_change if hooks_configured else None,
+        after_identity_change=extension.after_identity_change if hooks_configured else None,
+    )
+    try:
         try:
             yield runtime
         finally:
             asyncio.run(runtime.close())
+    finally:
+        close()
 
 
 def command(
@@ -258,6 +246,14 @@ async def _run_tui(
     return await tui.run()
 
 
+def _run_pax(args: argparse.Namespace, *, extension: AgentExtension | None) -> int:
+    if extension is not None:
+        raise Ds4pyError("--ui pax does not support agent extensions")
+    from ds4py.pax_launcher import run_pax
+
+    return run_pax(args)
+
+
 def main(argv: list[str], *, extension: AgentExtension | None = None) -> int:
     active_extension = DefaultAgentExtension() if extension is None else extension
     arg_parser = parser(active_extension)
@@ -266,6 +262,8 @@ def main(argv: list[str], *, extension: AgentExtension | None = None) -> int:
         arg_parser.error("--non-interactive requires --prompt or --prompt-file")
     project_dir = Path.cwd()
     try:
+        if args.ui == "pax":
+            return _run_pax(args, extension=extension)
         extension_config = active_extension.resolve_extension_config(args, project_dir)
         return command(
             args,
