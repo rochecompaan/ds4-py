@@ -16,8 +16,8 @@ def _settings_store(home: Path) -> SettingsStore:
     return SettingsStore(home / "config" / "pydantic-ai-pax" / "config.db")
 
 
-def _install_fake_pax(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
-    executable = root / "bin" / "pax"
+def _install_fake_python(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    executable = root / "bin" / "python"
     executable.parent.mkdir()
     executable.write_text(
         f"""#!{sys.executable}
@@ -37,7 +37,6 @@ raise SystemExit(int(os.environ.get("PAX_PROBE_EXIT", "0")))
 """
     )
     executable.chmod(0o755)
-    monkeypatch.setenv("PATH", str(executable.parent))
     monkeypatch.setenv("PAX_PROBE_ROOT", str(root))
 
 
@@ -49,8 +48,9 @@ def _prepare_launch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Settings
     store.set("sessions.naming", True)
     store.set("run.code_mode", True)
     store.set("run.speculative_code_mode", True)
-    _install_fake_pax(monkeypatch, tmp_path)
+    _install_fake_python(monkeypatch, tmp_path)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "bin" / "python"))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
     return store
 
 
@@ -101,6 +101,8 @@ def test_pax_ui_launches_installed_plugin_with_safe_isolated_settings(
 
     assert result == 0
     assert json.loads((tmp_path / "argv.json").read_text()) == [
+        "-m",
+        "ds4py.pax_entrypoint",
         "--minimal",
         "-x",
         "ds4",
@@ -207,28 +209,21 @@ def test_pax_ui_rejects_interactive_one_shot_prompts(
     assert not (tmp_path / "argv.json").exists()
 
 
-def test_pax_ui_prefers_the_installed_sibling_executable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_pax_ui_does_not_execute_pax_from_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _prepare_launch(monkeypatch, tmp_path)
-    fallback = tmp_path / "fallback-bin"
-    fallback.mkdir()
-    fallback_pax = fallback / "pax"
-    fallback_pax.write_bytes((tmp_path / "bin" / "pax").read_bytes())
-    fallback_pax.chmod(0o755)
-    monkeypatch.setenv("PATH", str(fallback))
 
     assert cli.main(["--ui", "pax"]) == 0
-    assert (tmp_path / "executable.txt").read_text() == str(tmp_path / "bin" / "pax")
+    assert (tmp_path / "executable.txt").read_text() == str(tmp_path / "bin" / "python")
 
 
-def test_pax_ui_reports_a_missing_pax_executable(
+def test_pax_ui_reports_a_missing_pax_package(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("DS4_PAX_HOME", str(tmp_path / "pax-home"))
-    monkeypatch.setattr(sys, "executable", str(tmp_path / "missing" / "python"))
-    monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
+    monkeypatch.setattr("ds4py.pax_launcher.find_spec", lambda name: None)
 
     assert cli.main(["--ui", "pax"]) == 1
-    assert "pax executable not found" in capsys.readouterr().err
+    assert "pydantic-ai-pax not found" in capsys.readouterr().err
 
 
 def test_pax_ui_returns_the_child_exit_status(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
