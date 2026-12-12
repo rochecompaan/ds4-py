@@ -1,23 +1,15 @@
 """Exercise the installed Pax frontend through a real pseudo-terminal."""
 
-import contextlib
-import errno
-import json
 import os
-import pty
 import re
-import select
-import signal
-import sqlite3
 import sys
-import time
-from collections.abc import Generator
 from pathlib import Path
 
 import pytest
 
 from ds4py.pax_launcher import _configure
 from ds4py.pax_plugin import DS4Settings
+from tests.pax_pty_support import assert_coherent_records, expect_native_token, running_terminal
 
 _FAKE_NATIVE = r"""
 import os
@@ -73,155 +65,6 @@ if os.environ.get("DS4_PTY_FAKE") == "1":
 
     ds4py.open = open_fake
 """
-_ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\].*?(?:\x07|\x1b\\))", re.DOTALL)
-
-
-class _Terminal:
-    def __init__(self, command: list[str], *, cwd: Path, env: dict[str, str]) -> None:
-        self.transcript = ""
-        self.raw = bytearray()
-        self._closed = False
-        self.pid, self.master = pty.fork()
-        if self.pid == 0:
-            try:
-                os.chdir(cwd)
-                os.execvpe(command[0], command, env)
-            except OSError as error:
-                os.write(2, f"child exec failed: {error}\n".encode())
-                os._exit(127)
-        os.set_blocking(self.master, False)
-
-    def send(self, text: str) -> None:
-        os.write(self.master, text.encode())
-
-    def _append(self, chunk: bytes) -> None:
-        self.raw.extend(chunk)
-        self.transcript += _ANSI.sub("", chunk.decode(errors="replace").replace("\r", ""))
-
-    def expect(self, marker: str, *, timeout: float = 30, after: int = 0) -> int:
-        deadline = time.monotonic() + timeout
-        while (position := self.transcript.find(marker, after)) < 0:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise AssertionError(f"did not see {marker!r} in PTY output:\n{self.transcript[-8000:]}")
-            readable, _, _ = select.select([self.master], [], [], min(0.1, remaining))
-            if not readable:
-                continue
-            try:
-                chunk = os.read(self.master, 65536)
-            except BlockingIOError:
-                continue
-            except OSError as error:
-                if error.errno == errno.EIO:
-                    raise AssertionError(f"PTY closed before {marker!r}:\n{self.transcript[-8000:]}") from error
-                raise
-            if not chunk:
-                raise AssertionError(f"PTY ended before {marker!r}:\n{self.transcript[-8000:]}")
-            self._append(chunk)
-        return position + len(marker)
-
-    def expect_idle(self, marker: str, *, after: int = 0, quiet: float = 0.2) -> int:
-        """Wait for a status marker and the remaining terminal redraw to settle."""
-        position = self.expect(marker, after=after)
-        deadline = time.monotonic() + quiet
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return position
-            readable, _, _ = select.select([self.master], [], [], remaining)
-            if not readable:
-                continue
-            chunk = os.read(self.master, 65536)
-            if not chunk:
-                raise AssertionError(f"PTY ended after {marker!r}:\n{self.transcript[-8000:]}")
-            self._append(chunk)
-            deadline = time.monotonic() + quiet
-
-    def wait_exit(self, *, timeout: float = 10) -> int:
-        deadline = time.monotonic() + timeout
-        while True:
-            pid, status = os.waitpid(self.pid, os.WNOHANG)
-            if pid:
-                self._closed = True
-                return os.waitstatus_to_exitcode(status)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise AssertionError(f"Pax did not exit after Goodbye:\n{self.transcript[-8000:]}")
-            readable, _, _ = select.select([self.master], [], [], min(0.1, remaining))
-            if not readable:
-                continue
-            try:
-                chunk = os.read(self.master, 65536)
-            except BlockingIOError:
-                continue
-            except OSError as error:
-                if error.errno != errno.EIO:
-                    raise
-            else:
-                self._append(chunk)
-
-    def close(self) -> None:
-        if self._closed:
-            return
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(self.pid, signal.SIGKILL)
-        with contextlib.suppress(ChildProcessError):
-            os.waitpid(self.pid, 0)
-        self._closed = True
-
-
-@contextlib.contextmanager
-def _running_terminal(command: list[str], *, cwd: Path, env: dict[str, str], artifact: Path) -> Generator[_Terminal]:
-    terminal = _Terminal(command, cwd=cwd, env=env)
-    try:
-        yield terminal
-    except BaseException:
-        artifact.write_bytes(terminal.raw)
-        raise
-    finally:
-        terminal.close()
-        os.close(terminal.master)
-
-
-def _expect_native_token(events_path: Path, *, after: int, timeout: float = 10) -> None:
-    deadline = time.monotonic() + timeout
-    while True:
-        events = events_path.read_text().splitlines()
-        if any(json.loads(line)["kind"] == "Token" for line in events[after:]):
-            return
-        if time.monotonic() >= deadline:
-            raise AssertionError("native engine did not start streaming")
-        time.sleep(0.01)
-
-
-def _assert_coherent_records(
-    home: Path, session_id: str, expected_text: str, *, require_reused_load: bool = False
-) -> None:
-    session_dir = home / "native" / "sessions" / session_id
-    record = json.loads((session_dir / "save.json").read_text())
-    assert record["session_id"] == session_id
-    assert record["tokens"] > 0
-    snapshot_path = session_dir / "steps" / record["run_id"] / "snapshots" / "0.json"
-    snapshot = json.loads(snapshot_path.read_text())
-    assert snapshot["state"] == "complete"
-    assert expected_text in json.dumps(snapshot["messages"])
-
-    if require_reused_load:
-        events = [json.loads(line) for line in (session_dir / "events.jsonl").read_text().splitlines()]
-        loaded = max(index for index, event in enumerate(events) if event["kind"] == "Loaded")
-        resumed_syncs = [event["payload"]["event"] for event in events[loaded + 1 :] if event["kind"] == "Synced"]
-        assert resumed_syncs
-        assert any(event["plan"]["kind"] == "extend" and event["plan"]["reused"] > 0 for event in resumed_syncs)
-
-    with contextlib.closing(sqlite3.connect(home / "config" / "pydantic-ai-pax" / "sessions.db")) as database:
-        terminal_counts = database.execute(
-            "SELECT run_id, COUNT(*) FROM events WHERE kind IN ('run_completed', 'run_failed') GROUP BY run_id"
-        ).fetchall()
-        assert terminal_counts
-        assert all(count == 1 for _, count in terminal_counts)
-        row = database.execute("SELECT messages FROM conversations WHERE id = ?", (session_id,)).fetchone()
-        assert row is not None
-        assert expected_text in row[0]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="a POSIX pseudo-terminal is required")
@@ -250,7 +93,7 @@ def test_packaged_pax_pty_streams_cancels_and_exits(tmp_path: Path) -> None:
         }
     )
     command = [sys.executable, "-m", "ds4py.pax_entrypoint", "--minimal", "-x", "ds4", "-m", "ds4:current"]
-    with _running_terminal(command, cwd=project, env=env, artifact=tmp_path / "pax-pty.raw") as terminal:
+    with running_terminal(command, cwd=project, env=env, artifact=tmp_path / "pax-pty.raw") as terminal:
         terminal.expect("pydantic-ai-pax 0.79.0")
         terminal.expect("Trust ~/project?")
         terminal.send("y\r")
@@ -312,7 +155,7 @@ def test_packaged_pax_pty_streams_cancels_and_exits(tmp_path: Path) -> None:
         native_events = home / "native" / "sessions" / session_id / "events.jsonl"
         native_event_count = len(native_events.read_text().splitlines())
         terminal.send("slow\r")
-        _expect_native_token(native_events, after=native_event_count)
+        expect_native_token(native_events, after=native_event_count)
         terminal.expect("Esc to interrupt", after=slow_start)
         terminal.send("\x1b")
         interrupted = terminal.expect("Interrupted.", after=slow_start)
@@ -330,13 +173,13 @@ def test_packaged_pax_pty_streams_cancels_and_exits(tmp_path: Path) -> None:
         terminal.send("reload\r")
         reload_answer = terminal.expect("after reload", after=reload_answer_start)
         terminal.expect_idle("ready", after=reload_answer)
-        _assert_coherent_records(home, session_id, "after reload", require_reused_load=True)
+        assert_coherent_records(home, session_id, "after reload", require_reused_load=True)
         terminal.send("/exit\r")
         terminal.expect("Goodbye.")
         assert terminal.wait_exit() == 0
 
     fresh_env = env | {"DS4_PTY_ROUND_OFFSET": "8"}
-    with _running_terminal(command, cwd=project, env=fresh_env, artifact=tmp_path / "pax-fresh.raw") as fresh:
+    with running_terminal(command, cwd=project, env=fresh_env, artifact=tmp_path / "pax-fresh.raw") as fresh:
         fresh.expect("pydantic-ai-pax 0.79.0")
         fresh.expect("Plugin ds4: 4 commands, 5 hooks")
         fresh_ready = fresh.expect("ds4:current")
@@ -349,7 +192,7 @@ def test_packaged_pax_pty_streams_cancels_and_exits(tmp_path: Path) -> None:
         fresh.send("fresh\r")
         answer = fresh.expect("fresh answer", after=answer_start)
         fresh.expect_idle("ready", after=answer)
-        _assert_coherent_records(home, session_id, "fresh answer", require_reused_load=True)
+        assert_coherent_records(home, session_id, "fresh answer", require_reused_load=True)
         fresh.send("/exit\r")
         fresh.expect("Goodbye.")
         assert fresh.wait_exit() == 0
@@ -361,7 +204,7 @@ def test_pty_failure_retains_raw_output_and_reaps_child(tmp_path: Path) -> None:
     command = [sys.executable, "-c", 'import os, time; print(f"ready {os.getpid()}", flush=True); time.sleep(60)']
     with (
         pytest.raises(AssertionError, match="did not see 'missing'"),
-        _running_terminal(command, cwd=tmp_path, env=os.environ.copy(), artifact=artifact) as terminal,
+        running_terminal(command, cwd=tmp_path, env=os.environ.copy(), artifact=artifact) as terminal,
     ):
         terminal.expect("missing", timeout=0.05)
     raw = artifact.read_bytes()

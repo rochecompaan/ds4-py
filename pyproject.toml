@@ -241,6 +241,7 @@ analysis.strict-generic-narrowing = true
 
 [tool.pytest]
 ini_options.testpaths = [ "tests" ]
+ini_options.pythonpath = [ "." ]
 ini_options.markers = [
   "build: builds libds4 from DS4_SRC_UPSTREAM / DS4_SRC_FORK",
   "live: needs a model in DS4_TEST_MODEL",
