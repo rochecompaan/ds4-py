@@ -173,7 +173,11 @@ def test_packaged_pax_pty_streams_cancels_and_exits(tmp_path: Path) -> None:
         resume_again_start = len(terminal.transcript)
         terminal.send(f"/resume {session_id}\r")
         resumed_again = terminal.expect("Resumed ", after=resume_again_start)
-        terminal.expect_idle("ready", after=resumed_again)
+        # The status line already says "ready" while the app is still rebuilding
+        # its input mode. Wait for the prompt glyph so the next line is not
+        # discarded by a terminal-mode reset, as happens on macOS.
+        prompt_again = terminal.expect("\u276f", after=resumed_again)
+        terminal.expect_idle("ready", after=prompt_again)
 
         slow_start = len(terminal.transcript)
         # A resumed or cleared session can write to a different native session
