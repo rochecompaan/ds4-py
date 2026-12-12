@@ -132,9 +132,21 @@ class _Terminal:
             if pid:
                 self._closed = True
                 return os.waitstatus_to_exitcode(status)
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise AssertionError(f"Pax did not exit after Goodbye:\n{self.transcript[-8000:]}")
-            time.sleep(0.01)
+            readable, _, _ = select.select([self.master], [], [], min(0.1, remaining))
+            if not readable:
+                continue
+            try:
+                chunk = os.read(self.master, 65536)
+            except BlockingIOError:
+                continue
+            except OSError as error:
+                if error.errno != errno.EIO:
+                    raise
+            else:
+                self.transcript += _ANSI.sub("", chunk.decode(errors="replace").replace("\r", ""))
 
     def close(self) -> None:
         if self._closed:
@@ -207,7 +219,7 @@ def test_packaged_pax_pty_streams_cancels_and_exits(tmp_path: Path) -> None:
         terminal.send("slow\r")
         terminal.expect("slow-", after=slow_start)
         terminal.expect("Esc to interrupt", after=slow_start)
-        terminal.send("\x1b")
+        terminal.send("\x03")
         interrupted = terminal.expect("Interrupted.", after=slow_start)
         terminal.expect_idle("ready", after=interrupted)
 
