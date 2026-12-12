@@ -140,11 +140,28 @@ async def seed_compacted_history(runtime: AgentRuntime) -> None:
     await save_and_check(runtime, "reserve seed")
 
 
+async def add_droppable_history(runtime: AgentRuntime, markers: tuple[str, ...]) -> int:
+    """Add recent turns that reserve compaction can drop to make room.
+
+    Reserve only triggers when one new prompt nearly fills the context, so the new
+    prompt itself cannot be shrunk. Recovery can still free room by summarizing or
+    dropping these older turns, which is what this scenario needs to exercise.
+    """
+    start = len(runtime.model.session.transcript.tokens)
+    for marker in markers:
+        filled = await runtime.run("word " * 1200 + f"\nReply with only {marker}.")
+        require_marker(filled.output, marker)
+    return len(runtime.model.session.transcript.tokens) - start
+
+
 async def reserve(runtime: AgentRuntime) -> None:
     await seed_compacted_history(runtime)
+    droppable = await add_droppable_history(runtime, ("DROP_ONE_OK", "DROP_TWO_OK", "DROP_THREE_OK"))
     events: list[SessionEvent] = []
     runtime.model.session.on_event(events.append, kinds={"compaction_finished"})
     words = runtime.context_size - len(runtime.model.session.transcript.tokens) - RESERVE_FREE
+    print("droppable", droppable, "words", words, flush=True)
+    require(droppable > RESERVE_FREE, f"only {droppable} droppable tokens; recovery could not free room")
     prompt = (
         "word " * words
         + "\nCount from one to one thousand, one number per line, then write NATIVE_RESERVE_OK on its own line."
