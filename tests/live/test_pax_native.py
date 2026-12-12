@@ -77,6 +77,8 @@ def test_pax_native_tools_and_persistence(live_lib: Path, tmp_path: Path) -> Non
         _stop_group(process)
         pytest.fail(f"native Pax acceptance timed out:\n{error.stdout or ''}\n{error.stderr or ''}")
 
+    (tmp_path / "pax.stdout").write_text(stdout)
+    (tmp_path / "pax.stderr").write_text(stderr)
     assert process.returncode == 0, stdout + stderr
     assert "pax-native-ok" in stdout
     assert (workspace / "pax-native.txt").read_text() == "pax-native-ok"
