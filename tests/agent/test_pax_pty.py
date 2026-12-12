@@ -108,6 +108,23 @@ class _Terminal:
             self.transcript += _ANSI.sub("", chunk.decode(errors="replace").replace("\r", ""))
         return position + len(marker)
 
+    def expect_idle(self, marker: str, *, after: int = 0, quiet: float = 0.2) -> int:
+        """Wait for a status marker and the remaining terminal redraw to settle."""
+        position = self.expect(marker, after=after)
+        deadline = time.monotonic() + quiet
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return position
+            readable, _, _ = select.select([self.master], [], [], remaining)
+            if not readable:
+                continue
+            chunk = os.read(self.master, 65536)
+            if not chunk:
+                raise AssertionError(f"PTY ended after {marker!r}:\n{self.transcript[-8000:]}")
+            self.transcript += _ANSI.sub("", chunk.decode(errors="replace").replace("\r", ""))
+            deadline = time.monotonic() + quiet
+
     def wait_exit(self, *, timeout: float = 10) -> int:
         deadline = time.monotonic() + timeout
         while True:
@@ -165,42 +182,42 @@ def test_packaged_pax_pty_streams_cancels_and_exits(tmp_path: Path) -> None:
         first_start = len(terminal.transcript)
         terminal.send("first\r")
         first_answer = terminal.expect("first answer", after=first_start)
-        terminal.expect("ready", after=first_answer)
+        terminal.expect_idle("ready", after=first_answer)
         tools_start = len(terminal.transcript)
         terminal.send("tools\r")
         tool_complete = terminal.expect("tool complete", after=tools_start)
-        terminal.expect("ready", after=tool_complete)
+        terminal.expect_idle("ready", after=tool_complete)
         assert (project / "note.txt").read_text() == "pty tool"
         usage_start = len(terminal.transcript)
         terminal.send("/usage\r")
         terminal.expect("Requests", after=usage_start)
         terminal.expect("Total", after=usage_start)
         usage_done = terminal.expect("Done in", after=usage_start)
-        terminal.expect("ready", after=usage_done)
+        terminal.expect_idle("ready", after=usage_done)
         context_start = len(terminal.transcript)
         terminal.send("/context\r")
         context_end = terminal.expect("Last compaction: none", after=context_start)
-        terminal.expect("ready", after=context_end)
+        terminal.expect_idle("ready", after=context_end)
         engine_start = len(terminal.transcript)
         terminal.send("/engine\r")
         engine_end = terminal.expect("Engine status: success", after=engine_start)
-        terminal.expect("ready", after=engine_end)
+        terminal.expect_idle("ready", after=engine_end)
 
         slow_start = len(terminal.transcript)
         terminal.send("slow\r")
         terminal.expect("slow-", after=slow_start)
         terminal.send("\x1b")
         interrupted = terminal.expect("Interrupted.", after=slow_start)
-        terminal.expect("ready", after=interrupted)
+        terminal.expect_idle("ready", after=interrupted)
 
         after_start = len(terminal.transcript)
         terminal.send("after\r")
         after_cancel = terminal.expect("after cancel", after=after_start)
-        terminal.expect("ready", after=after_cancel)
+        terminal.expect_idle("ready", after=after_cancel)
         reload_start = len(terminal.transcript)
         terminal.send("/plugins reload ds4\r")
         reloaded = terminal.expect("Reloaded ds4", after=reload_start)
-        terminal.expect("ready", after=reloaded)
+        terminal.expect_idle("ready", after=reloaded)
         terminal.send("reload\r")
         terminal.expect("after reload")
         terminal.send("/exit\r")
