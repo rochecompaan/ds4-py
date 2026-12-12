@@ -70,6 +70,45 @@ unzip -l dist/*.whl
 actionlint .github/workflows/ci.yml
 ```
 
+## Pax native acceptance
+
+The portable suite excludes live model tests. The opt-in Pax live tests use a
+disposable workspace. One starts `ds4py --ui pax --non-interactive`, performs
+real `write_file` and `read_file` calls, and checks the native KV payload and
+persisted tool round trip. The other uses a real PTY to exercise `/context`,
+`/usage`, `/engine`, `/plugins reload ds4`, post-reload generation, KV reuse,
+and terminal persistence. They trust only that disposable workspace.
+
+Build or select a native library with its sibling `libds4.abi.json`, then run:
+
+```bash
+mkdir -p /tmp/ds4-pax-native
+DS4_LIB=/absolute/path/libds4.so \
+DS4_TEST_MODEL=/absolute/path/Qwen3.8-27B-Q4_K_M.gguf \
+DS4_TEST_CTX=32768 \
+DS4_TEST_TOKENS=1024 \
+DS4_TEST_TIMEOUT=900 \
+uv run --frozen --extra agent pytest -q -rs tests/live/test_pax_native.py \
+  --basetemp=/tmp/ds4-pax-native/qwen
+```
+
+For a Bonsai regression, change `DS4_TEST_MODEL` and the `--basetemp` path and
+set `DS4_TEST_CTX=16384`. The tests read the backend from the manifest. The
+headless test writes `pax.stdout` and `pax.stderr`; the PTY test retains
+`pax-native-pty.raw`. Both retain model outputs, native events, and save
+artifacts. Coordinate GPU access before running them. These are native
+acceptance checks, not inference-quality benchmarks. The maintained portable
+PTY suite uses a fake native engine separately.
+
+`bench/pax_native_acceptance.py compaction-cancel` and
+`bench/pax_native_acceptance.py reserve` cover the direct runtime compaction,
+cancellation, and response-reserve gates. Pass the normal ds4 model, library,
+backend, context, token, temperature, and seed options. Each scenario starts a
+new session, so use a separate empty `DS4PY_HOME` for each run. `reserve` first
+runs the compaction/cancellation scenario to build the required compacted
+history; do not point it at a previous output home. The acceptance report
+records the exact commands used.
+
 ## Model tool-call formats
 
 ds4-py owns the tool-call format for each model family: DSML, GLM, Qwen, and Hermes. Each format includes a parser in `src/ds4py/engine/tool_syntax/`, a tool prompt block, and history rendering. These parts depend on the chat template and token transcript that ds4-py already drives. Downstream agents set model policy, such as sampling and decode controls, but do not ship tool-call parsers.

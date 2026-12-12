@@ -2,7 +2,11 @@
 
 Date: 2026-12-05
 Issue: #48
-Status: Hosted runtime foundation and experimental Pax frontend implemented; remaining native live gates pending
+Status: Hosted runtime, experimental frontend, and #54 production acceptance implemented; #55 dogfood pending
+
+The later [production acceptance report](../reports/2026-12-12-pax-production-acceptance.md)
+supersedes this spike document's pending native gates and records the remaining
+experimental limits.
 
 ## Decision
 

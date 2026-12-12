@@ -71,15 +71,33 @@ them. Use `--ui stock` or omit `--ui` to
 return to the standard interface.
 
 Pax starts with fresh conversation history; it does not import existing ds4
-sessions. Configuration, Pax history, and native save records live under
+sessions. Use Pax's `/resume` command to continue a Pax conversation. Configuration,
+Pax history, and native save records live under
 `${XDG_CACHE_HOME:-$HOME/.cache}/ds4py/pax`. Set `DS4_PAX_HOME` to use another
 location. The launcher uses Pax's minimal profile and disables automatic
 session naming, code mode, and speculative code mode so a second agent cannot
 share the native session.
 
-This frontend is experimental. Native live acceptance, full terminal
-conformance, and ds4-specific Pax commands and status displays remain follow-up
-work.
+The ds4 plugin adds these commands:
+
+- `/context` shows native token use, the last sync plan, and compaction counts.
+- `/compact` performs native compaction, updates Pax to the same history, and
+  saves the matching native record.
+- `/interrupt` cancels the active turn. It is unavailable between turns; Escape
+  remains the normal keyboard interruption.
+- `/engine` shows the model, backend, context size, runtime status, and latest
+  turn error.
+
+Use Pax's built-in `/usage` for native input, cache-read, output, and summary
+token counts. The ds4 status segment reports native context use. Use
+`/plugins reload ds4` after changing its configuration: Pax closes the old
+runtime and rebuilds the agent with the new native capabilities.
+
+Pax remains experimental and opt-in. It supports one native session at a time,
+without background execution or rolling context paging. The stock frontend is
+still the default. See the [production acceptance report](docs/reports/2026-12-12-pax-production-acceptance.md)
+for fake-engine terminal coverage, native Qwen and Bonsai results, and remaining
+dogfood limits.
 
 ### Compact context
 
