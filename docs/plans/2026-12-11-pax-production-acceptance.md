@@ -190,9 +190,11 @@ Write exact setup and acceptance commands for streaming/thinking, tools, cancell
 
 Immediately before native work, confirm with `satyrn-agent`. Resolve the intended ds4 source tree, build from that clean source with `CUDA_ARCH=sm_86`, run `ds4py check`, and record source commit, model/library hashes, ds4-py head, GPU, driver, backend, and context. Do not use an old experimental library without explicitly recording and approving why.
 
-- [x] **Step 3: Run Qwen 3.8 primary acceptance**
+- [ ] **Step 3: Run Qwen 3.8 primary acceptance**
 
 Use `Qwen3.8-27B-Q4_K_M.gguf`, `ctx=32768`, fixed sampling, and the documented commands. Save terminal logs, events, saves, and restore/replay artifacts outside git. A passing claim requires reserve-compaction evidence, fresh-process exact sampled-token replay, valid KV extension, missing/stale rebuild prefill, successful post-reload generation, and one terminal persistence record.
+
+Blocked on reserve compaction: at `83c2c7d` the maintained `reserve` scenario loops through 28 `ReserveReached` events and 27 reserve compactions without finishing the reply. Every other item in this step passed; the reserve gate must be fixed and rerun before #54 can be accepted.
 
 - [x] **Step 4: Run the Bonsai regression**
 
