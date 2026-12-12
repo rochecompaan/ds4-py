@@ -30,15 +30,24 @@ if os.environ.get("DS4_PTY_FAKE") == "1":
     real_open = ds4py.open
     rounds = [
         tokenize_rendered("first answer"),
+        tokenize_rendered(
+            "<tool_call><function=write_file><parameter=path>note.txt</parameter>"
+            "<parameter=content>pty tool</parameter></function></tool_call>"
+        ),
+        tokenize_rendered(
+            "<tool_call><function=read_file><parameter=path>note.txt</parameter></function></tool_call>"
+        ),
+        tokenize_rendered("tool complete"),
         tokenize_rendered("slow-" + "x" * 400),
         tokenize_rendered("after cancel"),
+        tokenize_rendered("after reload"),
     ]
     state = {"round": -1}
 
     def next_token(prompt, generated):
         if not generated:
             state["round"] += 1
-        if state["round"] == 1:
+        if state["round"] == 4:
             time.sleep(0.01)
         sequence = rounds[min(state["round"], len(rounds) - 1)]
         return sequence[len(generated)] if len(generated) < len(sequence) else FAKE_EOS
@@ -77,9 +86,9 @@ class _Terminal:
     def send(self, text: str) -> None:
         os.write(self.master, text.encode())
 
-    def expect(self, marker: str, *, timeout: float = 30) -> None:
+    def expect(self, marker: str, *, timeout: float = 30, after: int = 0) -> int:
         deadline = time.monotonic() + timeout
-        while marker not in self.transcript:
+        while (position := self.transcript.find(marker, after)) < 0:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise AssertionError(f"did not see {marker!r} in PTY output:\n{self.transcript[-8000:]}")
@@ -97,6 +106,7 @@ class _Terminal:
             if not chunk:
                 raise AssertionError(f"PTY ended before {marker!r}:\n{self.transcript[-8000:]}")
             self.transcript += _ANSI.sub("", chunk.decode(errors="replace").replace("\r", ""))
+        return position + len(marker)
 
     def wait_exit(self, *, timeout: float = 10) -> int:
         deadline = time.monotonic() + timeout
@@ -152,21 +162,47 @@ def test_packaged_pax_pty_streams_cancels_and_exits(tmp_path: Path) -> None:
         terminal.send("y\r")
         terminal.expect("Plugin ds4: 4 commands, 5 hooks")
         terminal.expect("ds4:current")
+        first_start = len(terminal.transcript)
         terminal.send("first\r")
-        terminal.expect("first answer")
+        first_answer = terminal.expect("first answer", after=first_start)
+        terminal.expect("ready", after=first_answer)
+        tools_start = len(terminal.transcript)
+        terminal.send("tools\r")
+        tool_complete = terminal.expect("tool complete", after=tools_start)
+        terminal.expect("ready", after=tool_complete)
+        assert (project / "note.txt").read_text() == "pty tool"
+        usage_start = len(terminal.transcript)
+        terminal.send("/usage\r")
+        terminal.expect("Requests", after=usage_start)
+        terminal.expect("Total", after=usage_start)
+        usage_done = terminal.expect("Done in", after=usage_start)
+        terminal.expect("ready", after=usage_done)
+        context_start = len(terminal.transcript)
         terminal.send("/context\r")
-        terminal.expect("Last compaction: none")
-        terminal.expect("Done in")
+        context_end = terminal.expect("Last compaction: none", after=context_start)
+        terminal.expect("ready", after=context_end)
+        engine_start = len(terminal.transcript)
         terminal.send("/engine\r")
-        terminal.expect("Engine status: success")
+        engine_end = terminal.expect("Engine status: success", after=engine_start)
+        terminal.expect("ready", after=engine_end)
 
+        slow_start = len(terminal.transcript)
         terminal.send("slow\r")
-        terminal.expect("slow-")
+        terminal.expect("slow-", after=slow_start)
         terminal.send("\x1b")
-        terminal.expect("Interrupted.")
+        interrupted = terminal.expect("Interrupted.", after=slow_start)
+        terminal.expect("ready", after=interrupted)
 
+        after_start = len(terminal.transcript)
         terminal.send("after\r")
-        terminal.expect("after cancel")
+        after_cancel = terminal.expect("after cancel", after=after_start)
+        terminal.expect("ready", after=after_cancel)
+        reload_start = len(terminal.transcript)
+        terminal.send("/plugins reload ds4\r")
+        reloaded = terminal.expect("Reloaded ds4", after=reload_start)
+        terminal.expect("ready", after=reloaded)
+        terminal.send("reload\r")
+        terminal.expect("after reload")
         terminal.send("/exit\r")
         terminal.expect("Goodbye.")
         assert terminal.wait_exit() == 0

@@ -20,7 +20,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
 )
 from pydantic_ai_harness import AskUser, FileSystem
-from pydantic_ai_harness.step_persistence import StepPersistence
+from pydantic_ai_harness.step_persistence import FileStepStore, StepPersistence
 from pydantic_ai_harness.step_persistence.conversations import SqliteSessionStore
 from pydantic_ai_pax import Session
 from pydantic_ai_pax.plugins import (
@@ -161,13 +161,7 @@ def test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder(
     engine = fake_engine(script=scripted_rounds("plugin thought</think>plugin answer"), think=ThinkMode.LOW)
     opened: list[tuple[str, dict[str, object]]] = []
     _install_fake_engine(monkeypatch, engine, opened)
-    interruptions: list[bool] = []
-    session, host = _session_and_host(
-        project,
-        settings,
-        tmp_path,
-        interrupt=lambda: interruptions.append(True) or True,
-    )
+    session, host = _session_and_host(project, settings, tmp_path)
     runtimes: list[AgentRuntime] = []
 
     async def scenario() -> None:
@@ -199,6 +193,8 @@ def test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder(
         assert result.output == "plugin answer"
         assert runtime.status == "success"
         assert dump(runtime.messages) == dump(session.messages)
+        [segment] = loaded.status_segments
+        assert segment() == f"ds4 ctx {runtime.model.session.ctx_used}/{runtime.context_size}"
         context = await _command(loaded, "context").run([])
         assert f"Context: {runtime.model.session.ctx_used}/{runtime.context_size} tokens" in context
         assert "Summary reserve:" in context
@@ -212,8 +208,7 @@ def test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder(
         assert "Backend: cpu" in engine_status
         assert "Model: " in engine_status
         assert "f.gguf" in engine_status
-        assert await _command(loaded, "interrupt").run([]) == "Interruption requested"
-        assert interruptions == [True]
+        assert loaded.commands.get("interrupt") is None
         store = session.step_store
         assert store is not None
         events = await store.list_events(run_id=result.run_id)
@@ -404,27 +399,88 @@ def test_packaged_plugin_compact_command_keeps_host_and_native_histories_coheren
         assert dump(runtime.messages) == dump(session.messages)
         compacted_tokens = runtime.model.session.transcript.tokens
         assert len(compacted_tokens) < len(original_tokens)
-        context = await loaded.commands.get("context").run([])
+        record = runtime.store.read_record(runtime.store.session_dir(session.conversation_id) / "save.json")
+        assert record.tokens == len(compacted_tokens)
+        snapshots = FileStepStore(runtime.store.session_dir(session.conversation_id) / "steps")
+        snapshot = await snapshots.latest_snapshot(run_id=record.run_id)
+        assert snapshot is not None
+        assert dump(snapshot.messages) == dump(session.messages)
+        context = await _command(loaded, "context").run([])
         assert f"Context: {len(compacted_tokens)}/{runtime.context_size} tokens" in context
         assert (
             f"Last compaction: compacted {len(original_tokens)} → {len(compacted_tokens)} tokens, 13 generated"
             in context
         )
-        assert len(syncs) == 1
+        assert len(syncs) == 2
         replacement = syncs[0].payload["event"]
         assert isinstance(replacement, Synced)
         assert replacement.plan.reused + replacement.plan.to_prefill == len(compacted_tokens)
         assert replacement.prefilled == replacement.plan.to_prefill
+        save_sync = syncs[1].payload["event"]
+        assert isinstance(save_sync, Synced)
+        assert save_sync.plan.kind == "extend"
+        assert save_sync.plan.reused == len(compacted_tokens)
+        assert save_sync.plan.to_prefill == save_sync.prefilled == 0
         with pytest.raises(ValueError, match="Usage: /compact"):
             await compact.run(["unexpected"])
 
         continued = await _completed_turn(loaded, session, runtime, "continue")
         assert continued.output == "continued"
         assert runtime.model.session.transcript.tokens[: len(compacted_tokens)] == compacted_tokens
-        continuations = [event.payload["event"] for event in syncs[1:]]
+        continuations = [event.payload["event"] for event in syncs[2:]]
         assert all(isinstance(event, Synced) for event in continuations)
         assert continuations
         assert all(event.plan.kind == "extend" for event in continuations)
+        await loaded.dispatch(SessionEnd(reason="exit"))
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        for runtime in runtimes:
+            asyncio.run(runtime.close())
+        engine.close()
+
+
+def test_packaged_plugin_compact_commit_failure_forces_fresh_render(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    project = project_dir(tmp_path)
+    settings = DS4Settings(store_root=tmp_path / "native", interactive=False)
+    engine = fake_engine(
+        script=scripted_rounds("first answer", "recent answer", "durable state", "continued"),
+        think=ThinkMode.NONE,
+    )
+    _install_fake_engine(monkeypatch, engine, [])
+    session, host = _session_and_host(project, settings, tmp_path)
+    runtimes: list[AgentRuntime] = []
+
+    async def scenario() -> None:
+        loaded, runtime, _ = _load_plugin(session, host)
+        runtimes.append(runtime)
+        await loaded.dispatch(SessionStart(agent=runtime.components.agent))
+        await _completed_turn(loaded, session, runtime, "x" * 14000)
+        await _completed_turn(loaded, session, runtime, "recent")
+        accepted = dump(session.messages)
+        original_tokens = len(runtime.model.session.transcript.tokens)
+
+        async def reject_commit(messages: list[object]) -> None:
+            raise RuntimeError("Pax commit failed")
+
+        monkeypatch.setattr(session, "commit_messages", reject_commit)
+        with pytest.raises(RuntimeError, match="Pax commit failed"):
+            await _command(loaded, "compact").run([])
+        assert dump(session.messages) == accepted
+        assert dump(runtime.messages) == accepted
+        assert len(runtime.model.session.transcript.tokens) == 0
+
+        syncs: list[SessionEvent] = []
+        runtime.model.session.on_event(syncs.append, kinds={"Synced"})
+        continued = await _completed_turn(loaded, session, runtime, "continue")
+        assert continued.output == "continued"
+        first = syncs[0].payload["event"]
+        assert isinstance(first, Synced)
+        assert first.plan.reused + first.plan.to_prefill > original_tokens
+        assert first.plan.to_prefill > 0
         await loaded.dispatch(SessionEnd(reason="exit"))
 
     try:
@@ -457,7 +513,8 @@ def test_packaged_plugin_cancellation_reconciles_one_terminal_record(
     settings = DS4Settings(store_root=tmp_path / "native", interactive=False)
     engine = fake_engine(script=slow_script)
     _install_fake_engine(monkeypatch, engine, [])
-    session, host = _session_and_host(project, settings, tmp_path)
+    interrupts = Interrupts(signals=False)
+    session, host = _session_and_host(project, settings, tmp_path, interrupt=interrupts.cancel)
     runtimes: list[AgentRuntime] = []
 
     async def scenario() -> None:
@@ -465,7 +522,6 @@ def test_packaged_plugin_cancellation_reconciles_one_terminal_record(
         runtimes.append(runtime)
         await loaded.dispatch(SessionStart(agent=runtime.components.agent))
         await loaded.dispatch(TurnStart(text="cancel"))
-        interrupts = Interrupts(signals=False)
 
         async def cancel_prompt() -> None:
             await session.prompt("cancel")
@@ -474,7 +530,9 @@ def test_packaged_plugin_cancellation_reconciles_one_terminal_record(
         assert await asyncio.to_thread(started.wait, 10)
         with pytest.raises(EngineError, match="a run is already active"):
             await _command(loaded, "compact").run([])
-        assert interrupts.cancel()
+        interrupt = _command(loaded, "interrupt")
+        assert interrupt.available()
+        assert await interrupt.run([]) == "Interruption requested"
         assert not await asyncio.wait_for(operation, timeout=5)
         await loaded.dispatch(TurnEnd(text="cancel", outcome="cancelled", error=asyncio.CancelledError()))
 
@@ -492,6 +550,7 @@ def test_packaged_plugin_cancellation_reconciles_one_terminal_record(
 
         recovered = await _completed_turn(loaded, session, runtime, "after")
         assert recovered.output == "after cancel"
+        assert not interrupt.available()
         assert dump(runtime.messages) == dump(session.messages)
         recovered_events = await store.list_events(run_id=recovered.run_id)
         assert [event.kind for event in recovered_events if event.kind in {"run_completed", "run_failed"}] == [

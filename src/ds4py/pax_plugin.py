@@ -10,7 +10,6 @@ from pydantic_ai import UserError
 from pydantic_ai.capabilities import AbstractCapability, AgentCapability
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from pydantic_ai_pax.plugins import (
-    Command,
     ConversationChanged,
     ModelProvider,
     Plugin,
@@ -23,8 +22,9 @@ from pydantic_ai_pax.plugins import (
 
 from ds4py import ThinkMode
 from ds4py.agent_composition import EngineOpenOptions, ToolProfile, compose_runtime
-from ds4py.engine.events import Synced
 from ds4py.errors import VisionUnsupported
+from ds4py.pax_commands import native_commands
+from ds4py.pax_status import DS4Status
 from ds4py.runtime import AgentRuntime
 from ds4py.store import SessionStore
 
@@ -33,8 +33,8 @@ if TYPE_CHECKING:
 
     from pydantic_ai.messages import ModelMessage
     from pydantic_ai.models import Model
-
-    from ds4py.engine.lifecycle import SessionEvent
+    from pydantic_ai_pax.plugins import Command
+    from pydantic_ai_pax.ui.rendering.status import StatusSegment
 
 
 class DS4Settings(BaseModel):
@@ -106,10 +106,7 @@ class DS4Plugin(Plugin[DS4Settings]):
         super().__init__(host, settings)
         self.runtime, self._close_engine = _open_runtime(settings, Path(self.host.workspace))
         self._turn_messages: list[ModelMessage] | None = None
-        self._last_sync = "none"
-        self._last_compaction = "none"
-        self._last_error: str | None = None
-        self._forget_status_events = self.runtime.on_event(self._record_engine_event)
+        self.status = DS4Status(self.runtime)
 
     @override
     def get_capabilities(self) -> Sequence[AgentCapability[None]]:
@@ -122,91 +119,19 @@ class DS4Plugin(Plugin[DS4Settings]):
             *self.runtime.hosted_capabilities(store),
         ]
 
-    def _record_engine_event(self, event: SessionEvent) -> None:
-        inner = event.payload.get("event")
-        if event.kind == "Synced" and isinstance(inner, Synced):
-            self._last_sync = inner.plan.kind
-        elif event.kind == "compacted":
-            self._last_compaction = (
-                f"compacted {event.payload['old_tokens']} → {event.payload['new_tokens']} tokens, "
-                f"{event.payload['generated_tokens']} generated"
-            )
-        elif event.kind == "compaction_finished" and event.payload.get("outcome") != "compacted":
-            self._last_compaction = str(event.payload.get("outcome", "unknown"))
-        elif event.kind == "run_end":
-            error = event.payload.get("error")
-            self._last_error = None if error is None else str(error)
-
     @override
     def get_commands(self) -> Sequence[Command]:
-        return (
-            Command(
-                name="compact",
-                description="Compact the current history with the native ds4 engine",
-                handler=self._compact,
-                live=True,
-                during_turn=True,
-                args_during_turn=True,
-            ),
-            Command(
-                name="context",
-                description="Show native context use and compaction status",
-                handler=self._context,
-                during_turn=True,
-            ),
-            Command(
-                name="interrupt",
-                description="Cancel the running turn or command",
-                handler=self._interrupt,
-                during_turn=True,
-            ),
-            Command(
-                name="engine",
-                description="Show native engine status and the latest error",
-                handler=self._engine,
-                during_turn=True,
-            ),
+        return native_commands(
+            self.runtime,
+            self.host.conversation,
+            self.status,
+            self.host.interrupt,
+            lambda: self.status.turn_active,
         )
 
-    async def _compact(self, args: list[str]) -> str:
-        if args:
-            raise ValueError("Usage: /compact")
-        result = await self.runtime.compact()
-        if not result.dropped:
-            return "Nothing to compact"
-        await self.host.conversation.commit_messages(list(self.runtime.messages))
-        return f"Compacted {result.dropped} messages; kept {result.kept} ({result.generated_tokens} generated tokens)"
-
-    def _context(self, args: list[str]) -> str:
-        if args:
-            raise ValueError("Usage: /context")
-        used = self.runtime.model.session.ctx_used
-        total = self.runtime.context_size
-        reserve = self.runtime.components.compactor.summary_reserve()
-        return (
-            f"Context: {used}/{total} tokens ({used / total:.1%})\n"
-            f"Summary reserve: {reserve} tokens\n"
-            f"Last sync: {self._last_sync}\n"
-            f"Last compaction: {self._last_compaction}"
-        )
-
-    def _interrupt(self, args: list[str]) -> str:
-        if args:
-            raise ValueError("Usage: /interrupt")
-        return "Interruption requested" if self.host.interrupt() else "No running turn or command"
-
-    def _engine(self, args: list[str]) -> str:
-        if args:
-            raise ValueError("Usage: /engine")
-        config = self.runtime.model.session.engine.config
-        lines = [
-            f"Engine status: {self.runtime.status}",
-            f"Backend: {config.backend or 'auto'}",
-            f"Model: {config.model}",
-        ]
-        if self._last_error is not None:
-            lines.append(f"Last error: {self._last_error}")
-        return "\n".join(lines)
+    @override
+    def get_status_segments(self) -> Sequence[StatusSegment]:
+        return (self.status.segment,)
 
     @override
     def get_model_providers(self) -> Sequence[ModelProvider]:
@@ -248,6 +173,7 @@ class DS4Plugin(Plugin[DS4Settings]):
     @override
     async def on_turn_start(self, event: TurnStart) -> None:
         self._turn_messages = list(self.host.conversation.messages)
+        self.status.begin_turn()
         self.runtime.begin_hosted_turn()
 
     @override
@@ -259,6 +185,7 @@ class DS4Plugin(Plugin[DS4Settings]):
             if event.outcome == "completed" and self.runtime.messages:
                 await self.runtime.save()
         finally:
+            self.status.end_turn()
             self._turn_messages = None
 
     @override
@@ -266,5 +193,5 @@ class DS4Plugin(Plugin[DS4Settings]):
         try:
             await self.runtime.close()
         finally:
-            self._forget_status_events()
+            self.status.close()
             self._close_engine()
