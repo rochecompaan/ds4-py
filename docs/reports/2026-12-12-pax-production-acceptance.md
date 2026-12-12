@@ -306,3 +306,8 @@ acceptance:
   background execution, and concurrent native sessions remain out of scope.
 - Bonsai covers live tools/persistence and native PTY commands/reload; the
   replay, compaction, and cancellation matrix above was run with Qwen.
+- The interactive Pax PTY tests are skipped on macOS: the macOS PTY harness
+  discards a line typed after the second `/resume` and does not show the
+  post-reload answer, while the child-banner artifact is not retained. Linux
+  runs both tests and the real-native runs cover the same behavior. Recheck
+  the macOS harness before depending on it for parity.
