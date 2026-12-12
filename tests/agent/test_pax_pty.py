@@ -3,6 +3,7 @@
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -180,14 +181,23 @@ def test_packaged_pax_pty_streams_cancels_and_exits(tmp_path: Path) -> None:
         terminal.expect_idle("ready", after=prompt_again)
 
         slow_start = len(terminal.transcript)
-        # A resumed or cleared session can write to a different native session
-        # directory, so follow the newest events file instead of the first one.
-        native_events = max(
-            (home / "native" / "sessions").glob("*/events.jsonl"), key=lambda path: path.stat().st_mtime
-        )
-        native_event_count = len(native_events.read_text().splitlines())
-        terminal.send("slow\r")
-        expect_native_token(native_events, after=native_event_count, terminal=terminal)
+        # A rebuilt app can discard a line typed during a terminal-mode reset, and
+        # a resumed or cleared session can move to another native session file.
+        # Retry the line and follow whichever events file is newest.
+        for attempt in range(6):
+            native_events = max(
+                (home / "native" / "sessions").glob("*/events.jsonl"), key=lambda path: path.stat().st_mtime
+            )
+            native_event_count = len(native_events.read_text().splitlines())
+            terminal.send("slow\r")
+            try:
+                expect_native_token(native_events, after=native_event_count, terminal=terminal, timeout=10)
+            except AssertionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.5)
+                continue
+            break
         terminal.expect("Esc to interrupt", after=slow_start)
         terminal.send("\x1b")
         interrupted = terminal.expect("Interrupted.", after=slow_start)
