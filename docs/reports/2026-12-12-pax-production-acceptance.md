@@ -250,9 +250,17 @@ uv run --frozen --extra agent python bench/pax_native_acceptance.py \
 **The maintained reserve gate failed at `83c2c7d`.** The run was capped at three
 hours. Its session events contain 28 `ReserveReached` events and 27
 `compaction_finished(reason="reserve")` events while only 914 response tokens
-were decoded, so each resumed decode re-entered reserve immediately instead of
-finishing the reply. Log: `/tmp/ds4-pax-native/reserve/run.log`; events:
+were decoded. The first reserve compaction reduced 32,767 to 32,729 tokens;
+every later one reported 32,767 → 32,767 with the same 161 generated summary
+tokens, so compaction freed nothing and each resumed decode re-entered reserve.
+Log: `/tmp/ds4-pax-native/reserve/run.log`; events:
 `/tmp/ds4-pax-native/reserve/home/sessions/5490ad7c30d744b8af15a821b3c267d7/events.jsonl`.
+
+The overflow here is one recent 28K-word user message, which compaction keeps
+verbatim, so summarizing older turns cannot make room. Two defects follow: the
+recovery does not detect that it freed no tokens, and it keeps resuming instead
+of failing with `ContextExhausted`. A no-progress guard in reserve recovery,
+with a portable regression test, is the smallest credible fix.
 
 That loop is the showstopper, not the speed: a 4,096-word prefill measured
 57 s on this host, so 28K words alone cannot explain three hours. Portable
