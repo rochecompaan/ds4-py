@@ -117,6 +117,9 @@ async def compaction_cancel(runtime: AgentRuntime) -> None:
 
 
 RESERVE_FREE = 768
+# The reserve reply must outlast the room left for it and still fit the turn
+# budget after recovery, so this scenario uses a wider budget than 1024.
+RESERVE_COUNT = 600
 
 
 async def seed_compacted_history(runtime: AgentRuntime) -> None:
@@ -164,7 +167,7 @@ async def reserve(runtime: AgentRuntime) -> None:
     require(droppable > RESERVE_FREE, f"only {droppable} droppable tokens; recovery could not free room")
     prompt = (
         "word " * words
-        + "\nCount from one to one thousand, one number per line, then write NATIVE_RESERVE_OK on its own line."
+        + f"\nCount from one to {RESERVE_COUNT}, one number per line, then write NATIVE_RESERVE_OK on its own line."
     )
     result = await runtime.run(prompt)
     print("reserve-events", [event.payload for event in events], flush=True)
