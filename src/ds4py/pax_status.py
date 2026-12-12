@@ -18,7 +18,6 @@ class DS4Status:
 
     def __init__(self, runtime: AgentRuntime) -> None:
         self._runtime = runtime
-        self._ctx_used = 0
         self._last_sync = "none"
         self._last_compaction = "none"
         self._last_error: str | None = None
@@ -38,13 +37,11 @@ class DS4Status:
     def handle_event(self, event: SessionEvent) -> None:
         inner = event.payload.get("event")
         if event.kind == "Synced" and isinstance(inner, Synced):
-            self._ctx_used = inner.pos
             self._last_sync = inner.plan.kind
         elif event.kind == "compacted":
             new_tokens = event.payload["new_tokens"]
             if not isinstance(new_tokens, int):
                 raise TypeError("compacted new_tokens must be an integer")
-            self._ctx_used = new_tokens
             self._last_compaction = (
                 f"compacted {event.payload['old_tokens']} → {event.payload['new_tokens']} tokens, "
                 f"{event.payload['generated_tokens']} generated"
@@ -55,18 +52,19 @@ class DS4Status:
             error = event.payload.get("error")
             self._last_error = None if error is None else str(error)
         elif event.kind == "session_start":
-            self._ctx_used = 0
             self._last_sync = "none"
             self._last_compaction = "none"
 
     def segment(self) -> str:
-        return f"ds4 ctx {self._ctx_used}/{self._runtime.context_size}"
+        used = len(self._runtime.model.session.transcript)
+        return f"ds4 ctx {used}/{self._runtime.context_size}"
 
     def context_report(self) -> str:
+        used = len(self._runtime.model.session.transcript)
         total = self._runtime.context_size
         reserve = self._runtime.components.compactor.summary_reserve()
         return (
-            f"Context: {self._ctx_used}/{total} tokens ({self._ctx_used / total:.1%})\n"
+            f"Context: {used}/{total} tokens ({used / total:.1%})\n"
             f"Summary reserve: {reserve} tokens\n"
             f"Last sync: {self._last_sync}\n"
             f"Last compaction: {self._last_compaction}"

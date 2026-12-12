@@ -264,6 +264,8 @@ def test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle(
         runtime.model.session.on_event(native_events.append)
         text_deltas: list[str] = []
         thinking_deltas: list[str] = []
+        streaming_context: list[tuple[str, int]] = []
+        [segment] = loaded.status_segments
 
         async def collect(event: object) -> None:
             if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
@@ -278,6 +280,8 @@ def test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle(
                 and event.delta.content_delta is not None
             ):
                 thinking_deltas.append(event.delta.content_delta)
+            if text_deltas:
+                streaming_context.append((str(segment()), len(runtime.model.session.transcript)))
 
         def last_plan_kind() -> str:
             for event in reversed(native_events):
@@ -294,6 +298,8 @@ def test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle(
         assert streamed.output == "stream answer"
         assert "".join(text_deltas) == "stream answer"
         assert "".join(thinking_deltas) == "stream thought"
+        assert streaming_context
+        assert all(status == f"ds4 ctx {used}/{runtime.context_size}" for status, used in streaming_context)
 
         tools = await _completed_turn(loaded, session, runtime, "tools")
         assert tools.output == "tool complete"
@@ -330,6 +336,9 @@ def test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle(
         await session.resume(resumed_id)
         assert dump(session.messages) == expected_resume
         assert len(runtime.model.session.transcript.tokens) > 0
+        assert segment() == f"ds4 ctx {len(runtime.model.session.transcript)}/{runtime.context_size}"
+        resumed_context = await _command(loaded, "context").run([])
+        assert f"Context: {len(runtime.model.session.transcript)}/{runtime.context_size} tokens" in resumed_context
         assert (await _completed_turn(loaded, session, runtime, "resumed")).output == "resumed answer"
         assert last_plan_kind() == "extend"
 
@@ -353,6 +362,10 @@ def test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle(
         await fresh_session.resume(forked_id)
         assert dump(fresh_session.messages) == dump(fresh_runtime.messages)
         assert len(fresh_runtime.model.session.transcript.tokens) > 0
+        [fresh_segment] = fresh_loaded.status_segments
+        assert fresh_segment() == (
+            f"ds4 ctx {len(fresh_runtime.model.session.transcript)}/{fresh_runtime.context_size}"
+        )
         assert (await _completed_turn(fresh_loaded, fresh_session, fresh_runtime, "fresh")).output == "fresh answer"
         fresh_synced = [event.payload["event"] for event in fresh_events if event.kind == "Synced"]
         fresh_plans = [event.plan.kind for event in fresh_synced if isinstance(event, Synced)]
