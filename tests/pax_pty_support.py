@@ -166,10 +166,14 @@ def assert_coherent_records(
 
     with contextlib.closing(sqlite3.connect(home / "config" / "pydantic-ai-pax" / "sessions.db")) as database:
         terminal_counts = database.execute(
-            "SELECT run_id, COUNT(*) FROM events WHERE kind IN ('run_completed', 'run_failed') GROUP BY run_id"
+            "SELECT runs.run_id, COUNT(events.seq) FROM runs "
+            "LEFT JOIN events ON events.run_id = runs.run_id "
+            "AND events.kind IN ('run_completed', 'run_failed') "
+            "WHERE runs.conversation_id = ? GROUP BY runs.run_id",
+            (session_id,),
         ).fetchall()
         assert terminal_counts
         assert all(count == 1 for _, count in terminal_counts)
         row = database.execute("SELECT messages FROM conversations WHERE id = ?", (session_id,)).fetchone()
         assert row is not None
-        assert expected_text in row[0]
+        assert json.loads(row[0]) == snapshot["messages"]

@@ -197,7 +197,7 @@ def test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder(
         assert segment() == f"ds4 ctx {runtime.model.session.ctx_used}/{runtime.context_size}"
         context = await _command(loaded, "context").run([])
         assert f"Context: {runtime.model.session.ctx_used}/{runtime.context_size} tokens" in context
-        assert "Summary reserve:" in context
+        assert "Summary reserve:" not in context
         assert "Last compaction: none" in context
         usage, _ = usage_from_messages(session.messages)
         assert usage.requests == result.usage.requests == 1
@@ -381,6 +381,57 @@ def test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle(
         engine.close()
 
 
+def test_packaged_plugin_context_command_does_not_wait_for_active_native_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Mid-turn status must leave Pax's event loop free to render and handle Escape."""
+    started = threading.Event()
+
+    def slow_script(_prompt: Sequence[int], generated: Sequence[int]) -> int:
+        started.set()
+        time.sleep(0.005)
+        return ord("a") + 1 if len(generated) < 400 else 0
+
+    project = project_dir(tmp_path)
+    settings = DS4Settings(store_root=tmp_path / "native", interactive=False)
+    engine = fake_engine(script=slow_script)
+    _install_fake_engine(monkeypatch, engine, [])
+    interrupts = Interrupts(signals=False)
+    session, host = _session_and_host(project, settings, tmp_path, interrupt=interrupts.cancel)
+    runtimes: list[AgentRuntime] = []
+
+    async def scenario() -> None:
+        loaded, runtime, _ = _load_plugin(session, host)
+        runtimes.append(runtime)
+        await loaded.dispatch(SessionStart(agent=runtime.components.agent))
+        await loaded.dispatch(TurnStart(text="context"))
+
+        async def prompt() -> None:
+            await session.prompt("context")
+
+        operation = asyncio.create_task(interrupts.run(prompt()))
+        assert await asyncio.to_thread(started.wait, 10)
+
+        before = time.monotonic()
+        report = await _command(loaded, "context").run([])
+        elapsed = time.monotonic() - before
+        assert elapsed < 0.5, f"/context blocked the Pax event loop for {elapsed:.3f}s"
+        assert "Context:" in report
+        assert "Summary reserve:" not in report
+
+        assert await _command(loaded, "interrupt").run([]) == "Interruption requested"
+        assert not await asyncio.wait_for(operation, timeout=5)
+        await loaded.dispatch(TurnEnd(text="context", outcome="cancelled", error=asyncio.CancelledError()))
+        await loaded.dispatch(SessionEnd(reason="exit"))
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        for runtime in runtimes:
+            asyncio.run(runtime.close())
+        engine.close()
+
+
 def test_packaged_plugin_compact_command_keeps_host_and_native_histories_coherent(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -399,7 +450,7 @@ def test_packaged_plugin_compact_command_keeps_host_and_native_histories_coheren
         runtimes.append(runtime)
         await loaded.dispatch(SessionStart(agent=runtime.components.agent))
         compact = _command(loaded, "compact")
-        assert compact.live and compact.during_turn and compact.args_during_turn
+        assert compact.live and not compact.during_turn and not compact.args_during_turn
         assert await compact.run([]) == "Nothing to compact"
         assert len(runtime.model.session.transcript.tokens) == 0
         await _completed_turn(loaded, session, runtime, "x" * 14000)
@@ -504,6 +555,64 @@ def test_packaged_plugin_compact_commit_failure_forces_fresh_render(
         engine.close()
 
 
+def test_packaged_plugin_cancelled_compact_readopts_the_unchanged_pax_head(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Escape at the native-replacement boundary must not leave two live history heads."""
+    project = project_dir(tmp_path)
+    settings = DS4Settings(store_root=tmp_path / "native", interactive=False)
+    engine = fake_engine(
+        script=scripted_rounds("first answer", "recent answer", "durable state", "continued"),
+        think=ThinkMode.NONE,
+    )
+    _install_fake_engine(monkeypatch, engine, [])
+    session, host = _session_and_host(project, settings, tmp_path)
+    runtimes: list[AgentRuntime] = []
+
+    async def scenario() -> None:
+        loaded, runtime, _ = _load_plugin(session, host)
+        runtimes.append(runtime)
+        await loaded.dispatch(SessionStart(agent=runtime.components.agent))
+        await _completed_turn(loaded, session, runtime, "x" * 14000)
+        await _completed_turn(loaded, session, runtime, "recent")
+        accepted = dump(session.messages)
+        original_tokens = len(runtime.model.session.transcript.tokens)
+        real_compact = runtime.compact
+
+        async def cancel_after_native_replacement() -> object:
+            result = await real_compact()
+            current = asyncio.current_task()
+            assert current is not None
+            current.cancel()
+            await asyncio.sleep(0)
+            return result
+
+        monkeypatch.setattr(runtime, "compact", cancel_after_native_replacement)
+        command = asyncio.create_task(_command(loaded, "compact").run([]))
+        with pytest.raises(asyncio.CancelledError):
+            await command
+        assert dump(session.messages) == accepted
+        assert dump(runtime.messages) == accepted
+        assert len(runtime.model.session.transcript.tokens) == 0
+
+        syncs: list[SessionEvent] = []
+        runtime.model.session.on_event(syncs.append, kinds={"Synced"})
+        continued = await _completed_turn(loaded, session, runtime, "continue")
+        assert continued.output == "continued"
+        first = syncs[0].payload["event"]
+        assert isinstance(first, Synced)
+        assert first.plan.reused + first.plan.to_prefill > original_tokens
+        assert first.plan.to_prefill > 0
+        await loaded.dispatch(SessionEnd(reason="exit"))
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        for runtime in runtimes:
+            asyncio.run(runtime.close())
+        engine.close()
+
+
 def test_packaged_plugin_cancellation_reconciles_one_terminal_record(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -551,6 +660,8 @@ def test_packaged_plugin_cancellation_reconciles_one_terminal_record(
 
         assert runtime.status == "interrupted"
         assert not runtime.model.session._worker.cancel_event.is_set()
+        engine_status = await _command(loaded, "engine").run([])
+        assert "Last error:" not in engine_status
         store = session.step_store
         assert store is not None
         runs = await store.list_runs()
@@ -616,6 +727,10 @@ def test_plugin_discards_only_the_rejected_image_submission(monkeypatch: pytest.
         engine_status = await _command(loaded, "engine").run([])
         assert "Engine status: error" in engine_status
         assert "Last error: vision backend rejected the image" in engine_status
+
+        await session.clear()
+        engine_status = await _command(loaded, "engine").run([])
+        assert "Last error:" not in engine_status
 
         await loaded.dispatch(TurnStart(text="after image"))
         after = await session.prompt("after image")
