@@ -184,6 +184,7 @@ def test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder(
         workspace = next(item for item in loaded.capabilities if isinstance(item, LocalWorkspace))
         assert workspace.read_only is True
         assert any(isinstance(item, AskUser) for item in runtime.components.components)
+        assert {command.name for command in loaded.commands} == {"compact", "context", "engine", "interrupt"}
 
         await loaded.dispatch(SessionStart(agent=runtime.components.agent))
         await loaded.dispatch(TurnStart(text="hello"))
@@ -603,6 +604,48 @@ def test_packaged_plugin_cancelled_compact_readopts_the_unchanged_pax_head(
         assert isinstance(first, Synced)
         assert first.plan.reused + first.plan.to_prefill > original_tokens
         assert first.plan.to_prefill > 0
+        await loaded.dispatch(SessionEnd(reason="exit"))
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        for runtime in runtimes:
+            asyncio.run(runtime.close())
+        engine.close()
+
+
+def test_packaged_plugin_compact_save_failure_keeps_committed_history_usable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    project = project_dir(tmp_path)
+    settings = DS4Settings(store_root=tmp_path / "native", interactive=False)
+    engine = fake_engine(
+        script=scripted_rounds("first answer", "recent answer", "durable state", "continued"),
+        think=ThinkMode.NONE,
+    )
+    _install_fake_engine(monkeypatch, engine, [])
+    session, host = _session_and_host(project, settings, tmp_path)
+    runtimes: list[AgentRuntime] = []
+
+    async def scenario() -> None:
+        loaded, runtime, _ = _load_plugin(session, host)
+        runtimes.append(runtime)
+        await loaded.dispatch(SessionStart(agent=runtime.components.agent))
+        await _completed_turn(loaded, session, runtime, "x" * 14000)
+        await _completed_turn(loaded, session, runtime, "recent")
+
+        async def reject_save() -> object:
+            raise RuntimeError("native save failed")
+
+        real_save = runtime.save
+        monkeypatch.setattr(runtime, "save", reject_save)
+        with pytest.raises(RuntimeError, match="native save failed"):
+            await _command(loaded, "compact").run([])
+        assert dump(runtime.messages) == dump(session.messages)
+        monkeypatch.setattr(runtime, "save", real_save)
+
+        continued = await _completed_turn(loaded, session, runtime, "continue")
+        assert continued.output == "continued"
         await loaded.dispatch(SessionEnd(reason="exit"))
 
     try:

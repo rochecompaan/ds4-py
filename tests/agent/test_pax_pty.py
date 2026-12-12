@@ -67,6 +67,25 @@ if os.environ.get("DS4_PTY_FAKE") == "1":
 """
 
 
+def test_pty_driver_strips_ansi_sequences_split_across_reads(tmp_path: Path) -> None:
+    script = (
+        "import os, time; "
+        "os.write(1, b'before\\x1b'); time.sleep(0.1); "
+        "os.write(1, b'[31mafter\\x1b'); time.sleep(0.1); "
+        "os.write(1, b'[0m done\\n')"
+    )
+    with running_terminal(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        env=os.environ.copy(),
+        artifact=tmp_path / "split-ansi.raw",
+    ) as terminal:
+        terminal.expect("beforeafter done")
+        assert "\x1b" not in terminal.transcript
+        assert "[31m" not in terminal.transcript
+        assert terminal.wait_exit() == 0
+
+
 @pytest.mark.skipif(os.name != "posix", reason="a POSIX pseudo-terminal is required")
 def test_packaged_pax_pty_streams_cancels_and_exits(tmp_path: Path) -> None:
     project = tmp_path / "project"

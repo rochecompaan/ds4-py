@@ -1,5 +1,6 @@
 """Real pseudo-terminal drivers and persistence assertions for Pax tests."""
 
+import codecs
 import contextlib
 import errno
 import json
@@ -13,13 +14,15 @@ import time
 from collections.abc import Generator
 from pathlib import Path
 
-_ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\].*?(?:\x07|\x1b\\))", re.DOTALL)
+_ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\].*?(?:\x07|\x1b\\))", re.DOTALL)
 
 
 class Terminal:
     def __init__(self, command: list[str], *, cwd: Path, env: dict[str, str], timeout: float = 30) -> None:
         self.transcript = ""
         self.raw = bytearray()
+        self._pending = b""
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self.timeout = timeout
         self._closed = False
         self.pid, self.master = pty.fork()
@@ -37,7 +40,13 @@ class Terminal:
 
     def _append(self, chunk: bytes) -> None:
         self.raw.extend(chunk)
-        self.transcript += _ANSI.sub("", chunk.decode(errors="replace").replace("\r", ""))
+        cleaned = _ANSI.sub(b"", self._pending + chunk)
+        if (partial := cleaned.rfind(b"\x1b")) >= 0:
+            self._pending = cleaned[partial:]
+            cleaned = cleaned[:partial]
+        else:
+            self._pending = b""
+        self.transcript += self._decoder.decode(cleaned).replace("\r", "")
 
     def expect(self, marker: str, *, timeout: float | None = None, after: int = 0) -> int:
         timeout = self.timeout if timeout is None else timeout
