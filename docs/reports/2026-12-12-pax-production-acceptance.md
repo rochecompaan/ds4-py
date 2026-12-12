@@ -2,16 +2,21 @@
 
 Date: 2026-12-12
 Issue: #54
-Code under final native PTY acceptance: `def2b1da724c78a6d43e15b1647cc55d6b6e0a77`
+Code under final native acceptance: `83c2c7d7b65ef8ebe725f601eae54d7ff8706564`
 Code under earlier headless native acceptance: `78e45e9f02c92098254afa66af2af862f470a21d`
 Base: `859afe5` (`feat/pax-experimental-frontend`)
 Native source: `e01984283296777e11aacfb2161dd1e65237e92b`
 
 ## Verdict
 
-The #54 acceptance gates pass with Pax still experimental and opt-in. The stock
-frontend remains the default. This is not a dogfood result or approval to change
-that default; #55 owns that decision.
+Most #54 acceptance gates pass with Pax still experimental and opt-in. The
+**response-reserve compaction gate does not pass** at the final head: the
+maintained scenario loops between reserve pause and compaction until the
+three-hour cap. Everything else below passed at `83c2c7d`, but #54 is not
+accepted until that gate has a fix and a rerun.
+
+The stock frontend remains the default. This is not a dogfood result or
+approval to change that default; #55 owns that decision.
 
 Fake-native packaged-session and real-PTY tests cover terminal behavior. Native
 runs below separately cover inference, tools, persistence, replay, compaction,
@@ -114,6 +119,7 @@ uv run --frozen --extra agent pytest -q -rs \
 | --- | --- | --- | --- |
 | Qwen 3.8, 32K | `1 passed in 530.55s` | 282 `Token`, 202 thinking and 67 text `TextDelta` events; 199 thinking and 4 text Pax part deltas; real write/read round trip; nonempty KV; save record 4,182 tokens | `/tmp/ds4-pax-production-qwen/live-qwen-final-78e45e9/test_pax_native_tools_and_pers0/` |
 | Bonsai, 32K | `1 passed in 174.53s` | 265 `Token`, 185 thinking and 67 text `TextDelta` events; 182 thinking and 4 text Pax part deltas; real write/read round trip; nonempty KV; save record 4,163 tokens | `/tmp/ds4-pax-production-bonsai/live-78e45e9/test_pax_native_tools_and_pers0/` |
+| Bonsai, 16K | `1 passed in 183.70s` | Same tools/persistence protocol at the spec-required 16,384 context | `/tmp/ds4-pax-production-bonsai/live-16k-final/test_pax_native_tools_and_pers0/` |
 
 Each artifact directory contains `pax.stdout`, `pax.stderr`, `pax-home`, and
 `workspace/pax-native.txt`. The persisted snapshots contain both the
@@ -210,24 +216,27 @@ uv run --frozen --extra agent python bench/pax_native_acceptance.py \
   --ctx 32768 --tokens 1024 --temp 0 --seed 1
 ```
 
-Results in `/tmp/ds4-pax-production-qwen/compaction-run9/run.log`:
+Results in `/tmp/ds4-pax-native/compaction-cancel/run.log`:
 
 1. A pre-compaction prompt succeeded.
-2. Manual compaction reduced the transcript from 3,434 to 3,176 tokens, dropped
-   six messages, generated a 100-token native summary, and saved a snapshot
+2. Manual compaction reduced the transcript from 3,956 to 3,891 tokens, dropped
+   six messages, generated a 128-token native summary, and saved a snapshot
    exactly equal to runtime messages.
 3. A continuation after that save succeeded.
 4. A long prompt followed by another request emitted
    `compaction_finished(reason="threshold", outcome="compacted")`. The continued
-   response succeeded and the 29,684-token save matched native/runtime history.
+   response succeeded and the 30,945-token save matched native/runtime history.
 5. Mid-generation cancellation raised `CancelledError` and left
    `AgentRuntime.status == "interrupted"`.
-6. `AFTER_CANCEL_OK` succeeded. The final coherent save contained 2,693 tokens.
+6. `AFTER_CANCEL_OK` succeeded. The final coherent save contained 3,940 tokens.
 
-Response-reserve evidence came from the scenario now maintained as `reserve`,
-using a 29,320-word prompt. The maintained scenario first runs
-`compaction-cancel` in a new session to create the controlled pre-reserve
-history. Use a fresh output home, not a previous run's post-reserve state:
+The scenario starts a new session and asserts every response marker and
+`AgentRuntime.status`, so an empty or wrong completion fails the gate.
+
+Response-reserve evidence comes from the scenario now maintained as `reserve`.
+It starts a new session, compacts a short seed into a summary plus recent
+turns, then sends a prompt sized to leave only `RESERVE_FREE` (768) tokens of
+context, followed by a long in-flight reply. Use a fresh output home:
 
 ```bash
 DS4PY_HOME=/tmp/ds4-pax-native/reserve/home \
@@ -238,10 +247,22 @@ uv run --frozen --extra agent python bench/pax_native_acceptance.py \
   --ctx 32768 --tokens 1024 --temp 0 --seed 1
 ```
 
-Decoding reached the native reserve boundary, emitted
-`compaction_finished(reason="reserve", outcome="compacted")`, resumed the same
-response, and returned `NATIVE_RESERVE_OK`. The matching save contained 32,526
-tokens. Log: `/tmp/ds4-pax-production-qwen/reserve3/run.log`.
+**The maintained reserve gate failed at `83c2c7d`.** The run was capped at three
+hours. Its session events contain 28 `ReserveReached` events and 27
+`compaction_finished(reason="reserve")` events while only 914 response tokens
+were decoded, so each resumed decode re-entered reserve immediately instead of
+finishing the reply. Log: `/tmp/ds4-pax-native/reserve/run.log`; events:
+`/tmp/ds4-pax-native/reserve/home/sessions/5490ad7c30d744b8af15a821b3c267d7/events.jsonl`.
+
+That loop is the showstopper, not the speed: a 4,096-word prefill measured
+57 s on this host, so 28K words alone cannot explain three hours. Portable
+fake-engine tests still cover reserve resume, success, interruption, and error,
+so the defect is native-only and needs its own engine fix and regression test.
+
+An earlier one-off reserve run at `78e45e9` did complete with
+`compaction_finished(reason="reserve", outcome="compacted")` and a
+32,526-token save. That result is history, not current evidence: the maintained
+scenario cannot reproduce it, so this gate is not accepted for #54.
 
 ## Discarded harness attempts and native-source failure
 
@@ -260,7 +281,8 @@ acceptance:
   passing manual/threshold/cancellation evidence.
 - `reserve/run.log` rejected a 33,593-token initial prompt and `reserve2/run.log`
   finished at 32,762 tokens without reaching reserve. Neither counts as reserve
-  evidence. `reserve3/run.log` is the passing response-reserve run.
+  evidence. `reserve3/run.log` is the earlier passing one-off run at `78e45e9`,
+  kept as history only.
 
 ## Not run or not approved
 
@@ -269,6 +291,8 @@ acceptance:
 - Native PTY Escape cancellation was not repeated; fake-native PTY covers the
   terminal interruption path and the real-native runtime scenario covers
   native cancellation and recovery.
+- Native response-reserve compaction did not complete at `83c2c7d`; it loops
+  between reserve pause and compaction. The gate is failed, not waived.
 - No human dogfood period was performed. Making Pax the default remains #55.
 - Existing ds4 session migration, HTTP proxying, rolling context paging,
   background execution, and concurrent native sessions remain out of scope.
