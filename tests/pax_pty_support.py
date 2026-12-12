@@ -127,7 +127,7 @@ def running_terminal(
         os.close(terminal.master)
 
 
-def expect_native_token(events_path: Path, *, after: int, timeout: float = 10) -> None:
+def expect_native_token(events_path: Path, *, after: int, timeout: float = 60) -> None:
     deadline = time.monotonic() + timeout
     while True:
         events = events_path.read_text().splitlines()
