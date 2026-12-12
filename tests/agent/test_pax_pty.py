@@ -67,6 +67,11 @@ if os.environ.get("DS4_PTY_FAKE") == "1":
 """
 
 
+def _active_session(home: Path) -> str:
+    save = max((home / "native" / "sessions").glob("*/save.json"), key=lambda path: path.stat().st_mtime)
+    return save.parent.name
+
+
 def test_pty_driver_strips_ansi_sequences_split_across_reads(tmp_path: Path) -> None:
     script = (
         "import os, time; "
@@ -171,7 +176,11 @@ def test_packaged_pax_pty_streams_cancels_and_exits(tmp_path: Path) -> None:
         terminal.expect_idle("ready", after=resumed_again)
 
         slow_start = len(terminal.transcript)
-        native_events = home / "native" / "sessions" / session_id / "events.jsonl"
+        # A resumed or cleared session can write to a different native session
+        # directory, so follow the newest events file instead of the first one.
+        native_events = max(
+            (home / "native" / "sessions").glob("*/events.jsonl"), key=lambda path: path.stat().st_mtime
+        )
         native_event_count = len(native_events.read_text().splitlines())
         terminal.send("slow\r")
         expect_native_token(native_events, after=native_event_count)
@@ -192,7 +201,7 @@ def test_packaged_pax_pty_streams_cancels_and_exits(tmp_path: Path) -> None:
         terminal.send("reload\r")
         reload_answer = terminal.expect("after reload", after=reload_answer_start)
         terminal.expect_idle("ready", after=reload_answer)
-        assert_coherent_records(home, session_id, "after reload", require_reused_load=True)
+        assert_coherent_records(home, _active_session(home), "after reload", require_reused_load=True)
         terminal.send("/exit\r")
         terminal.expect("Goodbye.")
         assert terminal.wait_exit() == 0
@@ -211,7 +220,7 @@ def test_packaged_pax_pty_streams_cancels_and_exits(tmp_path: Path) -> None:
         fresh.send("fresh\r")
         answer = fresh.expect("fresh answer", after=answer_start)
         fresh.expect_idle("ready", after=answer)
-        assert_coherent_records(home, session_id, "fresh answer", require_reused_load=True)
+        assert_coherent_records(home, _active_session(home), "fresh answer", require_reused_load=True)
         fresh.send("/exit\r")
         fresh.expect("Goodbye.")
         assert fresh.wait_exit() == 0
