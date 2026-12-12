@@ -194,7 +194,7 @@ Immediately before native work, confirm with `satyrn-agent`. Resolve the intende
 
 Use `Qwen3.8-27B-Q4_K_M.gguf`, `ctx=32768`, fixed sampling, and the documented commands. Save terminal logs, events, saves, and restore/replay artifacts outside git. A passing claim requires reserve-compaction evidence, fresh-process exact sampled-token replay, valid KV extension, missing/stale rebuild prefill, successful post-reload generation, and one terminal persistence record.
 
-Blocked on reserve compaction: at `83c2c7d` the maintained `reserve` scenario loops through 28 `ReserveReached` events and 27 reserve compactions without finishing the reply. Every other item in this step passed; the reserve gate must be fixed and rerun before #54 can be accepted.
+Blocked on reserve compaction: at `83c2c7d` the maintained `reserve` scenario looped through 28 `ReserveReached` events and 27 reserve compactions without finishing the reply. `b337b67` adds a no-progress guard and a portable regression test; the native reserve rerun is still outstanding. Every other item in this step passed, but #54 cannot be accepted until that rerun passes.
 
 - [x] **Step 4: Run the Bonsai regression**
 
