@@ -139,11 +139,21 @@ def running_terminal(
 def expect_native_token(events_path: Path, *, after: int, timeout: float = 60) -> None:
     deadline = time.monotonic() + timeout
     while True:
-        events = events_path.read_text().splitlines()
-        if any(json.loads(line)["kind"] == "Token" for line in events[after:]):
-            return
+        lines = events_path.read_text().splitlines()
+        seen: list[str] = []
+        for line in lines[after:]:
+            try:
+                kind = json.loads(line)["kind"]
+            except json.JSONDecodeError, KeyError, TypeError:
+                kind = "<partial>"
+            if kind == "Token":
+                return
+            seen.append(kind)
         if time.monotonic() >= deadline:
-            raise AssertionError("native engine did not start streaming")
+            raise AssertionError(
+                f"native engine did not start streaming: {len(lines)} events total, "
+                f"{len(seen)} after the marker, kinds tail {seen[-8:]}"
+            )
         time.sleep(0.01)
 
 
