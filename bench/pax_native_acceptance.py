@@ -116,13 +116,39 @@ async def compaction_cancel(runtime: AgentRuntime) -> None:
     await save_and_check(runtime, "post-cancellation recovery")
 
 
+RESERVE_FREE = 768
+
+
+async def seed_compacted_history(runtime: AgentRuntime) -> None:
+    """Create a small compacted history so the reserve prompt still fits.
+
+    A post-run home already contains the long prompt and cannot be rerun. Replaying
+    the whole cancellation scenario leaves too few tokens for the reserve prompt,
+    so seed a compact tail and compact it into a summary plus recent turns.
+    """
+    session_id = await runtime.new()
+    print("session", session_id, flush=True)
+    for marker in ("SEED_ONE_OK", "SEED_TWO_OK", "SEED_THREE_OK", "SEED_FOUR_OK"):
+        seeded = await runtime.run(f"Reply with only {marker}.")
+        require_marker(seeded.output, marker)
+    result = await runtime.compact()
+    used = len(runtime.model.session.transcript.tokens)
+    words = runtime.context_size - used - RESERVE_FREE
+    print("seeded", result.dropped, result.kept, result.generated_tokens, used, words, flush=True)
+    require(result.dropped > 0, "reserve seed compaction dropped no messages")
+    require(words > RESERVE_FREE, f"reserve seed left {used} tokens; the reserve prompt cannot fit")
+    await save_and_check(runtime, "reserve seed")
+
+
 async def reserve(runtime: AgentRuntime) -> None:
-    # Build the compacted, externally retained history from an empty home. A
-    # post-run home already contains the long prompt and cannot be rerun.
-    await compaction_cancel(runtime)
+    await seed_compacted_history(runtime)
     events: list[SessionEvent] = []
     runtime.model.session.on_event(events.append, kinds={"compaction_finished"})
-    prompt = "word " * 29320 + "\nReply with only NATIVE_RESERVE_OK."
+    words = runtime.context_size - len(runtime.model.session.transcript.tokens) - RESERVE_FREE
+    prompt = (
+        "word " * words
+        + "\nCount from one to one thousand, one number per line, then write NATIVE_RESERVE_OK on its own line."
+    )
     result = await runtime.run(prompt)
     print("reserve-events", [event.payload for event in events], flush=True)
     print("reserve-result", runtime.status, result.output, len(runtime.model.session.transcript.tokens), flush=True)
@@ -133,7 +159,10 @@ async def reserve(runtime: AgentRuntime) -> None:
         "response-reserve compaction did not complete",
     )
     require(runtime.status == "success", "response-reserve run did not succeed")
-    require_marker(result.output, "NATIVE_RESERVE_OK")
+    require(
+        isinstance(result.output, str) and "NATIVE_RESERVE_OK" in result.output,
+        "response-reserve output marker is missing",
+    )
     await save_and_check(runtime, "response reserve")
 
 
