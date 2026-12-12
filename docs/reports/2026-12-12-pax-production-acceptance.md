@@ -10,10 +10,11 @@ Native source: `e01984283296777e11aacfb2161dd1e65237e92b`
 ## Verdict
 
 Most #54 acceptance gates pass with Pax still experimental and opt-in. The
-**response-reserve compaction gate does not pass** at the final head: the
-maintained scenario loops between reserve pause and compaction until the
-three-hour cap. Everything else below passed at `83c2c7d`, but #54 is not
-accepted until that gate has a fix and a rerun.
+**response-reserve compaction gate failed at `83c2c7d`**: the maintained
+scenario looped between reserve pause and compaction until the three-hour cap.
+`b337b67` adds a no-progress guard with a portable regression test, but the
+native reserve run has not been repeated on that fix yet. #54 is not accepted
+until that rerun passes.
 
 The stock frontend remains the default. This is not a dogfood result or
 approval to change that default; #55 owns that decision.
@@ -257,10 +258,17 @@ Log: `/tmp/ds4-pax-native/reserve/run.log`; events:
 `/tmp/ds4-pax-native/reserve/home/sessions/5490ad7c30d744b8af15a821b3c267d7/events.jsonl`.
 
 The overflow here is one recent 28K-word user message, which compaction keeps
-verbatim, so summarizing older turns cannot make room. Two defects follow: the
-recovery does not detect that it freed no tokens, and it keeps resuming instead
-of failing with `ContextExhausted`. A no-progress guard in reserve recovery,
-with a portable regression test, is the smallest credible fix.
+verbatim, so summarizing older turns cannot make room. Two defects followed:
+recovery did not detect that it freed no room, and it kept resuming instead of
+failing with `ContextExhausted`.
+
+`b337b67` fixes both. `ReserveSettlement.recover` records the live capacity and
+position after each recovery and raises `ContextExhausted` when a later
+recovery returns to the same pair, because the resumed decode would pause
+again with no progress. `test_reserve_recovery_that_frees_no_room_fails_instead_of_looping`
+reproduces the old loop as a ten-second timeout and now passes in
+milliseconds. The existing zero-sampled-boundary test still passes because its
+position advances every cycle.
 
 That loop is the showstopper, not the speed: a 4,096-word prefill measured
 57 s on this host, so 28K words alone cannot explain three hours. Portable
@@ -299,8 +307,9 @@ acceptance:
 - Native PTY Escape cancellation was not repeated; fake-native PTY covers the
   terminal interruption path and the real-native runtime scenario covers
   native cancellation and recovery.
-- Native response-reserve compaction did not complete at `83c2c7d`; it loops
-  between reserve pause and compaction. The gate is failed, not waived.
+- Native response-reserve compaction did not complete at `83c2c7d`; it looped
+  between reserve pause and compaction. The loop has a portable fix and
+  regression test at `b337b67`, but the native rerun is still outstanding.
 - No human dogfood period was performed. Making Pax the default remains #55.
 - Existing ds4 session migration, HTTP proxying, rolling context paging,
   background execution, and concurrent native sessions remain out of scope.
