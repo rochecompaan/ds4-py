@@ -148,7 +148,14 @@ def assert_coherent_records(
     snapshot_path = session_dir / "steps" / record["run_id"] / "snapshots" / "0.json"
     snapshot = json.loads(snapshot_path.read_text())
     assert snapshot["state"] == "complete"
-    assert expected_text in json.dumps(snapshot["messages"])
+    response_texts = [
+        part["content"]
+        for message in snapshot["messages"]
+        if message.get("kind") == "response"
+        for part in message.get("parts", [])
+        if part.get("part_kind") == "text"
+    ]
+    assert any(expected_text in text for text in response_texts)
 
     if require_reused_load:
         events = [json.loads(line) for line in (session_dir / "events.jsonl").read_text().splitlines()]

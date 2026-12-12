@@ -159,7 +159,7 @@ def test_pax_native_commands_reload_and_persistence(live_lib: Path, tmp_path: Pa
         terminal.expect_idle("ready", after=ready)
 
         answer_start = len(terminal.transcript)
-        terminal.send("Reply with only native-command-ok.\r")
+        terminal.send("Reply with only native, command, ok, joined by hyphens.\r")
         answer = terminal.expect("native-command-ok", after=answer_start)
         terminal.expect_idle("ready", after=answer)
         [save] = (pax_home / "native" / "sessions").glob("*/save.json")
@@ -170,7 +170,7 @@ def test_pax_native_commands_reload_and_persistence(live_lib: Path, tmp_path: Pa
         reloaded = terminal.expect("Reloaded ds4", after=reload_start)
         terminal.expect_idle("ready", after=reloaded)
         reload_answer_start = len(terminal.transcript)
-        terminal.send("Reply with only native-reload-ok.\r")
+        terminal.send("Reply with only native, reload, ok, joined by hyphens.\r")
         reload_answer = terminal.expect("native-reload-ok", after=reload_answer_start)
         terminal.expect_idle("ready", after=reload_answer)
 
