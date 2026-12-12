@@ -183,7 +183,7 @@ def test_packaged_pax_pty_streams_cancels_and_exits(tmp_path: Path) -> None:
         )
         native_event_count = len(native_events.read_text().splitlines())
         terminal.send("slow\r")
-        expect_native_token(native_events, after=native_event_count)
+        expect_native_token(native_events, after=native_event_count, terminal=terminal)
         terminal.expect("Esc to interrupt", after=slow_start)
         terminal.send("\x1b")
         interrupted = terminal.expect("Interrupted.", after=slow_start)
