@@ -367,6 +367,42 @@ def test_reserve_uses_same_owner_without_pull_lock() -> None:
     assert kinds.count("assistant") == 1
 
 
+def test_reserve_recovery_that_frees_no_room_fails_instead_of_looping() -> None:
+    async def scenario() -> RecordingOwner:
+        stream_token = tokenize_rendered("x")[0]
+
+        def script(_prompt: Any, _generated: Any) -> Any:
+            return stream_token
+
+        with fake_engine(script=script) as engine:
+            session = engine.session()
+            model = make_model(session)
+
+            pinned: list[int] = []
+
+            async def hold_no_room(messages: list[ModelMessage], _request: ContextRequest) -> None:
+                if not pinned:
+                    pinned.append(model.binder.project_request(messages, bound=True) + 1)
+                ctx = pinned[0]
+                engine.config = replace(engine.config, ctx=ctx)
+                session._worker.call(lambda _engine, native: setattr(native, "_ctx", ctx)).result()
+
+            owner = RecordingOwner(model.binder, room=RoomResult(made_room=True), on_room=hold_no_room)
+            model.context_owner = owner
+
+            async def run() -> None:
+                async with model.request_stream([user()], None, ModelRequestParameters()) as stream:
+                    with pytest.raises(ContextExhausted):
+                        async for _ in stream:
+                            pass
+
+            await asyncio.wait_for(run(), timeout=10)
+            return owner
+
+    owner = asyncio.run(scenario())
+    assert [request.reason for request in owner.requests] == ["reserve", "reserve"]
+
+
 def test_reserve_verifies_exact_fit_even_when_owner_claims_success() -> None:
     async def scenario() -> None:
         with fake_engine(script=sequential_text("abc")) as engine:

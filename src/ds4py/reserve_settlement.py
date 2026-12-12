@@ -56,6 +56,7 @@ class ReserveSettlement:
         self._prefilled = 0
         self._cached = 0
         self._summary_tokens = 0
+        self._recovery_state: tuple[int, int] | None = None
 
     @property
     def prefilled(self) -> int:
@@ -82,12 +83,19 @@ class ReserveSettlement:
             # a fresh request would append a second assistant prefix.
             projected = len(self._session.transcript) if strict else self._binder.project_request(messages, bound=True)
             fits = self._binder.reserve_overflow(projected) <= 0
+            state = (self._session.ctx(), self._session.ctx_used)
         except BaseException:
             self.settle(event)
             raise
-        if not fits:
+        # Recovery that returns to the same capacity and projection will pause the
+        # resumed decode again, so fail instead of compacting in a loop. Compaction
+        # cannot shrink a single recent oversized message, which is exactly the
+        # state that used to repeat until the caller gave up.
+        stalled = state == self._recovery_state
+        if not fits or stalled:
             self.settle(event)
             raise ContextExhausted(self._exhausted_message(event.needed))
+        self._recovery_state = state
         event.resume(RESPONSE_RESERVE)
 
     def settle(self, event: ReserveReached) -> None:
