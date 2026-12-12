@@ -3,7 +3,7 @@
 import asyncio
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
@@ -23,7 +23,17 @@ from pydantic_ai_harness import AskUser, FileSystem
 from pydantic_ai_harness.step_persistence import StepPersistence
 from pydantic_ai_harness.step_persistence.conversations import SqliteSessionStore
 from pydantic_ai_pax import Session
-from pydantic_ai_pax.plugins import LoadedPlugin, PluginHost, SessionEnd, SessionStart, TurnEnd, TurnStart, load_plugin
+from pydantic_ai_pax.plugins import (
+    Command,
+    LoadedPlugin,
+    PluginHost,
+    SessionEnd,
+    SessionStart,
+    TurnEnd,
+    TurnStart,
+    load_plugin,
+)
+from pydantic_ai_pax.runtime.auxiliary_usage import usage_from_messages
 from pydantic_ai_pax.runtime.sessions import PersistencePlugin
 from pydantic_ai_pax.ui.prompt.interrupts import Interrupts
 from rich.console import Console
@@ -50,7 +60,11 @@ def _install_fake_engine(
 
 
 def _session_and_host(
-    project: Path, settings: DS4Settings, tmp_path: Path
+    project: Path,
+    settings: DS4Settings,
+    tmp_path: Path,
+    *,
+    interrupt: Callable[[], bool] | None = None,
 ) -> tuple[Session[None, str], PluginHost[None]]:
     session = Session(
         Agent(),
@@ -64,6 +78,7 @@ def _session_and_host(
         settings=settings.model_dump(mode="json"),
         conversation=session,
         workspace=lambda: project,
+        interrupt=interrupt or (lambda: False),
     )
     return session, host
 
@@ -92,6 +107,12 @@ def _load_plugin(
     assert sum(isinstance(item, StepPersistence) for item in session.plugins) == 2
     session.on_change = loaded.dispatch
     return loaded, runtime, persistence_capabilities
+
+
+def _command(loaded: LoadedPlugin[None], name: str) -> Command:
+    command = loaded.commands.get(name)
+    assert command is not None
+    return command
 
 
 async def _completed_turn(
@@ -140,7 +161,13 @@ def test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder(
     engine = fake_engine(script=scripted_rounds("plugin thought</think>plugin answer"), think=ThinkMode.LOW)
     opened: list[tuple[str, dict[str, object]]] = []
     _install_fake_engine(monkeypatch, engine, opened)
-    session, host = _session_and_host(project, settings, tmp_path)
+    interruptions: list[bool] = []
+    session, host = _session_and_host(
+        project,
+        settings,
+        tmp_path,
+        interrupt=lambda: interruptions.append(True) or True,
+    )
     runtimes: list[AgentRuntime] = []
 
     async def scenario() -> None:
@@ -172,6 +199,21 @@ def test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder(
         assert result.output == "plugin answer"
         assert runtime.status == "success"
         assert dump(runtime.messages) == dump(session.messages)
+        context = await _command(loaded, "context").run([])
+        assert f"Context: {runtime.model.session.ctx_used}/{runtime.context_size} tokens" in context
+        assert "Summary reserve:" in context
+        assert "Last compaction: none" in context
+        usage, _ = usage_from_messages(session.messages)
+        assert usage.requests == result.usage.requests == 1
+        assert usage.input_tokens == result.usage.input_tokens
+        assert usage.output_tokens == result.usage.output_tokens
+        engine_status = await _command(loaded, "engine").run([])
+        assert "Engine status: success" in engine_status
+        assert "Backend: cpu" in engine_status
+        assert "Model: " in engine_status
+        assert "f.gguf" in engine_status
+        assert await _command(loaded, "interrupt").run([]) == "Interruption requested"
+        assert interruptions == [True]
         store = session.step_store
         assert store is not None
         events = await store.list_events(run_id=result.run_id)
@@ -331,6 +373,68 @@ def test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle(
         engine.close()
 
 
+def test_packaged_plugin_compact_command_keeps_host_and_native_histories_coherent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    project = project_dir(tmp_path)
+    settings = DS4Settings(store_root=tmp_path / "native", interactive=False)
+    engine = fake_engine(
+        script=scripted_rounds("first answer", "recent answer", "durable state", "continued"),
+        think=ThinkMode.NONE,
+    )
+    _install_fake_engine(monkeypatch, engine, [])
+    session, host = _session_and_host(project, settings, tmp_path)
+    runtimes: list[AgentRuntime] = []
+
+    async def scenario() -> None:
+        loaded, runtime, _ = _load_plugin(session, host)
+        runtimes.append(runtime)
+        await loaded.dispatch(SessionStart(agent=runtime.components.agent))
+        compact = _command(loaded, "compact")
+        assert compact.live and compact.during_turn and compact.args_during_turn
+        assert await compact.run([]) == "Nothing to compact"
+        assert len(runtime.model.session.transcript.tokens) == 0
+        await _completed_turn(loaded, session, runtime, "x" * 14000)
+        await _completed_turn(loaded, session, runtime, "recent")
+        syncs: list[SessionEvent] = []
+        runtime.model.session.on_event(syncs.append, kinds={"Synced"})
+
+        original_tokens = runtime.model.session.transcript.tokens
+        assert await compact.run([]) == "Compacted 2 messages; kept 2 (13 generated tokens)"
+        assert dump(runtime.messages) == dump(session.messages)
+        compacted_tokens = runtime.model.session.transcript.tokens
+        assert len(compacted_tokens) < len(original_tokens)
+        context = await loaded.commands.get("context").run([])
+        assert f"Context: {len(compacted_tokens)}/{runtime.context_size} tokens" in context
+        assert (
+            f"Last compaction: compacted {len(original_tokens)} → {len(compacted_tokens)} tokens, 13 generated"
+            in context
+        )
+        assert len(syncs) == 1
+        replacement = syncs[0].payload["event"]
+        assert isinstance(replacement, Synced)
+        assert replacement.plan.reused + replacement.plan.to_prefill == len(compacted_tokens)
+        assert replacement.prefilled == replacement.plan.to_prefill
+        with pytest.raises(ValueError, match="Usage: /compact"):
+            await compact.run(["unexpected"])
+
+        continued = await _completed_turn(loaded, session, runtime, "continue")
+        assert continued.output == "continued"
+        assert runtime.model.session.transcript.tokens[: len(compacted_tokens)] == compacted_tokens
+        continuations = [event.payload["event"] for event in syncs[1:]]
+        assert all(isinstance(event, Synced) for event in continuations)
+        assert continuations
+        assert all(event.plan.kind == "extend" for event in continuations)
+        await loaded.dispatch(SessionEnd(reason="exit"))
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        for runtime in runtimes:
+            asyncio.run(runtime.close())
+        engine.close()
+
+
 def test_packaged_plugin_cancellation_reconciles_one_terminal_record(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -368,6 +472,8 @@ def test_packaged_plugin_cancellation_reconciles_one_terminal_record(
 
         operation = asyncio.create_task(interrupts.run(cancel_prompt()))
         assert await asyncio.to_thread(started.wait, 10)
+        with pytest.raises(EngineError, match="a run is already active"):
+            await _command(loaded, "compact").run([])
         assert interrupts.cancel()
         assert not await asyncio.wait_for(operation, timeout=5)
         await loaded.dispatch(TurnEnd(text="cancel", outcome="cancelled", error=asyncio.CancelledError()))
@@ -435,11 +541,17 @@ def test_plugin_discards_only_the_rejected_image_submission(monkeypatch: pytest.
 
         assert session.messages == accepted
         assert runtime.model.session.transcript.tokens == accepted_tokens
+        engine_status = await _command(loaded, "engine").run([])
+        assert "Engine status: error" in engine_status
+        assert "Last error: vision backend rejected the image" in engine_status
 
         await loaded.dispatch(TurnStart(text="after image"))
         after = await session.prompt("after image")
         await loaded.dispatch(TurnEnd(text="after image", outcome="completed", result=after))
         assert after.output == "after image"
+        engine_status = await _command(loaded, "engine").run([])
+        assert "Engine status: success" in engine_status
+        assert "Last error:" not in engine_status
         await loaded.dispatch(SessionEnd(reason="exit"))
 
     try:
