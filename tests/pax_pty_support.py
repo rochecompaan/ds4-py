@@ -129,7 +129,9 @@ def running_terminal(
         os.close(terminal.master)
 
 
-def expect_native_token(events_path: Path, *, after: int, timeout: float = 60) -> None:
+def expect_native_token(
+    events_path: Path, *, after: int, terminal: Terminal | None = None, timeout: float = 60
+) -> None:
     deadline = time.monotonic() + timeout
     while True:
         lines = events_path.read_text().splitlines()
@@ -143,9 +145,10 @@ def expect_native_token(events_path: Path, *, after: int, timeout: float = 60) -
                 return
             seen.append(kind)
         if time.monotonic() >= deadline:
+            screen = "" if terminal is None else f"\nscreen tail:\n{terminal.transcript[-4000:]}"
             raise AssertionError(
                 f"native engine did not start streaming: {len(lines)} events total, "
-                f"{len(seen)} after the marker, kinds tail {seen[-8:]}"
+                f"{len(seen)} after the marker, kinds tail {seen[-8:]}{screen}"
             )
         time.sleep(0.01)
 
