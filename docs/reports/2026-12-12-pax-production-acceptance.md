@@ -2,7 +2,8 @@
 
 Date: 2026-12-12
 Issue: #54
-Code under native acceptance: `78e45e9f02c92098254afa66af2af862f470a21d`
+Code under final native PTY acceptance: `def2b1da724c78a6d43e15b1647cc55d6b6e0a77`
+Code under earlier headless native acceptance: `78e45e9f02c92098254afa66af2af862f470a21d`
 Base: `859afe5` (`feat/pax-experimental-frontend`)
 Native source: `e01984283296777e11aacfb2161dd1e65237e92b`
 
@@ -14,8 +15,8 @@ that default; #55 owns that decision.
 
 Fake-native packaged-session and real-PTY tests cover terminal behavior. Native
 runs below separately cover inference, tools, persistence, replay, compaction,
-and cancellation. A fake-engine PTY pass is not presented as native terminal
-acceptance.
+cancellation, commands, and plugin reload. Fake-engine and real-native PTY
+evidence are identified separately.
 
 ## Reproducible identity
 
@@ -28,9 +29,9 @@ acceptance.
 | `libds4.so` | 76,742,408 bytes; SHA-256 `7c2f26476064a53faa0994773d0ef0d9ae3ae12603f4c69fac9f3276ca027663` |
 | `ds4.h` | SHA-256 `ad2cbeb9d00fc34178bd495b0c2060725959319d7ae918c1b408bb4441dcf45b` |
 | `ds4_kvstore.h` | SHA-256 `e6d0e2836385285718436d89292d1052099b7cc9a2c8a1c79d3d59e214d81c3b` |
-| Qwen model | `/home/roche/projects/satyrn/models/Qwen3.8-27B-Q4_K_M.gguf`; 16,810,714,464 bytes; mtime 2026-11-09T21:48:43+02:00 |
-| Bonsai model | `/home/roche/projects/satyrn/models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`; 6,232,818,944 bytes; mtime 2026-12-01T09:15:43+02:00 |
-| Context | 32,768 tokens for both native live tests and all Qwen replay/compaction checks |
+| Qwen model | `/home/roche/projects/satyrn/models/Qwen3.8-27B-Q4_K_M.gguf`; 16,810,714,464 bytes; SHA-256 `f5f1dd8920d417aac2718b0bda3403da274301efdd6760b4f0f4b864ff2ad57d`; mtime 2026-11-09T21:48:43+02:00 |
+| Bonsai model | `/home/roche/projects/satyrn/models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`; 6,232,818,944 bytes; SHA-256 `e0fc5f3d47b9c926d52677d303b19df356a2376614b3e1cb9973865fc04ca431`; mtime 2026-12-01T09:15:43+02:00 |
+| Context | Qwen 32,768 tokens; final Bonsai PTY regression 16,384 tokens; earlier Bonsai headless regression 32,768 tokens |
 | Sampling | Temperature 0 and seed 1 for replay; the live test passes `--seed 1` |
 
 The manifest is `/tmp/ds4-pax-production-qwen/libds4.abi.json`. Its recorded
@@ -44,12 +45,15 @@ The new tests exercise the installed plugin and real Pax boundaries:
   text and thinking, native tools, rejected images, `/new`, `/clear`, valid
   resume, truncated rewind, foreground fork, cancellation, and one terminal
   recorder/snapshot.
-- `tests/agent/test_pax_terminal.py`: the real `ds4py --ui pax` launcher and Pax
-  terminal through a PTY, with test-child-only fake-native injection. Covers
-  startup, tools, commands, cancellation, `/compact`, reload, and cleanup after
-  terminal assertion failure.
-- `tests/agent/test_pax_commands.py`: context, engine, usage, active-turn
-  interruption, compaction synchronization, and commit-failure recovery.
+- `tests/agent/test_pax_pty.py` and `tests/pax_pty_support.py`: the real
+  `ds4py --ui pax` launcher and Pax terminal through a PTY, with
+  test-child-only fake-native injection. Covers startup, tools, commands,
+  `/new`, `/clear`, resume, compaction, Escape cancellation, fresh-process
+  continuation, reload, persistence, and cleanup after terminal assertion
+  failure.
+- `tests/agent/test_pax_plugin.py` and `src/ds4py/pax_status.py`: context,
+  engine, usage, active-turn interruption, compaction synchronization, live
+  transcript token counts, and commit-failure recovery.
 - `tests/agent/test_pax_launcher.py`: opt-in launch, configuration, supported
   options, and error handling.
 
@@ -87,31 +91,62 @@ The build log is `/tmp/ds4-pax-production-qwen/native-build-e019-fresh.log`.
 reported that `e0198428` is not a tested header pin; acceptance used the exact
 recorded hashes above rather than treating that warning as a pass by itself.
 
-Run from the Python worktree in `devenv shell`:
+Run from the Python worktree in `devenv shell`. These commands reproduce the
+headless tools/persistence rows by selecting that test explicitly:
 
 ```bash
 DS4_LIB=/tmp/ds4-pax-production-qwen/libds4.so \
 DS4_TEST_MODEL=/home/roche/projects/satyrn/models/Qwen3.8-27B-Q4_K_M.gguf \
 DS4_TEST_CTX=32768 DS4_TEST_TOKENS=1024 DS4_TEST_TIMEOUT=900 \
-uv run --frozen --extra agent pytest -q -rs tests/live/test_pax_native.py \
+uv run --frozen --extra agent pytest -q -rs \
+  tests/live/test_pax_native.py::test_pax_native_tools_and_persistence \
   --basetemp=/tmp/ds4-pax-production-qwen/live-qwen-final-78e45e9
 
 DS4_LIB=/tmp/ds4-pax-production-qwen/libds4.so \
 DS4_TEST_MODEL=/home/roche/projects/satyrn/models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf \
-DS4_TEST_CTX=32768 DS4_TEST_TOKENS=1024 DS4_TEST_TIMEOUT=900 \
-uv run --frozen --extra agent pytest -q -rs tests/live/test_pax_native.py \
-  --basetemp=/tmp/ds4-pax-production-bonsai/live-78e45e9
+DS4_TEST_CTX=16384 DS4_TEST_TOKENS=1024 DS4_TEST_TIMEOUT=900 \
+uv run --frozen --extra agent pytest -q -rs \
+  tests/live/test_pax_native.py::test_pax_native_tools_and_persistence \
+  --basetemp=/tmp/ds4-pax-production-bonsai/live-16k-final
 ```
 
 | Run | Result | Native event evidence | Artifacts |
 | --- | --- | --- | --- |
-| Qwen 3.8, 32K | `1 passed in 530.55s` | 282 `Token`, 202 thinking and 67 text `TextDelta` events; 199 thinking and 4 text Pax part deltas; real write/read round trip; nonempty KV; save record 4,182 tokens | `live-qwen-final-78e45e9/test_pax_native_tools_and_pers0/` |
+| Qwen 3.8, 32K | `1 passed in 530.55s` | 282 `Token`, 202 thinking and 67 text `TextDelta` events; 199 thinking and 4 text Pax part deltas; real write/read round trip; nonempty KV; save record 4,182 tokens | `/tmp/ds4-pax-production-qwen/live-qwen-final-78e45e9/test_pax_native_tools_and_pers0/` |
 | Bonsai, 32K | `1 passed in 174.53s` | 265 `Token`, 185 thinking and 67 text `TextDelta` events; 182 thinking and 4 text Pax part deltas; real write/read round trip; nonempty KV; save record 4,163 tokens | `/tmp/ds4-pax-production-bonsai/live-78e45e9/test_pax_native_tools_and_pers0/` |
 
 Each artifact directory contains `pax.stdout`, `pax.stderr`, `pax-home`, and
-`workspace/pax-native-output.txt`. The persisted snapshots contain both the
+`workspace/pax-native.txt`. The persisted snapshots contain both the
 `write_file` call and its `ToolReturnPart`, followed by `read_file` and its
 return. The tests no longer look for the stock frontend's `tool_effects` file.
+
+The final real-native PTY runs used `def2b1d` and exercised `/context`,
+`/usage`, `/engine`, plugin reload, and post-reload generation:
+
+```bash
+DS4_LIB=/tmp/ds4-pax-production-qwen/libds4.so \
+DS4_TEST_MODEL=/home/roche/projects/satyrn/models/Qwen3.8-27B-Q4_K_M.gguf \
+DS4_TEST_CTX=32768 DS4_TEST_TOKENS=1024 DS4_TEST_TIMEOUT=900 \
+uv run --frozen --extra agent pytest -q -rs \
+  tests/live/test_pax_native.py::test_pax_native_commands_reload_and_persistence \
+  --basetemp=/tmp/ds4-pax-production-qwen/live-qwen-r3-def2b1d
+
+DS4_LIB=/tmp/ds4-pax-production-qwen/libds4.so \
+DS4_TEST_MODEL=/home/roche/projects/satyrn/models/Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf \
+DS4_TEST_CTX=16384 DS4_TEST_TOKENS=1024 DS4_TEST_TIMEOUT=900 \
+uv run --frozen --extra agent pytest -q -rs \
+  tests/live/test_pax_native.py::test_pax_native_commands_reload_and_persistence \
+  --basetemp=/tmp/ds4-pax-production-bonsai/live-r3-def2b1d
+```
+
+| Run | Result | Native and persistence evidence | Artifacts |
+| --- | --- | --- | --- |
+| Qwen 3.8, 32K | `1 passed in 223.63s` | Initial `rebuild` prefill 4,272; post-reload `extend` reused 4,398; save 4,463 tokens; two runs each have one `run_completed`; Pax messages exactly equal the complete native snapshot | `/tmp/ds4-pax-production-qwen/live-qwen-r3-def2b1d/test_pax_native_commands_reloa0/` |
+| Bonsai, 16K | `1 passed in 172.45s` | Initial `rebuild` prefill 4,271; post-reload `extend` reused 4,447; save 4,513 tokens; two runs each have one `run_completed`; Pax messages exactly equal the complete native snapshot | `/tmp/ds4-pax-production-bonsai/live-r3-def2b1d/test_pax_native_commands_reloa0/` |
+
+Both snapshots contain assistant text responses `native-command-ok` and
+`native-reload-ok`. Each artifact directory retains `pax-native-pty.raw`, the
+Pax SQLite store, native events, KV payload, save record, and step snapshots.
 
 ## Fresh-process resume and deterministic replay
 
@@ -161,16 +196,18 @@ internally valid stale test.
 
 ## Native compaction and cancellation
 
-The final manual/threshold/cancellation run used
-`/tmp/ds4-pax-production-qwen/native_compaction_cancel.py` with the same model,
-library, backend, 32K context, temperature 0, and seed 1:
+The final manual/threshold/cancellation evidence came from the scenario now
+maintained in `bench/pax_native_acceptance.py`, with the same model, library,
+backend, 32K context, temperature 0, and seed 1. Rerun it from the repository
+root:
 
 ```bash
-cd /tmp/ds4-pax-production-qwen/workspace
-DS4PY_HOME=/tmp/ds4-pax-production-qwen/compaction-run9/home \
-uv run --project /home/roche/projects/satyrn/ds4-py/.worktrees/pax-production-acceptance \
-  --frozen --extra agent python \
-  /tmp/ds4-pax-production-qwen/native_compaction_cancel.py
+DS4PY_HOME=/tmp/ds4-pax-native/compaction-cancel/home \
+uv run --frozen --extra agent python bench/pax_native_acceptance.py \
+  compaction-cancel --non-interactive \
+  --model /home/roche/projects/satyrn/models/Qwen3.8-27B-Q4_K_M.gguf \
+  --lib /tmp/ds4-pax-production-qwen/libds4.so --backend cuda \
+  --ctx 32768 --tokens 1024 --temp 0 --seed 1
 ```
 
 Results in `/tmp/ds4-pax-production-qwen/compaction-run9/run.log`:
@@ -187,15 +224,18 @@ Results in `/tmp/ds4-pax-production-qwen/compaction-run9/run.log`:
    `AgentRuntime.status == "interrupted"`.
 6. `AFTER_CANCEL_OK` succeeded. The final coherent save contained 2,693 tokens.
 
-Response-reserve compaction was tested separately with
-`/tmp/ds4-pax-production-qwen/native_reserve.py` and a 29,320-word prompt:
+Response-reserve evidence came from the scenario now maintained as `reserve`,
+using a 29,320-word prompt. The maintained scenario first runs
+`compaction-cancel` in a new session to create the controlled pre-reserve
+history. Use a fresh output home, not a previous run's post-reserve state:
 
 ```bash
-cd /tmp/ds4-pax-production-qwen/workspace
-DS4PY_HOME=/tmp/ds4-pax-production-qwen/reserve3/home \
-uv run --project /home/roche/projects/satyrn/ds4-py/.worktrees/pax-production-acceptance \
-  --frozen --extra agent python \
-  /tmp/ds4-pax-production-qwen/native_reserve.py
+DS4PY_HOME=/tmp/ds4-pax-native/reserve/home \
+uv run --frozen --extra agent python bench/pax_native_acceptance.py \
+  reserve --non-interactive \
+  --model /home/roche/projects/satyrn/models/Qwen3.8-27B-Q4_K_M.gguf \
+  --lib /tmp/ds4-pax-production-qwen/libds4.so --backend cuda \
+  --ctx 32768 --tokens 1024 --temp 0 --seed 1
 ```
 
 Decoding reached the native reserve boundary, emitted
@@ -226,10 +266,11 @@ acceptance:
 
 - No inference-quality or bakeoff benchmark was run; native acceptance is not a
   quality comparison.
-- No native interactive PTY session was used. PTY conformance is fake-native;
-  live native coverage is headless or directly through `AgentRuntime`.
+- Native PTY Escape cancellation was not repeated; fake-native PTY covers the
+  terminal interruption path and the real-native runtime scenario covers
+  native cancellation and recovery.
 - No human dogfood period was performed. Making Pax the default remains #55.
 - Existing ds4 session migration, HTTP proxying, rolling context paging,
   background execution, and concurrent native sessions remain out of scope.
-- Bonsai is a live tools/persistence regression only; the replay, compaction,
-  and cancellation matrix above was run with Qwen.
+- Bonsai covers live tools/persistence and native PTY commands/reload; the
+  replay, compaction, and cancellation matrix above was run with Qwen.

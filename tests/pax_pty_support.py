@@ -145,8 +145,9 @@ def assert_coherent_records(
     record = json.loads((session_dir / "save.json").read_text())
     assert record["session_id"] == session_id
     assert record["tokens"] > 0
-    snapshot_path = session_dir / "steps" / record["run_id"] / "snapshots" / "0.json"
-    snapshot = json.loads(snapshot_path.read_text())
+    snapshot_paths = tuple((session_dir / "steps" / record["run_id"] / "snapshots").glob("*.json"))
+    assert len(snapshot_paths) == 1
+    snapshot = json.loads(snapshot_paths[0].read_text())
     assert snapshot["state"] == "complete"
     response_texts = [
         part["content"]

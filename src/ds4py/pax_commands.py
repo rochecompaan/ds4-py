@@ -83,7 +83,7 @@ def native_commands(
         ),
         Command(
             name="engine",
-            description="Show native engine status and the latest error",
+            description="Show native engine status and the latest turn error",
             handler=engine,
             during_turn=True,
         ),

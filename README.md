@@ -86,10 +86,10 @@ The ds4 plugin adds these commands:
 - `/interrupt` cancels the active turn. It is unavailable between turns; Escape
   remains the normal keyboard interruption.
 - `/engine` shows the model, backend, context size, runtime status, and latest
-  engine error.
+  turn error.
 
 Use Pax's built-in `/usage` for native input, cache-read, output, and summary
-token counts. The status segment also reports ds4 context and activity. Use
+token counts. The ds4 status segment reports native context use. Use
 `/plugins reload ds4` after changing its configuration: Pax closes the old
 runtime and rebuilds the agent with the new native capabilities.
 
