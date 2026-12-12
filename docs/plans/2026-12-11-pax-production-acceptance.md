@@ -79,36 +79,36 @@ git commit -m "test(pax): cover packaged session lifecycle"
 ### Task 2: Real PTY Conformance and Plugin Reload
 
 **Files:**
-- Create: `tests/agent/pax_pty_support.py`
-- Create: `tests/agent/test_pax_terminal.py`
+- Create: `tests/pax_pty_support.py`
+- Create: `tests/agent/test_pax_pty.py`
 
 **Interfaces:**
 - Consumes: the installed `ds4py --ui pax` launcher and real Pax child process.
-- Produces: `install_fake_engine()` for a test-child `sitecustomize`; a PTY driver with `expect()`, `send()`, and guaranteed cleanup; terminal and reload regressions.
+- Produces: a test-child `sitecustomize` fake; a PTY driver with `expect()`, `send()`, and guaranteed cleanup; terminal and reload regressions.
 
 - [x] **Step 1: Write the failing real-terminal test**
 
-Create deterministic prompt responses for text/thinking, `write_file`/`read_file`, `/new`, `/clear`, `/resume`, slow cancellation, and a prompt after `/plugins reload ds4`. Inject the fake only in the child by generating a temporary `sitecustomize.py` that imports `pax_pty_support.install_fake_engine`. Use the actual launcher and isolated `DS4_PAX_HOME`. Assert terminal markers, created file contents, interrupted/ready reconciliation, reload success, a post-reload response, and fresh-process resume. Inspect host and ds4 terminal records for one coherent outcome.
+Create deterministic prompt responses for text/thinking, `write_file`/`read_file`, `/new`, `/clear`, `/resume`, slow cancellation, and a prompt after `/plugins reload ds4`. Inject the fake only in the child by generating a temporary `sitecustomize.py` containing the test-only fake from `tests/agent/test_pax_pty.py`. Use the actual launcher and isolated `DS4_PAX_HOME`. Assert terminal markers, created file contents, interrupted/ready reconciliation, reload success, a post-reload response, and fresh-process resume. Inspect host and ds4 terminal records for one coherent outcome.
 
 - [x] **Step 2: Add a cleanup negative control and run RED**
 
 Make one expectation fail deliberately in a focused development run. Assert that the driver writes the raw transcript, terminates, and reaps the child. Remove the deliberate failure, then run:
 
 ```bash
-devenv shell -- uv run --frozen --extra agent pytest -q tests/agent/test_pax_terminal.py
+devenv shell -- uv run --frozen --extra agent pytest -q tests/agent/test_pax_pty.py
 ```
 
 Expected: FAIL before the support exists; no live `pax` or Python child remains after either outcome.
 
 - [x] **Step 3: Implement test-only fake injection and the PTY driver**
 
-Port only the spike's deterministic model behavior and PTY mechanics. Do not change production composition. Keep ANSI handling incremental, bound every wait, avoid fixed sleeps as readiness checks, and always close the master fd.
+Port only the spike's deterministic model behavior and PTY mechanics. Do not change production composition. Strip terminal control sequences while retaining raw output, bound every wait, avoid fixed sleeps as readiness checks, and always close the master fd.
 
 - [x] **Step 4: Run terminal and launcher tests GREEN**
 
 ```bash
 devenv shell -- uv run --frozen --extra agent pytest -q \
-  tests/agent/test_pax_terminal.py tests/agent/test_pax_launcher.py \
+  tests/agent/test_pax_pty.py tests/agent/test_pax_launcher.py \
   tests/agent/test_pax_plugin.py
 ```
 
@@ -117,7 +117,7 @@ Expected: PASS with real plugin reload and one recorder after the next prompt.
 - [x] **Step 5: Commit terminal conformance**
 
 ```bash
-git add tests/agent/pax_pty_support.py tests/agent/test_pax_terminal.py
+git add tests/pax_pty_support.py tests/agent/test_pax_pty.py
 git commit -m "test(pax): add real terminal conformance"
 ```
 
@@ -127,8 +127,8 @@ git commit -m "test(pax): add real terminal conformance"
 - Create: `src/ds4py/pax_status.py`
 - Create: `src/ds4py/pax_commands.py`
 - Modify: `src/ds4py/pax_plugin.py`
-- Create: `tests/agent/test_pax_commands.py`
-- Modify: `tests/agent/test_pax_terminal.py`
+- Create: `tests/agent/test_pax_plugin.py`
+- Modify: `tests/agent/test_pax_pty.py`
 
 **Interfaces:**
 - Consumes: `AgentRuntime`, `Conversation`, `PluginHost.interrupt()`, `SessionEvent`, and Pax `Command`/`StatusSegment`.
@@ -141,7 +141,7 @@ Cover native context counts and sync plan, engine identity/status/error, no-op a
 - [x] **Step 2: Run command tests RED**
 
 ```bash
-devenv shell -- uv run --frozen --extra agent pytest -q tests/agent/test_pax_commands.py
+devenv shell -- uv run --frozen --extra agent pytest -q tests/agent/test_pax_plugin.py
 ```
 
 Expected: FAIL because the adapters and plugin command/status contributions do not exist.
@@ -154,8 +154,8 @@ Subscribe to existing runtime events, keep synchronous status work cheap, and un
 
 ```bash
 devenv shell -- uv run --frozen --extra agent pytest -q \
-  tests/agent/test_pax_commands.py tests/agent/test_pax_plugin.py \
-  tests/agent/test_pax_terminal.py tests/agent/test_context_commands.py \
+  tests/agent/test_pax_plugin.py \
+  tests/agent/test_pax_pty.py tests/agent/test_context_commands.py \
   tests/agent/test_compaction_integration.py tests/agent/test_tui_commands.py
 ```
 
@@ -165,7 +165,7 @@ Expected: PASS, with unchanged stock frontend behavior.
 
 ```bash
 git add src/ds4py/pax_status.py src/ds4py/pax_commands.py src/ds4py/pax_plugin.py \
-  tests/agent/test_pax_commands.py tests/agent/test_pax_terminal.py
+  tests/agent/test_pax_plugin.py tests/agent/test_pax_pty.py
 git commit -m "feat(pax): expose native commands and status"
 ```
 
@@ -175,10 +175,11 @@ git commit -m "feat(pax): expose native commands and status"
 - Modify: `docs/development.md`
 - Create: `docs/reports/2026-12-12-pax-production-acceptance.md`
 - Modify: `docs/specs/2026-12-05-pax-integration-design.md`
-- Reuse: `bench/restore_check.py`, `bench/restore_plan.py`, and existing native inspection tools; add a new parser only if those tools cannot inspect a required artifact.
+- Reuse: `bench/restore_check.py`, `bench/restore_plan.py`, and existing native inspection tools.
+- Create: `bench/pax_native_acceptance.py` for the compaction, cancellation, and reserve scenarios.
 
 **Interfaces:**
-- Consumes: a fresh native build, Qwen 3.8 at 32768 context, Bonsai at 32768 context, and Pax-generated save/event artifacts.
+- Consumes: a fresh native build, Qwen 3.8 at 32768 context, Bonsai at 16384 context, and Pax-generated save/event artifacts.
 - Produces: reproducible commands and concise native evidence, including exact replay and KV provenance.
 
 - [x] **Step 1: Document the native protocol before running it**
@@ -195,7 +196,7 @@ Use `Qwen3.8-27B-Q4_K_M.gguf`, `ctx=32768`, fixed sampling, and the documented c
 
 - [x] **Step 4: Run the Bonsai regression**
 
-Use `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`, `ctx=32768`, and the same applicable protocol. Record any unsupported model-specific case explicitly rather than silently skipping it.
+Use `Ternary-Bonsai-2.5-27B-PTQ1_0-mtp.gguf`, `ctx=16384`, and the same applicable protocol. Record any unsupported model-specific case explicitly rather than silently skipping it.
 
 - [x] **Step 5: Write the report and update the lifecycle matrix**
 
@@ -205,7 +206,7 @@ Record commands, identities, hardware, results, artifact locations, failures, an
 
 ```bash
 git add docs/development.md docs/reports/2026-12-12-pax-production-acceptance.md \
-  docs/specs/2026-12-05-pax-integration-design.md
+  docs/specs/2026-12-05-pax-integration-design.md bench/pax_native_acceptance.py
 git commit -m "docs(pax): record production acceptance"
 ```
 

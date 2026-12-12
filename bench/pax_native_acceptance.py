@@ -16,7 +16,6 @@ if TYPE_CHECKING:
     from ds4py.engine.lifecycle import SessionEvent
     from ds4py.runtime import AgentRuntime
 
-SESSION_ID = "d33a8fc8-8b8c-4641-b469-acd38b2c9c92"
 MODES = {"compaction-cancel", "reserve"}
 
 
@@ -29,8 +28,14 @@ def require(condition: object, message: str) -> None:
         raise AssertionError(message)
 
 
+def require_marker(output: object, marker: str) -> None:
+    if not isinstance(output, str):
+        raise TypeError(f"expected text output {marker}, got {type(output).__name__}")
+    require(output.strip() == marker, f"expected output {marker}, got {output!r}")
+
+
 async def save_and_check(runtime: AgentRuntime, label: str) -> None:
-    session_dir = runtime.store.session_dir(SESSION_ID)
+    session_dir = runtime.store.session_dir(runtime.session_id)
     record = await runtime.save()
     snapshots = FileStepStore(session_dir / "steps")
     snapshot = await snapshots.latest_snapshot(run_id=record.run_id)
@@ -42,12 +47,16 @@ async def save_and_check(runtime: AgentRuntime, label: str) -> None:
 
 
 async def compaction_cancel(runtime: AgentRuntime) -> None:
-    events: list[SessionEvent] = []
-    runtime.model.session.on_event(events.append)
-    await runtime.switch(SESSION_ID)
+    session_id = await runtime.new()
+    print("session", session_id, flush=True)
+    for marker in ("SEED_ONE_OK", "SEED_TWO_OK", "SEED_THREE_OK"):
+        seeded = await runtime.run(f"Reply with only {marker}.")
+        require_marker(seeded.output, marker)
 
     before = await runtime.run("Reply with only BEFORE_COMPACTION_OK.")
     print("before", runtime.status, before.output, flush=True)
+    require(runtime.status == "success", "pre-compaction run did not succeed")
+    require_marker(before.output, "BEFORE_COMPACTION_OK")
     old_tokens = len(runtime.model.session.transcript.tokens)
     result = await runtime.compact()
     new_tokens = len(runtime.model.session.transcript.tokens)
@@ -59,6 +68,8 @@ async def compaction_cancel(runtime: AgentRuntime) -> None:
     continued = await runtime.run("Reply with only CONTINUED_AFTER_COMPACTION_OK.")
     require(bool(runtime.model.session.transcript.tokens), "native transcript is empty after continuation")
     print("continued", runtime.status, continued.output, flush=True)
+    require(runtime.status == "success", "post-compaction continuation did not succeed")
+    require_marker(continued.output, "CONTINUED_AFTER_COMPACTION_OK")
 
     automatic: list[SessionEvent] = []
     runtime.model.session.on_event(automatic.append, kinds={"compaction_finished"})
@@ -81,6 +92,9 @@ async def compaction_cancel(runtime: AgentRuntime) -> None:
         ),
         "automatic compaction did not complete",
     )
+    require(runtime.status == "success", "automatic compaction follow-up did not succeed")
+    require_marker(automatic_result.output, "AUTO_COMPACTION_OK")
+    require_marker(followup_result.output, "AFTER_THRESHOLD_COMPACTION_OK")
     await save_and_check(runtime, "automatic threshold compaction")
 
     task = asyncio.create_task(runtime.run("Count from one to one thousand."))
@@ -97,13 +111,17 @@ async def compaction_cancel(runtime: AgentRuntime) -> None:
 
     recovered = await runtime.run("Reply with only AFTER_CANCEL_OK.")
     print("recovered", runtime.status, recovered.output, flush=True)
+    require(runtime.status == "success", "post-cancellation recovery did not succeed")
+    require_marker(recovered.output, "AFTER_CANCEL_OK")
     await save_and_check(runtime, "post-cancellation recovery")
 
 
 async def reserve(runtime: AgentRuntime) -> None:
+    # Build the compacted, externally retained history from an empty home. A
+    # post-run home already contains the long prompt and cannot be rerun.
+    await compaction_cancel(runtime)
     events: list[SessionEvent] = []
     runtime.model.session.on_event(events.append, kinds={"compaction_finished"})
-    await runtime.switch(SESSION_ID)
     prompt = "word " * 29320 + "\nReply with only NATIVE_RESERVE_OK."
     result = await runtime.run(prompt)
     print("reserve-events", [event.payload for event in events], flush=True)
@@ -114,6 +132,8 @@ async def reserve(runtime: AgentRuntime) -> None:
         ),
         "response-reserve compaction did not complete",
     )
+    require(runtime.status == "success", "response-reserve run did not succeed")
+    require_marker(result.output, "NATIVE_RESERVE_OK")
     await save_and_check(runtime, "response reserve")
 
 
