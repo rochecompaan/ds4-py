@@ -197,3 +197,4 @@ def test_pax_native_commands_reload_and_persistence(live_lib: Path, tmp_path: Pa
         terminal.send("/exit\r")
         terminal.expect("Goodbye.")
         assert terminal.wait_exit(timeout=60) == 0
+        (tmp_path / "pax-native-pty.raw").write_bytes(terminal.raw)
