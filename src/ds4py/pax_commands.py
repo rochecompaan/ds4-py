@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING
 
 from pydantic_ai_pax.plugins import Command
 
+from ds4py.errors import EngineError
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
@@ -27,7 +29,13 @@ def native_commands(
     async def compact(args: list[str]) -> str:
         if args:
             raise ValueError("Usage: /compact")
-        result = await runtime.compact()
+        try:
+            result = await runtime.compact()
+        except EngineError:
+            raise
+        except BaseException:
+            await runtime.adopt_host_conversation(conversation.conversation_id, conversation.messages)
+            raise
         if not result.dropped:
             return "Nothing to compact"
         try:
@@ -46,7 +54,7 @@ def native_commands(
     def interrupt_turn(args: list[str]) -> str:
         if args:
             raise ValueError("Usage: /interrupt")
-        return "Interruption requested" if interrupt() else "No running turn or command"
+        return "Interruption requested" if interrupt() else "No running turn"
 
     def engine(args: list[str]) -> str:
         if args:
@@ -59,8 +67,6 @@ def native_commands(
             description="Compact the current history with the native ds4 engine",
             handler=compact,
             live=True,
-            during_turn=True,
-            args_during_turn=True,
         ),
         Command(
             name="context",
@@ -70,7 +76,7 @@ def native_commands(
         ),
         Command(
             name="interrupt",
-            description="Cancel the running turn or command",
+            description="Cancel the running turn",
             handler=interrupt_turn,
             available=turn_active,
             during_turn=True,

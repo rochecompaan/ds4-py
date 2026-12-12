@@ -22,7 +22,10 @@ class DS4Status:
         self._last_compaction = "none"
         self._last_error: str | None = None
         self._turn_active = False
-        self._unsubscribe: Callable[[], None] | None = runtime.on_event(self.handle_event)
+        self._unsubscribe: Callable[[], None] | None = runtime.on_event(
+            self.handle_event,
+            kinds={"Synced", "compacted", "compaction_finished", "run_end", "session_start"},
+        )
 
     @property
     def turn_active(self) -> bool:
@@ -50,10 +53,12 @@ class DS4Status:
             self._last_compaction = str(event.payload.get("outcome", "unknown"))
         elif event.kind == "run_end":
             error = event.payload.get("error")
-            self._last_error = None if error is None else str(error)
+            error_text = None if error is None else str(error)
+            self._last_error = error_text or None
         elif event.kind == "session_start":
             self._last_sync = "none"
             self._last_compaction = "none"
+            self._last_error = None
 
     def segment(self) -> str:
         used = len(self._runtime.model.session.transcript)
@@ -62,10 +67,8 @@ class DS4Status:
     def context_report(self) -> str:
         used = len(self._runtime.model.session.transcript)
         total = self._runtime.context_size
-        reserve = self._runtime.components.compactor.summary_reserve()
         return (
             f"Context: {used}/{total} tokens ({used / total:.1%})\n"
-            f"Summary reserve: {reserve} tokens\n"
             f"Last sync: {self._last_sync}\n"
             f"Last compaction: {self._last_compaction}"
         )
