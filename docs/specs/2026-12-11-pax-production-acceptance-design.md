@@ -2,7 +2,7 @@
 
 Date: 2026-12-11
 Issue: #54
-Status: Approved implementation direction; native evidence pending
+Status: Implemented; [native and conformance acceptance evidence](../reports/2026-12-12-pax-production-acceptance.md) recorded
 
 ## Intent
 

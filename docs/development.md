@@ -70,6 +70,33 @@ unzip -l dist/*.whl
 actionlint .github/workflows/ci.yml
 ```
 
+## Pax native acceptance
+
+The portable suite excludes live model tests. The opt-in Pax live test starts
+`ds4py --ui pax --non-interactive` in a disposable workspace, performs real
+`write_file` and `read_file` calls, and checks the native KV payload and
+persisted tool round trip. It trusts only that disposable workspace.
+
+Build or select a native library with its sibling `libds4.abi.json`, then run:
+
+```bash
+mkdir -p /tmp/ds4-pax-native
+DS4_LIB=/absolute/path/libds4.so \
+DS4_TEST_MODEL=/absolute/path/Qwen3.8-27B-Q4_K_M.gguf \
+DS4_TEST_CTX=32768 \
+DS4_TEST_TOKENS=1024 \
+DS4_TEST_TIMEOUT=900 \
+uv run --frozen --extra agent pytest -q -rs tests/live/test_pax_native.py \
+  --basetemp=/tmp/ds4-pax-native/qwen
+```
+
+Change `DS4_TEST_MODEL` and the `--basetemp` path for a Bonsai regression. The
+test reads the backend from the manifest and writes `pax.stdout` and
+`pax.stderr` beside the model output and save artifacts. Coordinate GPU access
+before running it. This is headless native acceptance, not native terminal
+acceptance or an inference-quality benchmark; the maintained PTY conformance
+suite uses a fake native engine.
+
 ## Model tool-call formats
 
 ds4-py owns the tool-call format for each model family: DSML, GLM, Qwen, and Hermes. Each format includes a parser in `src/ds4py/engine/tool_syntax/`, a tool prompt block, and history rendering. These parts depend on the chat template and token transcript that ds4-py already drives. Downstream agents set model policy, such as sampling and decode controls, but do not ship tool-call parsers.
