@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from pydantic_ai_pax.config.settings_store import SettingsStore
 
 from ds4py.abi.manifest import Manifest, manifest_path
 
@@ -36,6 +37,8 @@ def test_pax_native_tools_and_persistence(live_lib: Path, tmp_path: Path) -> Non
     workspace.mkdir()
     pax_home = tmp_path / "pax-home"
     backend = Manifest.read(manifest_path(live_lib)).backend
+    settings = SettingsStore(pax_home / "config" / "pydantic-ai-pax" / "config.db")
+    settings.set_workspace_trust(workspace, trusted=True)
     env = os.environ.copy()
     env.update({"DS4_PAX_HOME": str(pax_home), "HOME": str(home)})
     command = [
@@ -91,11 +94,12 @@ def test_pax_native_tools_and_persistence(live_lib: Path, tmp_path: Path) -> Non
     assert record["payload_bytes"] > 0
     assert (records[0].parent / "session.kv").stat().st_size > 0
 
-    effects = [
-        json.loads(line)
-        for path in (native_home / "sessions").glob("*/steps/*/tool_effects.jsonl")
-        for line in path.read_text().splitlines()
-        if line.strip()
-    ]
-    completed = {effect["tool_name"] for effect in effects if effect["status"] == "completed"}
-    assert {"write_file", "read_file"} <= completed
+    snapshot_path = records[0].parent / "steps" / record["run_id"] / "snapshots" / "0.json"
+    snapshot = json.loads(snapshot_path.read_text())
+    assert snapshot["state"] == "complete"
+    parts = [part for message in snapshot["messages"] for part in message["parts"]]
+    calls = {part["tool_call_id"]: part["tool_name"] for part in parts if part["part_kind"] == "tool-call"}
+    returns = {part["tool_call_id"] for part in parts if part["part_kind"] == "tool-return"}
+    selected = {call_id for call_id, name in calls.items() if name in {"write_file", "read_file"}}
+    assert {calls[call_id] for call_id in selected} == {"write_file", "read_file"}
+    assert selected <= returns
