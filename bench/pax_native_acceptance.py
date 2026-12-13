@@ -119,7 +119,7 @@ async def compaction_cancel(runtime: AgentRuntime) -> None:
 RESERVE_FREE = 768
 # The reserve reply must outlast the room left for it and still fit the turn
 # budget after recovery, so this scenario uses a wider budget than 1024.
-RESERVE_COUNT = 600
+RESERVE_COUNT = 400
 
 
 async def seed_compacted_history(runtime: AgentRuntime) -> None:
