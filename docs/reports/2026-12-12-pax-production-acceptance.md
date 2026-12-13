@@ -9,12 +9,11 @@ Native source: `e01984283296777e11aacfb2161dd1e65237e92b`
 
 ## Verdict
 
-Most #54 acceptance gates pass with Pax still experimental and opt-in. The
-**response-reserve compaction gate failed at `83c2c7d`**: the maintained
-scenario looped between reserve pause and compaction until the three-hour cap.
-`b337b67` adds a no-progress guard with a portable regression test, but the
-native reserve run has not been repeated on that fix yet. #54 is not accepted
-until that rerun passes.
+All #54 acceptance gates pass at `bafb0c6`, with Pax still experimental and
+opt-in. The response-reserve compaction gate failed at `83c2c7d` by looping
+until its cap; `b337b67` fixed the loop, and the rebuilt scenario passes
+natively: one `ReserveReached`, one `compaction_finished(reason="reserve",
+outcome="compacted")`, status success, and the output marker present.
 
 The stock frontend remains the default. This is not a dogfood result or
 approval to change that default; #55 owns that decision.
@@ -214,8 +213,14 @@ uv run --frozen --extra agent python bench/pax_native_acceptance.py \
   compaction-cancel --non-interactive \
   --model /home/roche/projects/satyrn/models/Qwen3.8-27B-Q4_K_M.gguf \
   --lib /tmp/ds4-pax-production-qwen/libds4.so --backend cuda \
-  --ctx 32768 --tokens 1024 --temp 0 --seed 1
+  --ctx 32768 --tokens 2048 --temp 0 --seed 1
 ```
+
+The scenario seeds a compacted history, then adds about 3,700 tokens of recent
+turns that reserve compaction can drop, and finally sends a prompt sized to
+leave 768 tokens of room with a 400-number reply. The reply must outlast the
+room left for it and still fit the turn budget, which is why this mode uses
+2048 tokens.
 
 Results in `/tmp/ds4-pax-native/compaction-cancel/run.log`:
 
@@ -270,15 +275,26 @@ reproduces the old loop as a ten-second timeout and now passes in
 milliseconds. The existing zero-sampled-boundary test still passes because its
 position advances every cycle.
 
-That loop is the showstopper, not the speed: a 4,096-word prefill measured
-57 s on this host, so 28K words alone cannot explain three hours. Portable
-fake-engine tests still cover reserve resume, success, interruption, and error,
-so the defect is native-only and needs its own engine fix and regression test.
+That loop was the showstopper, not the speed: a 4,096-word prefill measured
+57 s on this host, so 28K words alone cannot explain three hours.
 
-An earlier one-off reserve run at `78e45e9` did complete with
-`compaction_finished(reason="reserve", outcome="compacted")` and a
-32,526-token save. That result is history, not current evidence: the maintained
-scenario cannot reproduce it, so this gate is not accepted for #54.
+The rebuilt scenario closes the gap. `a670020` gives recovery about 3,700
+droppable tokens so a reserve compaction can actually free room; `bafb0c6`
+fits the reply inside the turn budget. The passing run at `bafb0c6` finished in
+75 minutes:
+
+- 1 `ReserveReached`, then 1 `compaction_finished(reason="reserve",
+  outcome="compacted")`.
+- Status `success`, 400 counted numbers, and `NATIVE_RESERVE_OK` in the output.
+- 1,828 decoded tokens and 316 summary tokens; the save restored at 29,845
+  tokens.
+- Log: `/tmp/ds4-pax-native/reserve5/run.log`; events:
+  `/tmp/ds4-pax-native/reserve5/home/sessions/e27ebd4044e747bda51392fb04d617e1/events.jsonl`.
+
+Two earlier attempts on the fix are retained. `reserve2` (20:19) proved the
+loop was gone with one reserve compaction, but its reply exceeded the
+1024-token budget. `reserve4` (21:54) repeated that with a 2048 budget and
+needed 2,251 tokens. Both failed on scenario sizing, not on reserve recovery.
 
 ## Discarded harness attempts and native-source failure
 
@@ -307,9 +323,8 @@ acceptance:
 - Native PTY Escape cancellation was not repeated; fake-native PTY covers the
   terminal interruption path and the real-native runtime scenario covers
   native cancellation and recovery.
-- Native response-reserve compaction did not complete at `83c2c7d`; it looped
-  between reserve pause and compaction. The loop has a portable fix and
-  regression test at `b337b67`, but the native rerun is still outstanding.
+- The failing reserve run at `83c2c7d` remains in this report as the defect
+  evidence. Its replacement passes at `bafb0c6`.
 - No human dogfood period was performed. Making Pax the default remains #55.
 - Existing ds4 session migration, HTTP proxying, rolling context paging,
   background execution, and concurrent native sessions remain out of scope.
