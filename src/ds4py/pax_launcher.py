@@ -24,7 +24,7 @@ def _home() -> Path:
     configured = os.environ.get("DS4_PAX_HOME")
     if configured is not None and configured != "":
         return Path(configured).expanduser().resolve()
-    cache = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache")))
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     return (cache / "ds4py" / "pax").expanduser().resolve()
 
 

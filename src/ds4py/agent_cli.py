@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import sys
 from contextlib import contextmanager, nullcontext
+from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -249,6 +250,10 @@ async def _run_tui(
 def _run_pax(args: argparse.Namespace, *, extension: AgentExtension | None) -> int:
     if extension is not None:
         raise Ds4pyError("--ui pax does not support agent extensions")
+    # Check before the import: pax_launcher imports the optional package itself,
+    # so importing it first would raise ModuleNotFoundError instead of Ds4pyError.
+    if find_spec("pydantic_ai_pax") is None:
+        raise Ds4pyError("pydantic-ai-pax not found; install ds4py with the agent extra")
     from ds4py.pax_launcher import run_pax
 
     return run_pax(args)

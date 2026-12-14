@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from pydantic_ai_pax.config.settings_store import SettingsStore
 
-from ds4py import ThinkMode, cli
+from ds4py import ThinkMode, cli, pax_launcher
 
 
 def _settings_store(home: Path) -> SettingsStore:
@@ -216,14 +216,24 @@ def test_pax_ui_does_not_execute_pax_from_path(monkeypatch: pytest.MonkeyPatch, 
     assert (tmp_path / "executable.txt").read_text() == str(tmp_path / "bin" / "python")
 
 
-def test_pax_ui_reports_a_missing_pax_package(
+def test_pax_ui_reports_a_missing_pax_package_without_importing_it(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setenv("DS4_PAX_HOME", str(tmp_path / "pax-home"))
-    monkeypatch.setattr("ds4py.pax_launcher.find_spec", lambda name: None)
+    monkeypatch.setattr("ds4py.agent_cli.find_spec", lambda name: None)
+    # The guard must run before the import, so a blocked module proves the order.
+    monkeypatch.setitem(sys.modules, "ds4py.pax_launcher", None)
 
     assert cli.main(["--ui", "pax"]) == 1
     assert "pydantic-ai-pax not found" in capsys.readouterr().err
+
+
+def test_pax_home_ignores_an_empty_cache_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("DS4_PAX_HOME", raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", "")
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    assert pax_launcher._home() == tmp_path / ".cache" / "ds4py" / "pax"
 
 
 def test_pax_ui_returns_the_child_exit_status(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
