@@ -44,9 +44,9 @@
 - Consumes: existing `agent_cli.parser()` and `agent_cli.main()` contracts.
 - Produces: `DS4Settings`, a Pydantic model containing native engine/runtime settings; `run_pax(args: argparse.Namespace) -> int`; and Pax declaration factory `ds4py.pax_plugin:DS4Plugin` for Task 2.
 
-- [ ] **Step 1: Write launcher behavior tests** (superseded: the launcher now starts `python -m ds4py.pax_entrypoint` with a fake child interpreter, not a temporary `pax` executable)
+- [ ] **Step 1: Write launcher behavior tests**
 
-Use a real temporary executable named `pax` to record argv/environment, and call the public `ds4py.cli.main()` boundary. Cover an interactive launch, a noninteractive prompt, engine-setting propagation, isolated XDG paths, safe saved settings, the packaged plugin factory, rejection of `--trace`/`--prefix-file`/rolling context, missing `pax`, and child exit-status propagation. Pre-seed unsafe naming/code-mode settings so the test proves they are overwritten. Existing `test_agent_cli_interactive_constructs_and_runs_tui` proves the omitted-`--ui` default.
+Replace the child interpreter so the real `python -m ds4py.pax_entrypoint` argv and environment can be recorded, and call the public `ds4py.cli.main()` boundary. Cover an interactive launch, a noninteractive prompt, engine-setting propagation, isolated XDG paths, safe saved settings, the packaged plugin factory, rejection of `--trace`/`--prefix-file`/rolling-context options, a missing `pydantic-ai-pax` package, and child exit-status propagation. Pre-seed unsafe naming/code-mode settings so the test proves they are overwritten. Existing `test_agent_cli_interactive_constructs_and_runs_tui` proves the omitted-`--ui` default.
 
 - [ ] **Step 2: Run the launcher tests and verify RED**
 
@@ -58,7 +58,7 @@ Expected: FAIL because `--ui` is not recognized; no production launcher exists.
 
 - [ ] **Step 3: Implement the CLI selector, settings, and launcher**
 
-Add `--ui {stock,pax}` with default `stock`. Dispatch Pax before opening the stock runtime. Map supported engine, sampling, tool-profile, request-limit, read-only, trust, system, and prompt options into `DS4Settings`; reject stock-only options. Save `PluginSettings(id="ds4", factory="ds4py.pax_plugin:DS4Plugin", ...)`, force safe settings, and run `python -m ds4py.pax_entrypoint` with the child interpreter, without a shell, using `--minimal -x ds4 -m ds4:current`. Do not add `PYTHONPATH` or copy a plugin.
+Add `--ui {stock,pax}` with default `stock`. Dispatch Pax before opening the stock runtime. Map supported engine, sampling, tool-profile, request-limit, read-only, system, and prompt options into `DS4Settings`; reject `--trust-project-settings` with the other stock-only options. Save `PluginSettings(id="ds4", factory="ds4py.pax_plugin:DS4Plugin", ...)`, force safe settings, and run `python -m ds4py.pax_entrypoint` with the child interpreter, without a shell, using `--minimal -x ds4 -m ds4:current`. Do not add `PYTHONPATH` or copy a plugin.
 
 - [ ] **Step 4: Run focused CLI tests and verify GREEN**
 
