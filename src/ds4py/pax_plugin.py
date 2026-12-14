@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import suppress
+import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING, override
 
@@ -163,14 +163,20 @@ class DS4Plugin(Plugin[DS4Settings]):
     @override
     async def on_turn_end(self, event: TurnEnd) -> None:
         try:
+            repair_error: BaseException | None = None
             if event.outcome in ("failed", "cancelled"):
-                # Best effort: a failed repair must not skip hosted finalization,
-                # or the runtime stays busy and later turns are rejected.
-                with suppress(Exception):
+                try:
                     await self._discard_rejected_image(event.error, cancelled=event.outcome == "cancelled")
+                except (OSError, sqlite3.Error) as error:
+                    # The repair must not skip hosted finalization, but a silent
+                    # failure would leave the rejected image in Pax history. End
+                    # the turn first, then surface the repair error.
+                    repair_error = error
             await self.runtime.end_hosted_turn(outcome=event.outcome, error=event.error)
             if event.outcome == "completed" and self.runtime.messages:
                 await self.runtime.save()
+            if repair_error is not None:
+                raise repair_error
         finally:
             self._turn_messages = None
 

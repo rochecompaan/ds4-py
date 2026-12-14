@@ -2,6 +2,7 @@
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic_ai import Agent
@@ -18,7 +19,7 @@ from test_runtime import dump, fake_engine, project_dir, scripted_rounds
 
 import ds4py
 from ds4py import ThinkMode
-from ds4py.errors import EngineError
+from ds4py.errors import EngineError, VisionUnsupported
 from ds4py.pax_plugin import DS4Plugin, DS4Settings
 from ds4py.runtime import AgentRuntime
 
@@ -138,6 +139,59 @@ def test_plugin_resets_native_state_when_the_pax_conversation_changes(
         second = await session.prompt("second")
         await loaded.dispatch(TurnEnd(text="second", outcome="completed", result=second))
         assert second.output == "second answer"
+        await loaded.dispatch(SessionEnd(reason="exit"))
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        for runtime in runtimes:
+            asyncio.run(runtime.close())
+        engine.close()
+
+
+def test_plugin_surfaces_a_failed_image_repair_after_ending_the_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A failed Pax write must end the turn and surface the error, not keep a poisoned head silently."""
+    project = project_dir(tmp_path)
+    settings = DS4Settings(store_root=tmp_path / "native", interactive=False)
+    engine = fake_engine(
+        script=scripted_rounds("before thought</think>before image", "after thought</think>after image"),
+        think=ThinkMode.HIGH,
+    )
+    _install_fake_engine(monkeypatch, engine, [])
+    session, host = _session_and_host(project, settings, tmp_path)
+    runtimes: list[AgentRuntime] = []
+
+    async def scenario() -> None:
+        loaded, runtime, _ = _load_plugin(session, host)
+        runtimes.append(runtime)
+        await loaded.dispatch(SessionStart(agent=runtime.components.agent))
+
+        await loaded.dispatch(TurnStart(text="before image"))
+        before = await session.prompt("before image")
+        await loaded.dispatch(TurnEnd(text="before image", outcome="completed", result=before))
+
+        await loaded.dispatch(TurnStart(text="look"))
+        with pytest.raises(VisionUnsupported) as rejection:
+            await session.prompt("look", images=[BinaryContent(data=b"png", media_type="image/png")])
+        original = session.commit_messages
+
+        async def failing_commit(messages: Any) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(session, "commit_messages", failing_commit)
+        with pytest.raises(OSError, match="disk full"):
+            await loaded.dispatch(TurnEnd(text="look", outcome="failed", error=rejection.value))
+        monkeypatch.setattr(session, "commit_messages", original)
+
+        # The surfaced error told the user the head is still poisoned; admission
+        # succeeded (no "another run is active"), and the next repair clears it.
+        await loaded.dispatch(TurnStart(text="after image"))
+        with pytest.raises(VisionUnsupported) as still_broken:
+            await session.prompt("after image")
+        await loaded.dispatch(TurnEnd(text="after image", outcome="failed", error=still_broken.value))
+
         await loaded.dispatch(SessionEnd(reason="exit"))
 
     try:
