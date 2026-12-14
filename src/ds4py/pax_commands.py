@@ -32,19 +32,23 @@ def native_commands(
         try:
             result = await runtime.compact()
         except EngineError:
+            # EngineError cannot follow a native rewrite: rejection and pre-commit
+            # summary failures leave the binder and messages untouched, so the live
+            # runtime still matches Pax. Every other failure re-adopts the Pax head
+            # because that is no longer true.
             raise
         except BaseException:
             await runtime.adopt_host_conversation(conversation.conversation_id, conversation.messages)
             raise
         if not result.dropped:
-            return "Nothing to compact"
+            return result.describe()
         try:
             await conversation.commit_messages(list(runtime.messages))
         except BaseException:
             await runtime.adopt_host_conversation(conversation.conversation_id, conversation.messages)
             raise
         await runtime.save()
-        return f"Compacted {result.dropped} messages; kept {result.kept} ({result.generated_tokens} generated tokens)"
+        return result.describe()
 
     def context(args: list[str]) -> str:
         if args:

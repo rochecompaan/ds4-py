@@ -6,6 +6,11 @@ Code under final native acceptance: `bafb0c6` (response reserve) and
 `83c2c7d7b65ef8ebe725f601eae54d7ff8706564` (every other gate)
 Code under the failing reserve baseline: `83c2c7d7b65ef8ebe725f601eae54d7ff8706564`
 Code under earlier headless native acceptance: `78e45e9f02c92098254afa66af2af862f470a21d`
+
+Those revisions predate the branch rebase onto `db0845f` and are not
+reachable from a ref. Their content is preserved at this PR's head
+`832e8a7`, except that `def2b1d` differs from the head in production code only
+by the `/engine` description string (`src/ds4py/pax_commands.py:86`).
 Base: `db0845f` (`feat/pax-experimental-frontend`)
 Native source: `e01984283296777e11aacfb2161dd1e65237e92b`
 
@@ -215,14 +220,8 @@ uv run --frozen --extra agent python bench/pax_native_acceptance.py \
   compaction-cancel --non-interactive \
   --model /home/roche/projects/satyrn/models/Qwen3.8-27B-Q4_K_M.gguf \
   --lib /tmp/ds4-pax-production-qwen/libds4.so --backend cuda \
-  --ctx 32768 --tokens 2048 --temp 0 --seed 1
+  --ctx 32768 --tokens 1024 --temp 0 --seed 1
 ```
-
-The scenario seeds a compacted history, then adds about 3,700 tokens of recent
-turns that reserve compaction can drop, and finally sends a prompt sized to
-leave 768 tokens of room with a 400-number reply. The reply must outlast the
-room left for it and still fit the turn budget, which is why this mode uses
-2048 tokens.
 
 Results in `/tmp/ds4-pax-native/compaction-cancel/run.log`:
 
@@ -243,8 +242,11 @@ The scenario starts a new session and asserts every response marker and
 
 Response-reserve evidence comes from the scenario now maintained as `reserve`.
 It starts a new session, compacts a short seed into a summary plus recent
-turns, then sends a prompt sized to leave only `RESERVE_FREE` (768) tokens of
-context, followed by a long in-flight reply. Use a fresh output home:
+turns, then adds about 3,700 tokens of recent turns that reserve compaction can
+drop, and finally sends a prompt sized to leave only `RESERVE_FREE` (768)
+tokens of context. The reply must outlast the room left for it and still fit
+the turn budget, which is why this mode uses 2048 tokens. Use a fresh output
+home:
 
 ```bash
 DS4PY_HOME=/tmp/ds4-pax-native/reserve/home \

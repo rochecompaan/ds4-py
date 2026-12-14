@@ -153,10 +153,7 @@ def install_builtin_commands(
 
     async def compact(*args: str) -> str:
         no_args(args, "/compact")
-        result = await runtime.compact()
-        if not result.dropped:
-            return "Nothing to compact"
-        return f"Compacted {result.dropped} messages; kept {result.kept} ({result.generated_tokens} generated tokens)"
+        return (await runtime.compact()).describe()
 
     async def switch(*args: str) -> str:
         if len(args) != 1:

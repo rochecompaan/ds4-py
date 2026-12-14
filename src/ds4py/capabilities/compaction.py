@@ -46,6 +46,12 @@ class CompactionResult:
     kept: int
     generated_tokens: int
 
+    def describe(self) -> str:
+        """The user-facing result shared by the stock and Pax frontends."""
+        if not self.dropped:
+            return "Nothing to compact"
+        return f"Compacted {self.dropped} messages; kept {self.kept} ({self.generated_tokens} generated tokens)"
+
 
 class LLMCompaction(ContextStrategy):
     """Automatic and manual compaction share one ordered, in-place commit."""
