@@ -58,7 +58,7 @@ Expected: FAIL because `--ui` is not recognized; no production launcher exists.
 
 - [ ] **Step 3: Implement the CLI selector, settings, and launcher**
 
-Add `--ui {stock,pax}` with default `stock`. Dispatch Pax before opening the stock runtime. Map supported engine, sampling, tool-profile, request-limit, read-only, trust, system, and prompt options into `DS4Settings`; reject stock-only options. Save `PluginSettings(id="ds4", factory="ds4py.pax_plugin:DS4Plugin", ...)`, force safe settings, and run the resolved `pax` executable without a shell using `--minimal -x ds4 -m ds4:current`. Do not add `PYTHONPATH` or copy a plugin.
+Add `--ui {stock,pax}` with default `stock`. Dispatch Pax before opening the stock runtime. Map supported engine, sampling, tool-profile, request-limit, read-only, trust, system, and prompt options into `DS4Settings`; reject stock-only options. Save `PluginSettings(id="ds4", factory="ds4py.pax_plugin:DS4Plugin", ...)`, force safe settings, and run `python -m ds4py.pax_entrypoint` with the child interpreter, without a shell, using `--minimal -x ds4 -m ds4:current`. Do not add `PYTHONPATH` or copy a plugin.
 
 - [ ] **Step 4: Run focused CLI tests and verify GREEN**
 
