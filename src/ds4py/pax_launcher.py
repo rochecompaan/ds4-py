@@ -58,7 +58,12 @@ def _settings_from_args(args: argparse.Namespace, home: Path) -> DS4Settings:
 def _validate_options(args: argparse.Namespace) -> None:
     if (args.prompt is not None or args.prompt_file is not None) and not args.non_interactive:
         raise Ds4pyError("--prompt and --prompt-file require --non-interactive with --ui pax")
-    for name, option in (("trace", "--trace"), ("prefix_file", "--prefix-file")):
+    for name, option in (
+        ("trace", "--trace"),
+        ("prefix_file", "--prefix-file"),
+        ("context_token_budget", "--context-token-budget"),
+        ("context_trim_to", "--context-trim-to"),
+    ):
         if getattr(args, name) is not None:
             raise Ds4pyError(f"{option} is not supported with --ui pax")
     if args.trust_project_settings:
