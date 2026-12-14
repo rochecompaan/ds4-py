@@ -44,7 +44,7 @@
 - Consumes: existing `agent_cli.parser()` and `agent_cli.main()` contracts.
 - Produces: `DS4Settings`, a Pydantic model containing native engine/runtime settings; `run_pax(args: argparse.Namespace) -> int`; and Pax declaration factory `ds4py.pax_plugin:DS4Plugin` for Task 2.
 
-- [ ] **Step 1: Write launcher behavior tests**
+- [ ] **Step 1: Write launcher behavior tests** (superseded: the launcher now starts `python -m ds4py.pax_entrypoint` with a fake child interpreter, not a temporary `pax` executable)
 
 Use a real temporary executable named `pax` to record argv/environment, and call the public `ds4py.cli.main()` boundary. Cover an interactive launch, a noninteractive prompt, engine-setting propagation, isolated XDG paths, safe saved settings, the packaged plugin factory, rejection of `--trace`/`--prefix-file`/rolling context, missing `pax`, and child exit-status propagation. Pre-seed unsafe naming/code-mode settings so the test proves they are overwritten. Existing `test_agent_cli_interactive_constructs_and_runs_tui` proves the omitted-`--ui` default.
 
