@@ -325,10 +325,6 @@ acceptance:
 - `compaction-run*` directories before run 9 contain temporary harness API and
   prompt-sizing failures. They did not expose a native regression. Run 9 is the
   passing manual/threshold/cancellation evidence.
-- `reserve/run.log` rejected a 33,593-token initial prompt and `reserve2/run.log`
-  finished at 32,762 tokens without reaching reserve. Neither counts as reserve
-  evidence. `reserve3/run.log` is the earlier passing one-off run at `78e45e9`,
-  kept as history only.
 
 ## Not run or not approved
 
