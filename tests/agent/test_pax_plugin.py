@@ -78,6 +78,33 @@ def _load_plugin(
     return loaded, runtime, persistence_capabilities
 
 
+def test_hosted_capabilities_are_the_stock_list_without_stock_only_items(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Pax must not silently gain capabilities that only the stock TUI owns."""
+    project = project_dir(tmp_path)
+    settings = DS4Settings(store_root=tmp_path / "native", interactive=False)
+    engine = fake_engine(script=scripted_rounds("ok"), think=ThinkMode.LOW)
+    _install_fake_engine(monkeypatch, engine, [])
+    session, host = _session_and_host(project, settings, tmp_path)
+    _loaded, runtime, _ = _load_plugin(session, host)
+    try:
+        stock = [type(item).__name__ for item in runtime.components.components]
+        hosted = [type(item).__name__ for item in runtime.components.hosted_components]
+        assert set(hosted) <= set(stock)
+        assert set(stock) - set(hosted) == {
+            "DS4FileSystem",
+            "Shell",
+            "DS4ShellJobs",
+            "Skills",
+            "ToolOutputLimits",
+            "Instrumentation",
+        }
+    finally:
+        asyncio.run(runtime.close())
+        engine.close()
+
+
 def test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
