@@ -109,7 +109,6 @@ def test_pax_native_tools_and_persistence(live_lib: Path, tmp_path: Path) -> Non
 
 
 @pytest.mark.live
-@pytest.mark.skipif(os.name != "posix", reason="a POSIX pseudo-terminal is required")
 @pytest.mark.skipif(
     sys.platform == "darwin",
     reason="the macOS PTY harness discards post-resume input and reload output; Linux covers this path",
