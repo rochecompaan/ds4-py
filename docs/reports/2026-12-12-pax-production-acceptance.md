@@ -2,29 +2,34 @@
 
 Date: 2026-12-12
 Issue: #54
-Code under final native acceptance: `bafb0c6` (response reserve) and
-`83c2c7d7b65ef8ebe725f601eae54d7ff8706564` (every other gate)
-Code under the failing reserve baseline: `83c2c7d7b65ef8ebe725f601eae54d7ff8706564`
-Code under earlier headless native acceptance: `78e45e9f02c92098254afa66af2af862f470a21d`
+Code under native acceptance:
 
-Each gate is tied to the revision it was measured on, and its section names
-the same revision. Those revisions predate the branch rebase onto `db0845f` and
-are not reachable from a ref.
+| Gate | Measured revision |
+| --- | --- |
+| Qwen 3.8 and Bonsai 32K headless tools and persistence | `78e45e9` |
+| Fresh-process resume and deterministic replay | `78e45e9` |
+| Native PTY commands and reload | `def2b1d` |
+| Native compaction and cancellation | `83c2c7d` |
+| Bonsai 16K headless tools and persistence | `83c2c7d` |
+| Failing response-reserve baseline | `83c2c7d` |
+| Passing response reserve | `bafb0c6` |
 
-Later fixes on the stack changed production code after those runs: launcher
-Ctrl-C and signal forwarding, the extension context-manager lifetime, the
-hosted capability rule, and the shared `CompactionResult.describe()` text.
-None touch the native gates recorded here; rerun the gates to extend the
+These revisions predate the branch rebase onto `db0845f` and are not reachable
+from a ref. The acceptance evidence applies only to the gate and revision named
+in each row.
+
+Later fixes on the stack changed production code after these runs. The native
+evidence here does not cover those later changes. Rerun the gates to extend the
 evidence to a later head.
 Base: `db0845f` (`feat/pax-experimental-frontend`)
 Native source: `e01984283296777e11aacfb2161dd1e65237e92b`
 
 ## Verdict
 
-All #54 acceptance gates pass at `bafb0c6`, with Pax still experimental and
-opt-in. The response-reserve compaction gate failed at `83c2c7d` by looping
-until its cap; `b337b67` fixed the loop, and the rebuilt scenario passes
-natively: one `ReserveReached`, one `compaction_finished(reason="reserve",
+The recorded #54 acceptance gates pass at the revisions listed above, with Pax
+still experimental and opt-in. The response-reserve compaction gate failed at
+`83c2c7d` by looping until its cap; `b337b67` fixed the loop, and the rebuilt
+scenario passes natively: one `ReserveReached`, one `compaction_finished(reason="reserve",
 outcome="compacted")`, status success, and the output marker present.
 
 The stock frontend remains the default. This is not a dogfood result or
