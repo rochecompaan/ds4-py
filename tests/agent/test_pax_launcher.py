@@ -3,6 +3,7 @@
 import importlib
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -23,9 +24,14 @@ def _install_fake_python(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
         f"""#!{sys.executable}
 import json
 import os
+import signal
 import sys
 from pathlib import Path
+import subprocess
 
+signal_number = os.environ.get("PAX_PROBE_SIGNAL")
+if signal_number:
+    os.kill(os.getpid(), int(signal_number))
 root = Path(os.environ["PAX_PROBE_ROOT"])
 (root / "argv.json").write_text(json.dumps(sys.argv[1:]))
 (root / "executable.txt").write_text(sys.argv[0])
@@ -228,12 +234,67 @@ def test_pax_ui_reports_a_missing_pax_package_without_importing_it(
     assert "pydantic-ai-pax not found" in capsys.readouterr().err
 
 
-def test_pax_home_ignores_an_empty_cache_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("cache_home", ["", "relative-cache"])
+def test_pax_home_ignores_a_relative_or_empty_cache_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cache_home: str
+) -> None:
     monkeypatch.delenv("DS4_PAX_HOME", raising=False)
-    monkeypatch.setenv("XDG_CACHE_HOME", "")
+    monkeypatch.setenv("XDG_CACHE_HOME", cache_home)
     monkeypatch.setenv("HOME", str(tmp_path))
 
     assert pax_launcher._home() == tmp_path / ".cache" / "ds4py" / "pax"
+
+
+def test_pax_ui_reports_a_signalled_child_as_128_plus_the_signal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    monkeypatch.setenv("PAX_PROBE_SIGNAL", "9")
+
+    assert cli.main(["--ui", "pax"]) == 137
+
+
+def test_pax_ui_shuts_down_the_child_without_a_traceback_on_ctrl_c(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    waits: list[float | None] = []
+
+    class FakeChild:
+        def wait(self, timeout: float | None = None) -> int:
+            waits.append(timeout)
+            if len(waits) == 1:
+                raise KeyboardInterrupt
+            return 130
+
+    monkeypatch.setattr(pax_launcher.subprocess, "Popen", lambda *args, **kwargs: FakeChild())
+
+    assert cli.main(["--ui", "pax"]) == 130
+    assert len(waits) == 2
+    assert waits[0] is None
+    assert waits[1] == pax_launcher.INTERRUPT_GRACE
+
+
+def test_pax_ui_terminates_a_child_that_ignores_the_interrupt(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    calls: list[str] = []
+
+    class StubbornChild:
+        def wait(self, timeout: float | None = None) -> int:
+            calls.append("wait")
+            if len(calls) == 1:
+                raise KeyboardInterrupt
+            if len(calls) == 2:
+                raise subprocess.TimeoutExpired("pax", timeout or 0)
+            return -15
+
+        def terminate(self) -> None:
+            calls.append("terminate")
+
+    monkeypatch.setattr(pax_launcher.subprocess, "Popen", lambda *args, **kwargs: StubbornChild())
+
+    assert cli.main(["--ui", "pax"]) == 130
+    assert calls == ["wait", "wait", "terminate", "wait"]
 
 
 def test_pax_ui_returns_the_child_exit_status(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

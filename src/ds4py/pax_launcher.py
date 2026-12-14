@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -19,12 +18,17 @@ from ds4py.pax_plugin import DS4Settings
 if TYPE_CHECKING:
     import argparse
 
+INTERRUPT_GRACE = 5.0
+
 
 def _home() -> Path:
     configured = os.environ.get("DS4_PAX_HOME")
     if configured is not None and configured != "":
         return Path(configured).expanduser().resolve()
-    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    configured_cache = os.environ.get("XDG_CACHE_HOME")
+    cache = Path.home() / ".cache"
+    if configured_cache is not None and Path(configured_cache).is_absolute():
+        cache = Path(configured_cache)
     return (cache / "ds4py" / "pax").expanduser().resolve()
 
 
@@ -85,8 +89,6 @@ def _configure(home: Path, settings: DS4Settings) -> SettingsStore:
 def run_pax(args: argparse.Namespace) -> int:
     """Configure the isolated Pax home and return the real Pax process status."""
     _validate_options(args)
-    if find_spec("pydantic_ai_pax") is None:
-        raise Ds4pyError("pydantic-ai-pax not found; install ds4py with the agent extra")
     home = _home()
     settings = _settings_from_args(args, home)
     _configure(home, settings)
@@ -105,5 +107,18 @@ def run_pax(args: argparse.Namespace) -> int:
             "XDG_STATE_HOME": str(home / "state"),
         }
     )
-    completed = subprocess.run(command, env=env, check=False)  # noqa: S603 - Fixed argv, never a shell.
-    return completed.returncode
+    child = subprocess.Popen(command, env=env)  # noqa: S603 - Fixed argv, never a shell.
+    try:
+        returncode = child.wait()
+    except KeyboardInterrupt:
+        # The child shares the terminal's process group and got the same SIGINT,
+        # so give it time to clean up before forcing it. Returning 130 keeps the
+        # console script from printing a KeyboardInterrupt traceback.
+        try:
+            child.wait(timeout=INTERRUPT_GRACE)
+        except subprocess.TimeoutExpired:
+            child.terminate()
+            child.wait()
+        return 130
+    # A signalled child reports a negative status; shells expect 128 + signal.
+    return 128 - returncode if returncode < 0 else returncode
