@@ -9,10 +9,7 @@ Code under earlier headless native acceptance: `78e45e9f02c92098254afa66af2af862
 
 Each gate is tied to the revision it was measured on, and its section names
 the same revision. Those revisions predate the branch rebase onto `db0845f` and
-are not reachable from a ref. Every file this PR touches is byte-identical at
-`bafb0c6` and `832e8a7`; `def2b1d` differs from later heads only by the
-`/engine` description string. `832e8a7` is the later documentation head, not
-the head used for these native runs.
+are not reachable from a ref.
 
 Later fixes on the stack changed production code after those runs: launcher
 Ctrl-C and signal forwarding, the extension context-manager lifetime, the
