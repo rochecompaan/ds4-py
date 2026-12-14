@@ -403,6 +403,7 @@ def test_agent_cli_maps_engine_sampling_policy_history_and_workspace(
     }
     runtime = next(item for item in created if isinstance(item, Runtime))
     assert runtime.kwargs == {
+        "store": None,
         "read_only": True,
         "system": "persistent rules",
         "interactive": False,
