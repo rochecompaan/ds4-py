@@ -7,13 +7,18 @@ Code under final native acceptance: `bafb0c6` (response reserve) and
 Code under the failing reserve baseline: `83c2c7d7b65ef8ebe725f601eae54d7ff8706564`
 Code under earlier headless native acceptance: `78e45e9f02c92098254afa66af2af862f470a21d`
 
-Those revisions predate the branch rebase onto `db0845f` and are not
-reachable from a ref. Their content is preserved at `832e8a7`, the head when
-those native runs were made. Later fixes on the stack changed production code
-after the runs: launcher Ctrl-C and signal forwarding, the extension
-context-manager lifetime, the hosted capability rule, and the shared
-`CompactionResult.describe()` text. None of them touch the native gates
-recorded here; rerun the gates to extend the evidence to a later head.
+Each gate is tied to the revision it was measured on, and its section names
+the same revision. Those revisions predate the branch rebase onto `db0845f` and
+are not reachable from a ref. Every file this PR touches is byte-identical at
+`bafb0c6` and `832e8a7`; `def2b1d` differs from later heads only by the
+`/engine` description string. `832e8a7` is the later documentation head, not
+the head used for these native runs.
+
+Later fixes on the stack changed production code after those runs: launcher
+Ctrl-C and signal forwarding, the extension context-manager lifetime, the
+hosted capability rule, and the shared `CompactionResult.describe()` text.
+None touch the native gates recorded here; rerun the gates to extend the
+evidence to a later head.
 Base: `db0845f` (`feat/pax-experimental-frontend`)
 Native source: `e01984283296777e11aacfb2161dd1e65237e92b`
 

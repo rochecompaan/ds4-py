@@ -74,7 +74,7 @@ Maintained tests drive the packaged plugin through a real Pax `Session` and stoc
 | --- | --- | --- |
 | Startup | `test_stock_pax_session_finalizes_hosted_turn_at_host_boundary` and `test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder` | A real Pax `Session` with a stock `Agent` adopted `ds4:current` and completed a turn through the hosted API and packaged plugin |
 | Streaming text | `test_packaged_pax_pty_streams_cancels_and_exits` and the packaged hosted tests | Pax received text deltas |
-| Streaming thinking | `test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle` | Pax received `ThinkingPartDelta` events |
+| Streaming thinking | `test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle` asserts the thinking deltas; the packaged PTY test covers terminal streaming | Pax received `ThinkingPartDelta` events |
 | Native tool calls | `test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle`, the packaged PTY test, the portable agent suite, and the Bonsai live smoke | Real Pax `write_file` and `read_file` calls created and returned the requested file |
 | Images | Hosted test, `test_plugin_discards_only_the_rejected_image_submission`, and persistent-host probe | ds4 rejected input before native writes; the packaged plugin removed only the rejected submission and later text passed; the probe also passed fresh resume |
 | Cancellation | Hosted tests, `test_packaged_pax_pty_streams_cancels_and_exits`, and the native `bench/pax_native_acceptance.py compaction-cancel` scenario | Native generation stopped and the runtime became `interrupted` |

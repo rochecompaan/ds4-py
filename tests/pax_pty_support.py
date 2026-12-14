@@ -41,6 +41,20 @@ class Terminal:
         self.raw.extend(chunk)
         self.transcript = _ANSI.sub(b"", bytes(self.raw)).decode(errors="replace").replace("\r", "")
 
+    def _read(self, when: str) -> bytes | None:
+        """Return a chunk, None when no data is ready, and fail on a closed PTY."""
+        try:
+            chunk = os.read(self.master, 65536)
+        except BlockingIOError:
+            return None
+        except OSError as error:
+            if error.errno == errno.EIO:
+                raise AssertionError(f"PTY closed {when}:\n{self.transcript[-8000:]}") from error
+            raise
+        if not chunk:
+            raise AssertionError(f"PTY ended {when}:\n{self.transcript[-8000:]}")
+        return chunk
+
     def expect(self, marker: str, *, timeout: float | None = None, after: int = 0) -> int:
         timeout = self.timeout if timeout is None else timeout
         deadline = time.monotonic() + timeout
@@ -51,16 +65,9 @@ class Terminal:
             readable, _, _ = select.select([self.master], [], [], min(0.1, remaining))
             if not readable:
                 continue
-            try:
-                chunk = os.read(self.master, 65536)
-            except BlockingIOError:
+            chunk = self._read(f"before {marker!r}")
+            if chunk is None:
                 continue
-            except OSError as error:
-                if error.errno == errno.EIO:
-                    raise AssertionError(f"PTY closed before {marker!r}:\n{self.transcript[-8000:]}") from error
-                raise
-            if not chunk:
-                raise AssertionError(f"PTY ended before {marker!r}:\n{self.transcript[-8000:]}")
             self._append(chunk)
         return position + len(marker)
 
@@ -78,9 +85,9 @@ class Terminal:
             readable, _, _ = select.select([self.master], [], [], remaining)
             if not readable:
                 continue
-            chunk = os.read(self.master, 65536)
-            if not chunk:
-                raise AssertionError(f"PTY ended after {marker!r}:\n{self.transcript[-8000:]}")
+            chunk = self._read(f"after {marker!r}")
+            if chunk is None:
+                continue
             self._append(chunk)
             deadline = time.monotonic() + quiet
 
