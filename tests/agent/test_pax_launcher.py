@@ -184,6 +184,8 @@ def test_pax_ui_maps_noninteractive_prompts(
         ["--prefix-file", "prefix.txt"],
         ["--trust-project-settings"],
         ["--context-strategy", "rolling"],
+        ["--context-token-budget", "5000"],
+        ["--context-trim-to", "100"],
     ],
 )
 def test_pax_ui_rejects_stock_only_options(
