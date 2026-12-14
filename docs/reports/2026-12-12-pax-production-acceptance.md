@@ -310,10 +310,11 @@ fits the reply inside the turn budget. The passing run at `bafb0c6` finished in
 - Log: `/tmp/ds4-pax-native/reserve5/run.log`; events:
   `/tmp/ds4-pax-native/reserve5/home/sessions/e27ebd4044e747bda51392fb04d617e1/events.jsonl`.
 
-Two earlier attempts on the fix are retained. `reserve2` (20:19) proved the
-loop was gone with one reserve compaction, but its reply exceeded the
-1024-token budget. `reserve4` (21:54) repeated that with a 2048 budget and
-needed 2,251 tokens. Both failed on scenario sizing, not on reserve recovery.
+Two earlier attempts on the fix are retained. `reserve2` (2026-12-12 20:19)
+proved the loop was gone with one reserve compaction, but its reply exceeded the
+1024-token budget. `reserve4` (2026-12-13 21:54) repeated that with a 2048
+budget and needed 2,251 tokens. Both failed on scenario sizing, not on reserve
+recovery.
 
 ## Discarded harness attempts and native-source failure
 
