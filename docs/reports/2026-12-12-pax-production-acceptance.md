@@ -4,24 +4,29 @@ Date: 2026-12-12
 Issue: #54
 Code under native acceptance:
 
-| Gate | Measured revision |
-| --- | --- |
-| Qwen 3.8 and Bonsai 32K headless tools and persistence | `78e45e9` |
-| Fresh-process resume and deterministic replay | `78e45e9` |
-| Native PTY commands and reload | `def2b1d` |
-| Native compaction and cancellation | `83c2c7d` |
-| Bonsai 16K headless tools and persistence | `83c2c7d` |
-| Failing response-reserve baseline | `83c2c7d` |
-| Passing response reserve | `bafb0c6` |
+| Gate | Measured revision | Rebased equivalent on this branch |
+| --- | --- | --- |
+| Qwen 3.8 and Bonsai 32K headless tools and persistence | `78e45e9` | `993e40a` |
+| Fresh-process resume and deterministic replay | `78e45e9` | `993e40a` |
+| Native PTY commands and reload | `def2b1d` | `efd2601` |
+| Native compaction and cancellation | `83c2c7d` | `7b61928` |
+| Bonsai 16K headless tools and persistence | `83c2c7d` | `7b61928` |
+| Failing response-reserve baseline | `83c2c7d` | `7b61928` |
+| Passing response reserve | `bafb0c6` | `61e40d7` |
 
-These revisions predate the branch rebase onto `db0845f` and are not reachable
-from a ref. The acceptance evidence applies only to the gate and revision named
-in each row.
+These measured revisions predate the branch rebase onto the frontend history at
+`345344f` and are not reachable from a ref. Each measured revision differs from
+its rebased equivalent only in `docs/specs/2026-12-05-pax-integration-design.md`,
+`src/ds4py/agent_cli.py`, `src/ds4py/pax_launcher.py`, and
+`tests/agent/test_pax_launcher.py`. These are frontend-branch changes picked up
+by the rebase. The reserve fix revisions `b337b67` and `a670020` have rebased
+equivalents `a880c52` and `fdccbc6`. The acceptance evidence applies only to the
+gate and measured revision named in each row.
 
 Later fixes on the stack changed production code after these runs. The native
 evidence here does not cover those later changes. Rerun the gates to extend the
 evidence to a later head.
-Base: `db0845f` (`feat/pax-experimental-frontend`)
+Base: `345344f` (`feat/pax-experimental-frontend`)
 Native source: `e01984283296777e11aacfb2161dd1e65237e92b`
 
 ## Verdict
