@@ -279,6 +279,7 @@ def test_noninteractive_extension_receives_one_typed_options_value(
     runtime = runtimes[0]
     assert runtime.project_dir == tmp_path
     assert runtime.kwargs == {
+        "store": None,
         "read_only": True,
         "system": "rules",
         "interactive": False,

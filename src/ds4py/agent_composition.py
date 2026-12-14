@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Protocol, Self, TypedDict
+from typing import TYPE_CHECKING, Literal, Protocol, Self
 
 from ds4py import ThinkMode
 from ds4py._native.protocol import THINK_LEVEL_BASE
@@ -44,10 +44,6 @@ if TYPE_CHECKING:
     from ds4py.runtime import AgentRuntime
     from ds4py.store import SessionStore
     from ds4py.tui_commands import SlashCommandRegistry
-
-
-class _RuntimeStoreOptions(TypedDict, total=False):
-    store: SessionStore
 
 
 @dataclass(frozen=True)
@@ -189,7 +185,6 @@ def compose_runtime(  # noqa: PLR0913 - Runtime composition mirrors the public r
     from ds4py.runtime import AgentRuntime  # noqa: PLC0415 - Avoid the runtime composition import cycle.
 
     extension = DefaultAgentExtension() if extension is None else extension
-    store_options: _RuntimeStoreOptions = {} if store is None else {"store": store}
     configured = extension.open_session(options, Path(project_dir), extension_config).__enter__()
     try:
         model = DS4Model(configured.session, sampling=configured.sampling, max_tokens=options.tokens)
@@ -206,7 +201,7 @@ def compose_runtime(  # noqa: PLR0913 - Runtime composition mirrors the public r
             project_trusted=project_trusted,
             before_identity_change=before_identity_change,
             after_identity_change=after_identity_change,
-            **store_options,
+            store=store,
         )
     except BaseException:
         configured.close()

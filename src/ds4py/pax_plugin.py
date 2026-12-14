@@ -156,8 +156,10 @@ class DS4Plugin(Plugin[DS4Settings]):
             self.host.conversation.messages,
         )
 
-    async def _discard_rejected_image(self, error: BaseException | None) -> None:
-        if not isinstance(error, VisionUnsupported):
+    async def _discard_rejected_image(self, error: BaseException | None, *, cancelled: bool = False) -> None:
+        # A cancelled image turn keeps its submission in Pax without an error, so
+        # cancellation must repair by position, not by error type.
+        if not cancelled and not isinstance(error, VisionUnsupported):
             return
         previous = self._turn_messages
         current = list(self.host.conversation.messages)
@@ -179,8 +181,8 @@ class DS4Plugin(Plugin[DS4Settings]):
     @override
     async def on_turn_end(self, event: TurnEnd) -> None:
         try:
-            if event.outcome == "failed":
-                await self._discard_rejected_image(event.error)
+            if event.outcome in ("failed", "cancelled"):
+                await self._discard_rejected_image(event.error, cancelled=event.outcome == "cancelled")
             await self.runtime.end_hosted_turn(outcome=event.outcome, error=event.error)
             if event.outcome == "completed" and self.runtime.messages:
                 await self.runtime.save()

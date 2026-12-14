@@ -132,6 +132,81 @@ async def _completed_turn(
     return result
 
 
+def test_hosted_capabilities_are_the_stock_list_without_stock_only_items(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Pax must not silently gain capabilities that only the stock TUI owns."""
+    project = project_dir(tmp_path)
+    settings = DS4Settings(store_root=tmp_path / "native", interactive=False)
+    engine = fake_engine(script=scripted_rounds("ok"), think=ThinkMode.LOW)
+    _install_fake_engine(monkeypatch, engine, [])
+    session, host = _session_and_host(project, settings, tmp_path)
+    _loaded, runtime, _ = _load_plugin(session, host)
+    try:
+        stock = [type(item).__name__ for item in runtime.components.components]
+        hosted = [type(item).__name__ for item in runtime.components.hosted_components]
+        assert set(hosted) <= set(stock)
+        assert set(stock) - set(hosted) == {
+            "DS4FileSystem",
+            "Shell",
+            "DS4ShellJobs",
+            "Skills",
+            "ToolOutputLimits",
+            "Instrumentation",
+        }
+    finally:
+        asyncio.run(runtime.close())
+        engine.close()
+
+
+def test_plugin_discards_an_image_submission_from_a_cancelled_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A cancelled image turn keeps its submission in Pax, so it must not poison later turns."""
+    project = project_dir(tmp_path)
+    settings = DS4Settings(store_root=tmp_path / "native", interactive=False)
+    engine = fake_engine(
+        script=scripted_rounds("before thought</think>before image", "after thought</think>after image"),
+        think=ThinkMode.HIGH,
+    )
+    _install_fake_engine(monkeypatch, engine, [])
+    session, host = _session_and_host(project, settings, tmp_path)
+    runtimes: list[AgentRuntime] = []
+
+    async def scenario() -> None:
+        loaded, runtime, _ = _load_plugin(session, host)
+        runtimes.append(runtime)
+        await loaded.dispatch(SessionStart(agent=runtime.components.agent))
+
+        await loaded.dispatch(TurnStart(text="before image"))
+        before = await session.prompt("before image")
+        await loaded.dispatch(TurnEnd(text="before image", outcome="completed", result=before))
+        accepted = list(session.messages)
+        accepted_tokens = runtime.model.session.transcript.tokens
+
+        await loaded.dispatch(TurnStart(text="look"))
+        with pytest.raises(EngineError):
+            await session.prompt("look", images=[BinaryContent(data=b"png", media_type="image/png")])
+        # Cancellation has no VisionUnsupported error; Pax keeps the submitted image.
+        await loaded.dispatch(TurnEnd(text="look", outcome="cancelled", error=None))
+
+        assert session.messages == accepted
+        assert runtime.model.session.transcript.tokens == accepted_tokens
+
+        await loaded.dispatch(TurnStart(text="after image"))
+        after = await session.prompt("after image")
+        await loaded.dispatch(TurnEnd(text="after image", outcome="completed", result=after))
+        assert after.output == "after image"
+        await loaded.dispatch(SessionEnd(reason="exit"))
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        for runtime in runtimes:
+            asyncio.run(runtime.close())
+        engine.close()
+
+
 def test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
