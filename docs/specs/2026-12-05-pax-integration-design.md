@@ -84,9 +84,9 @@ Maintained tests drive the packaged plugin through a real Pax `Session` and stoc
 | Resume with missing KV | `test_adopt_missing_or_stale_native_save_forces_fresh_render` | ds4 kept host history and reset native state for full prefill |
 | Resume with stale KV | Same test | ds4 rejected the mismatched native record and reset native state |
 | Interrupted turn | Hosted tests | The outer task ended, native work drained, and no stale cancel flag remained |
-| Rewind | `test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle` (truncated `Session.fork(message_count=1)`) | Pax kept the truncated head and ds4 reset native state |
+| Rewind | `test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle` (committed-history truncation, the same boundary Pax's rewind menu uses) | Pax kept the truncated head and ds4 reset native state |
 | Foreground fork | `test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle` (full `Session.fork()`) | Pax copied history under a new UUID and ds4 reset native state |
-| Live tool-set changes | Resolved by initial configuration | Rebuild the Pax session after capability changes |
+| Live tool-set changes | `/plugins reload ds4` in the packaged PTY test (fake native) and in `tests/live/test_pax_native.py` (real native) | Pax rebuilds the plugin and the native capabilities together after reload |
 | Live Bonsai CUDA smoke | Bonsai source `2160d37b106e901b81ca3fc1659f2800bd4cab1d`, RTX 3090/sm_86, 16K context | Three prompts passed: exact text, arithmetic after `--continue`, and write/read after another `--continue` |
 
 The final whole-branch validation runs the portable suite with native-build and live-service tests deselected, plus the static gate. This document does not pin a transient passing-test count.

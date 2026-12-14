@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from typing import TYPE_CHECKING
 
 from pydantic_ai_pax.plugins import Command
@@ -38,14 +39,16 @@ def native_commands(
             # because that is no longer true.
             raise
         except BaseException:
-            await runtime.adopt_host_conversation(conversation.conversation_id, conversation.messages)
+            with suppress(BaseException):
+                await runtime.adopt_host_conversation(conversation.conversation_id, conversation.messages)
             raise
         if not result.dropped:
             return result.describe()
         try:
             await conversation.commit_messages(list(runtime.messages))
         except BaseException:
-            await runtime.adopt_host_conversation(conversation.conversation_id, conversation.messages)
+            with suppress(BaseException):
+                await runtime.adopt_host_conversation(conversation.conversation_id, conversation.messages)
             raise
         await runtime.save()
         return result.describe()

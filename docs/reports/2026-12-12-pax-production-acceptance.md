@@ -8,9 +8,12 @@ Code under the failing reserve baseline: `83c2c7d7b65ef8ebe725f601eae54d7ff87065
 Code under earlier headless native acceptance: `78e45e9f02c92098254afa66af2af862f470a21d`
 
 Those revisions predate the branch rebase onto `db0845f` and are not
-reachable from a ref. Their content is preserved at this PR's head
-`832e8a7`, except that `def2b1d` differs from the head in production code only
-by the `/engine` description string (`src/ds4py/pax_commands.py:86`).
+reachable from a ref. Their content is preserved at `832e8a7`, the head when
+those native runs were made. Later fixes on the stack changed production code
+after the runs: launcher Ctrl-C and signal forwarding, the extension
+context-manager lifetime, the hosted capability rule, and the shared
+`CompactionResult.describe()` text. None of them touch the native gates
+recorded here; rerun the gates to extend the evidence to a later head.
 Base: `db0845f` (`feat/pax-experimental-frontend`)
 Native source: `e01984283296777e11aacfb2161dd1e65237e92b`
 

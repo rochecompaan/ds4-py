@@ -64,14 +64,17 @@ class Terminal:
             self._append(chunk)
         return position + len(marker)
 
-    def expect_idle(self, marker: str, *, after: int = 0, quiet: float = 0.2) -> int:
+    def expect_idle(self, marker: str, *, after: int = 0, quiet: float = 0.2, timeout: float = 10) -> int:
         """Wait for a status marker and the remaining terminal redraw to settle."""
         position = self.expect(marker, after=after)
         deadline = time.monotonic() + quiet
+        expiry = time.monotonic() + timeout
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return position
+            if time.monotonic() >= expiry:
+                raise AssertionError(f"PTY kept writing after {marker!r}:\n{self.transcript[-8000:]}")
             readable, _, _ = select.select([self.master], [], [], remaining)
             if not readable:
                 continue
