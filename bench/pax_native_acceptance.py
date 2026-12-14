@@ -165,6 +165,7 @@ async def reserve(runtime: AgentRuntime) -> None:
     words = runtime.context_size - len(runtime.model.session.transcript.tokens) - RESERVE_FREE
     print("droppable", droppable, "words", words, flush=True)
     require(droppable > RESERVE_FREE, f"only {droppable} droppable tokens; recovery could not free room")
+    require(words > 0, f"only {words} words left for the reserve prompt; it cannot reach the reserve")
     prompt = (
         "word " * words
         + f"\nCount from one to {RESERVE_COUNT}, one number per line, then write NATIVE_RESERVE_OK on its own line."

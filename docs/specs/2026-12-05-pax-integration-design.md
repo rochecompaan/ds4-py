@@ -74,18 +74,18 @@ Maintained tests drive the packaged plugin through a real Pax `Session` and stoc
 | --- | --- | --- |
 | Startup | `test_stock_pax_session_finalizes_hosted_turn_at_host_boundary` and `test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder` | A real Pax `Session` with a stock `Agent` adopted `ds4:current` and completed a turn through the hosted API and packaged plugin |
 | Streaming text | `test_packaged_pax_pty_streams_cancels_and_exits` and the packaged hosted tests | Pax received text deltas |
-| Streaming thinking | Headless probe | Pax received `ThinkingPartDelta` events |
-| Native tool calls | Terminal probe, portable agent suite, and Bonsai live smoke | Real Pax `write_file` and `read_file` calls created and returned the requested file |
+| Streaming thinking | `test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle` | Pax received `ThinkingPartDelta` events |
+| Native tool calls | `test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle`, the packaged PTY test, the portable agent suite, and the Bonsai live smoke | Real Pax `write_file` and `read_file` calls created and returned the requested file |
 | Images | Hosted test, `test_plugin_discards_only_the_rejected_image_submission`, and persistent-host probe | ds4 rejected input before native writes; the packaged plugin removed only the rejected submission and later text passed; the probe also passed fresh resume |
 | Cancellation | Hosted tests, `test_packaged_pax_pty_streams_cancels_and_exits`, and the native `bench/pax_native_acceptance.py compaction-cancel` scenario | Native generation stopped and the runtime became `interrupted` |
 | Context-reserve compaction | Native `bench/pax_native_acceptance.py reserve` run recorded in `docs/reports/2026-12-12-pax-production-acceptance.md`, plus the portable reserve and compaction suites | One `ReserveReached`, one reserve compaction, success, and the output marker; `bafb0c6` |
-| `/new` and `/clear` | Headless and terminal probes | Pax changed the UUID and ds4 cleared messages and native tokens |
-| Resume with valid KV | Headless and fresh-process terminal probes | Exact messages and native tokens loaded before the next turn |
+| `/new` and `/clear` | `test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle` and the packaged PTY test | Pax changed the UUID and ds4 cleared messages and native tokens |
+| Resume with valid KV | Packaged hosted tests, the packaged PTY test, and the fresh-process PTY continuation in `tests/live/test_pax_native.py` | Exact messages and native tokens loaded before the next turn |
 | Resume with missing KV | `test_adopt_missing_or_stale_native_save_forces_fresh_render` | ds4 kept host history and reset native state for full prefill |
 | Resume with stale KV | Same test | ds4 rejected the mismatched native record and reset native state |
 | Interrupted turn | Hosted tests | The outer task ended, native work drained, and no stale cancel flag remained |
-| Rewind | Truncated `Session.fork(message_count=1)` in the headless probe | Pax kept the truncated head and ds4 reset native state |
-| Foreground fork | Full `Session.fork()` in the headless probe | Pax copied history under a new UUID and ds4 reset native state |
+| Rewind | `test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle` (truncated `Session.fork(message_count=1)`) | Pax kept the truncated head and ds4 reset native state |
+| Foreground fork | `test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle` (full `Session.fork()`) | Pax copied history under a new UUID and ds4 reset native state |
 | Live tool-set changes | Resolved by initial configuration | Rebuild the Pax session after capability changes |
 | Live Bonsai CUDA smoke | Bonsai source `2160d37b106e901b81ca3fc1659f2800bd4cab1d`, RTX 3090/sm_86, 16K context | Three prompts passed: exact text, arithmetic after `--continue`, and write/read after another `--continue` |
 

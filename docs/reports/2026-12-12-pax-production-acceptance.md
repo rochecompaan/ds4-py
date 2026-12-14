@@ -337,5 +337,7 @@ acceptance:
 - The interactive Pax PTY tests are skipped on macOS: the macOS PTY harness
   discards a line typed after the second `/resume` and does not show the
   post-reload answer, while the child-banner artifact is not retained. Linux
-  runs both tests and the real-native runs cover the same behavior. Recheck
-  the macOS harness before depending on it for parity.
+  runs both tests, and the same skip now applies to the real-native PTY test
+  in `tests/live/test_pax_native.py`, which asserts that post-reload answer.
+  The native PTY runs recorded here were made on Linux. Recheck the macOS
+  harness before depending on it for parity.
