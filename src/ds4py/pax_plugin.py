@@ -23,7 +23,6 @@ from pydantic_ai_pax.plugins import (
 from ds4py import ThinkMode
 from ds4py.agent_composition import EngineOpenOptions, ToolProfile, compose_runtime
 from ds4py.errors import VisionUnsupported
-from ds4py.runtime import AgentRuntime
 from ds4py.store import SessionStore
 
 if TYPE_CHECKING:
@@ -31,6 +30,8 @@ if TYPE_CHECKING:
 
     from pydantic_ai.messages import ModelMessage
     from pydantic_ai.models import Model
+
+    from ds4py.runtime import AgentRuntime
 
 
 class DS4Settings(BaseModel):
