@@ -105,6 +105,49 @@ def test_hosted_capabilities_are_the_stock_list_without_stock_only_items(
         engine.close()
 
 
+def test_plugin_resets_native_state_when_the_pax_conversation_changes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Pax /clear or /new must reset native state instead of keeping a stale head."""
+    project = project_dir(tmp_path)
+    settings = DS4Settings(store_root=tmp_path / "native", interactive=False)
+    engine = fake_engine(
+        script=scripted_rounds("first thought</think>first answer", "second thought</think>second answer"),
+        think=ThinkMode.LOW,
+    )
+    _install_fake_engine(monkeypatch, engine, [])
+    session, host = _session_and_host(project, settings, tmp_path)
+    runtimes: list[AgentRuntime] = []
+
+    async def scenario() -> None:
+        loaded, runtime, _ = _load_plugin(session, host)
+        runtimes.append(runtime)
+        await loaded.dispatch(SessionStart(agent=runtime.components.agent))
+
+        await loaded.dispatch(TurnStart(text="first"))
+        first = await session.prompt("first")
+        await loaded.dispatch(TurnEnd(text="first", outcome="completed", result=first))
+        assert runtime.messages
+        previous_id = session.conversation_id
+
+        await session.clear()
+        assert session.conversation_id != previous_id
+        assert runtime.messages == []
+
+        await loaded.dispatch(TurnStart(text="second"))
+        second = await session.prompt("second")
+        await loaded.dispatch(TurnEnd(text="second", outcome="completed", result=second))
+        assert second.output == "second answer"
+        await loaded.dispatch(SessionEnd(reason="exit"))
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        for runtime in runtimes:
+            asyncio.run(runtime.close())
+        engine.close()
+
+
 def test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
