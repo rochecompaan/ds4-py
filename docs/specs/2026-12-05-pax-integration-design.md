@@ -62,7 +62,7 @@ A completed Pax turn first awaits `end_hosted_turn(outcome="completed")`, then c
 
 `DS4_PAX_HOME` overrides the default `${XDG_CACHE_HOME:-$HOME/.cache}/ds4py/pax` location. Pax configuration, host conversations, and native save records stay together under that root. The launcher passes the existing native model, engine, sampling, tool-profile, request-limit, read-only, and system settings to the plugin. It rejects token traces, prefix files, rolling context paging, and `--trust-project-settings`, because the trusted plugin declaration already fixes the plugin and Pax project settings stay out of scope.
 
-Maintained tests drive the packaged plugin through a real Pax `Session` and stock `Agent`. They cover a completed prompt with one recorder and one terminal event, plus removal of a rejected image submission followed by a successful text turn. Launcher tests use a real temporary `pax` executable to check isolated configuration, disabled features, prompt forwarding, and exit status. These are fake-native integration tests, not live inference or terminal acceptance.
+Maintained tests drive the packaged plugin through a real Pax `Session` and stock `Agent`. They cover a completed prompt with one recorder and one terminal event, plus removal of a rejected image submission followed by a successful text turn. Launcher tests replace the child interpreter and check the real argv, environment, isolated configuration, disabled features, prompt forwarding, dash-leading prompts, Ctrl-C and interrupt handling, and exit status; the launcher never resolves `pax` from `PATH`. These are fake-native integration tests, not live inference or terminal acceptance.
 
 ## Lifecycle conformance
 
