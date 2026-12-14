@@ -437,21 +437,26 @@ def test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle(
         runtime.model.session.on_event(native_events.append)
         text_deltas: list[str] = []
         thinking_deltas: list[str] = []
+        text_delta_events = 0
+        thinking_delta_events = 0
         streaming_context: list[tuple[str, int]] = []
         [segment] = loaded.status_segments
 
         async def collect(event: object) -> None:
+            nonlocal text_delta_events, thinking_delta_events
             if isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
                 text_deltas.append(event.part.content)
             elif isinstance(event, PartStartEvent) and isinstance(event.part, ThinkingPart):
                 thinking_deltas.append(event.part.content)
             elif isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta):
+                text_delta_events += 1
                 text_deltas.append(event.delta.content_delta)
             elif (
                 isinstance(event, PartDeltaEvent)
                 and isinstance(event.delta, ThinkingPartDelta)
                 and event.delta.content_delta is not None
             ):
+                thinking_delta_events += 1
                 thinking_deltas.append(event.delta.content_delta)
             if text_deltas:
                 streaming_context.append((str(segment()), len(runtime.model.session.transcript)))
@@ -469,6 +474,8 @@ def test_packaged_plugin_covers_stream_tools_and_conversation_lifecycle(
 
         streamed = await _completed_turn(loaded, session, runtime, "stream")
         assert streamed.output == "stream answer"
+        assert text_delta_events > 0
+        assert thinking_delta_events > 0
         assert "".join(text_deltas) == "stream answer"
         assert "".join(thinking_deltas) == "stream thought"
         assert streaming_context
