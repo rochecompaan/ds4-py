@@ -3,9 +3,12 @@
 import importlib
 import json
 import os
+import signal
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
 import pytest
 from pydantic_ai_pax.config.settings_store import SettingsStore
@@ -27,6 +30,8 @@ import os
 import signal
 import sys
 from pathlib import Path
+from typing import Callable, cast
+import signal
 import subprocess
 
 signal_number = os.environ.get("PAX_PROBE_SIGNAL")
@@ -297,6 +302,62 @@ def test_pax_ui_terminates_a_child_that_ignores_the_interrupt(monkeypatch: pytes
 
     assert cli.main(["--ui", "pax"]) == 130
     assert calls == ["wait", "wait", "terminate", "wait"]
+
+
+def test_pax_ui_forwards_supervisor_signals_and_restores_them(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    sent: list[int] = []
+    original = {signum: signal.getsignal(signum) for signum in (signal.SIGTERM, signal.SIGHUP)}
+
+    class FakeChild:
+        def poll(self) -> None:
+            return None
+
+        def send_signal(self, signum: int) -> None:
+            sent.append(signum)
+
+        def wait(self, timeout: float | None = None) -> int:
+            for signum in (signal.SIGTERM, signal.SIGHUP):
+                handler = cast("Callable[[int, object | None], None]", signal.getsignal(signum))
+                handler(signum, None)
+            return 0
+
+    monkeypatch.setattr(pax_launcher.subprocess, "Popen", lambda *args, **kwargs: FakeChild())
+
+    assert cli.main(["--ui", "pax"]) == 0
+    assert sent == [signal.SIGTERM, signal.SIGHUP]
+    assert {signum: signal.getsignal(signum) for signum in original} == original
+
+
+def test_pax_ui_escalates_when_a_second_interrupt_arrives(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    calls: list[str] = []
+
+    class StubbornChild:
+        def poll(self) -> None:
+            return None
+
+        def send_signal(self, signum: int) -> None:
+            pass
+
+        def wait(self, timeout: float | None = None) -> int:
+            calls.append("wait")
+            if len(calls) <= 2:
+                raise KeyboardInterrupt
+            if len(calls) == 4:
+                raise subprocess.TimeoutExpired("pax", timeout or 0)
+            return -9
+
+        def terminate(self) -> None:
+            calls.append("terminate")
+
+        def kill(self) -> None:
+            calls.append("kill")
+
+    monkeypatch.setattr(pax_launcher.subprocess, "Popen", lambda *args, **kwargs: StubbornChild())
+
+    assert cli.main(["--ui", "pax"]) == 130
+    assert calls == ["wait", "wait", "terminate", "wait", "kill", "wait"]
 
 
 def test_pax_ui_returns_the_child_exit_status(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
