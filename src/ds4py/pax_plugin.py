@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, override
 
@@ -183,7 +184,10 @@ class DS4Plugin(Plugin[DS4Settings]):
     async def on_turn_end(self, event: TurnEnd) -> None:
         try:
             if event.outcome in ("failed", "cancelled"):
-                await self._discard_rejected_image(event.error, cancelled=event.outcome == "cancelled")
+                # Best effort: a failed repair must not skip hosted finalization,
+                # or the runtime stays busy and later turns are rejected.
+                with suppress(Exception):
+                    await self._discard_rejected_image(event.error, cancelled=event.outcome == "cancelled")
             await self.runtime.end_hosted_turn(outcome=event.outcome, error=event.error)
             if event.outcome == "completed" and self.runtime.messages:
                 await self.runtime.save()
