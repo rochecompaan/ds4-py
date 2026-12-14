@@ -37,7 +37,7 @@ This does not approve making Pax the default. That decision remains in #55.
 
 ## Constraints
 
-- Stack on `feat/pax-experimental-frontend` at `859afe5` and preserve #51/#56.
+- Stack on `feat/pax-experimental-frontend` at `db0845f` and preserve #51/#56.
 - Keep Pax, Harness, and Pydantic AI at the existing 0.79/2.79 pins.
 - Use the public `Conversation.commit_messages()` history-replacement API.
 - Keep the isolated Pydantic AI result-history compatibility assignment covered;

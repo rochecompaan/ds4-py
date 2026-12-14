@@ -104,10 +104,11 @@ PTY suite uses a fake native engine separately.
 `bench/pax_native_acceptance.py reserve` cover the direct runtime compaction,
 cancellation, and response-reserve gates. Pass the normal ds4 model, library,
 backend, context, token, temperature, and seed options. Each scenario starts a
-new session, so use a separate empty `DS4PY_HOME` for each run. `reserve` first
-runs the compaction/cancellation scenario to build the required compacted
-history; do not point it at a previous output home. The acceptance report
-records the exact commands used.
+new session, so use a separate empty `DS4PY_HOME` for each run. `reserve` seeds
+its own compacted history, then adds recent turns that reserve compaction can
+drop; it does not run the compaction/cancellation scenario first. Its reply must
+outlast the room left for it and still fit the turn budget, so reserve runs use
+`--tokens 2048`. The acceptance report records the exact commands used.
 
 ## Model tool-call formats
 

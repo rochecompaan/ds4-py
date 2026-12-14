@@ -73,12 +73,12 @@ Maintained tests drive the packaged plugin through a real Pax `Session` and stoc
 | Case | Evidence | Result |
 | --- | --- | --- |
 | Startup | `test_stock_pax_session_finalizes_hosted_turn_at_host_boundary` and `test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder` | A real Pax `Session` with a stock `Agent` adopted `ds4:current` and completed a turn through the hosted API and packaged plugin |
-| Streaming text | Headless and terminal probes | Pax received text deltas |
+| Streaming text | `test_packaged_pax_pty_streams_cancels_and_exits` and the packaged hosted tests | Pax received text deltas |
 | Streaming thinking | Headless probe | Pax received `ThinkingPartDelta` events |
 | Native tool calls | Terminal probe, portable agent suite, and Bonsai live smoke | Real Pax `write_file` and `read_file` calls created and returned the requested file |
 | Images | Hosted test, `test_plugin_discards_only_the_rejected_image_submission`, and persistent-host probe | ds4 rejected input before native writes; the packaged plugin removed only the rejected submission and later text passed; the probe also passed fresh resume |
-| Cancellation | Hosted native tests; terminal Escape remains live follow-up evidence | Native generation stopped and the runtime became `interrupted` |
-| Context-reserve compaction | Existing runtime and compaction suites through `_run_hosted()` | Native compaction and cancellation tests passed |
+| Cancellation | Hosted tests, `test_packaged_pax_pty_streams_cancels_and_exits`, and the native `bench/pax_native_acceptance.py compaction-cancel` scenario | Native generation stopped and the runtime became `interrupted` |
+| Context-reserve compaction | Native `bench/pax_native_acceptance.py reserve` run recorded in `docs/reports/2026-12-12-pax-production-acceptance.md`, plus the portable reserve and compaction suites | One `ReserveReached`, one reserve compaction, success, and the output marker; `bafb0c6` |
 | `/new` and `/clear` | Headless and terminal probes | Pax changed the UUID and ds4 cleared messages and native tokens |
 | Resume with valid KV | Headless and fresh-process terminal probes | Exact messages and native tokens loaded before the next turn |
 | Resume with missing KV | `test_adopt_missing_or_stale_native_save_forces_fresh_render` | ds4 kept host history and reset native state for full prefill |

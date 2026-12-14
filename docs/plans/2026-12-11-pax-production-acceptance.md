@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Stack on `feat/pax-experimental-frontend` at `859afe5`; do not rewrite #51 or #56.
+- Stack on `feat/pax-experimental-frontend` at `db0845f`; do not rewrite #51 or #56.
 - Keep the stock TUI as default and keep Pax opt-in with the existing dependency pins.
 - Do not ship `DS4_FAKE_ENGINE`, `runtime_override`, or another test-only production seam.
 - Reuse existing low-level hosted tests; add proof only for uncovered caller-visible contracts.
@@ -190,7 +190,7 @@ Write exact setup and acceptance commands for streaming/thinking, tools, cancell
 
 Immediately before native work, confirm with `satyrn-agent`. Resolve the intended ds4 source tree, build from that clean source with `CUDA_ARCH=sm_86`, run `ds4py check`, and record source commit, model/library hashes, ds4-py head, GPU, driver, backend, and context. Do not use an old experimental library without explicitly recording and approving why.
 
-- [ ] **Step 3: Run Qwen 3.8 primary acceptance**
+- [x] **Step 3: Run Qwen 3.8 primary acceptance**
 
 Use `Qwen3.8-27B-Q4_K_M.gguf`, `ctx=32768`, fixed sampling, and the documented commands. Save terminal logs, events, saves, and restore/replay artifacts outside git. A passing claim requires reserve-compaction evidence, fresh-process exact sampled-token replay, valid KV extension, missing/stale rebuild prefill, successful post-reload generation, and one terminal persistence record.
 

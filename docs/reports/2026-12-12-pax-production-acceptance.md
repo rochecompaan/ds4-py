@@ -2,9 +2,11 @@
 
 Date: 2026-12-12
 Issue: #54
-Code under final native acceptance: `83c2c7d7b65ef8ebe725f601eae54d7ff8706564`
+Code under final native acceptance: `bafb0c6` (response reserve) and
+`83c2c7d7b65ef8ebe725f601eae54d7ff8706564` (every other gate)
+Code under the failing reserve baseline: `83c2c7d7b65ef8ebe725f601eae54d7ff8706564`
 Code under earlier headless native acceptance: `78e45e9f02c92098254afa66af2af862f470a21d`
-Base: `859afe5` (`feat/pax-experimental-frontend`)
+Base: `db0845f` (`feat/pax-experimental-frontend`)
 Native source: `e01984283296777e11aacfb2161dd1e65237e92b`
 
 ## Verdict
@@ -250,7 +252,7 @@ uv run --frozen --extra agent python bench/pax_native_acceptance.py \
   reserve --non-interactive \
   --model /home/roche/projects/satyrn/models/Qwen3.8-27B-Q4_K_M.gguf \
   --lib /tmp/ds4-pax-production-qwen/libds4.so --backend cuda \
-  --ctx 32768 --tokens 1024 --temp 0 --seed 1
+  --ctx 32768 --tokens 2048 --temp 0 --seed 1
 ```
 
 **The maintained reserve gate failed at `83c2c7d`.** The run was capped at three
