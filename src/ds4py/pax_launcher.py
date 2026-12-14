@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -17,6 +19,10 @@ from ds4py.pax_plugin import DS4Settings
 
 if TYPE_CHECKING:
     import argparse
+    from collections.abc import Callable
+    from types import FrameType
+
+    SignalHandler = Callable[[int, FrameType | None], object] | int | None
 
 INTERRUPT_GRACE = 5.0
 
@@ -58,7 +64,12 @@ def _settings_from_args(args: argparse.Namespace, home: Path) -> DS4Settings:
 def _validate_options(args: argparse.Namespace) -> None:
     if (args.prompt is not None or args.prompt_file is not None) and not args.non_interactive:
         raise Ds4pyError("--prompt and --prompt-file require --non-interactive with --ui pax")
-    for name, option in (("trace", "--trace"), ("prefix_file", "--prefix-file")):
+    for name, option in (
+        ("trace", "--trace"),
+        ("prefix_file", "--prefix-file"),
+        ("context_token_budget", "--context-token-budget"),
+        ("context_trim_to", "--context-trim-to"),
+    ):
         if getattr(args, name) is not None:
             raise Ds4pyError(f"{option} is not supported with --ui pax")
     if args.trust_project_settings:
@@ -108,17 +119,37 @@ def run_pax(args: argparse.Namespace) -> int:
         }
     )
     child = subprocess.Popen(command, env=env)  # noqa: S603 - Fixed argv, never a shell.
+    # SIGINT reaches the child through the terminal's process group, but a
+    # supervisor's SIGTERM or SIGHUP would only reach this process.
+    previous: dict[int, SignalHandler] = {}
+
+    def forward(signum: int, _frame: object) -> None:
+        if child.poll() is None:
+            child.send_signal(signum)
+
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        # ValueError means this is not the main thread; leave the default.
+        with suppress(ValueError):
+            previous[signum] = signal.signal(signum, forward)
     try:
-        returncode = child.wait()
-    except KeyboardInterrupt:
-        # The child shares the terminal's process group and got the same SIGINT,
-        # so give it time to clean up before forcing it. Returning 130 keeps the
-        # console script from printing a KeyboardInterrupt traceback.
         try:
-            child.wait(timeout=INTERRUPT_GRACE)
-        except subprocess.TimeoutExpired:
-            child.terminate()
-            child.wait()
-        return 130
+            returncode = child.wait()
+        except KeyboardInterrupt:
+            # The child got the same SIGINT, so give it time to clean up before
+            # forcing it. Returning 130 keeps the console script from printing a
+            # KeyboardInterrupt traceback.
+            try:
+                child.wait(timeout=INTERRUPT_GRACE)
+            except KeyboardInterrupt, subprocess.TimeoutExpired:
+                child.terminate()
+                try:
+                    child.wait(timeout=INTERRUPT_GRACE)
+                except KeyboardInterrupt, subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+            return 130
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
     # A signalled child reports a negative status; shells expect 128 + signal.
     return 128 - returncode if returncode < 0 else returncode

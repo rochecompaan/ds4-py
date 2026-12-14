@@ -185,8 +185,12 @@ def compose_runtime(  # noqa: PLR0913 - Runtime composition mirrors the public r
     from ds4py.runtime import AgentRuntime  # noqa: PLC0415 - Avoid the runtime composition import cycle.
 
     extension = DefaultAgentExtension() if extension is None else extension
-    configured = extension.open_session(options, Path(project_dir), extension_config).__enter__()
+    # Keep the extension's context manager alive for the runtime's lifetime: the
+    # protocol allows a generator-style open_session, whose cleanup would
+    # otherwise run as soon as the temporary manager is collected.
+    stack = ExitStack()
     try:
+        configured = stack.enter_context(extension.open_session(options, Path(project_dir), extension_config))
         model = DS4Model(configured.session, sampling=configured.sampling, max_tokens=options.tokens)
         runtime = AgentRuntime(
             model,
@@ -204,6 +208,6 @@ def compose_runtime(  # noqa: PLR0913 - Runtime composition mirrors the public r
             store=store,
         )
     except BaseException:
-        configured.close()
+        stack.close()
         raise
-    return runtime, configured.close
+    return runtime, stack.close
