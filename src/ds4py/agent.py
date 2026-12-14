@@ -124,6 +124,12 @@ def build_agent_components(  # noqa: PLR0913 - Agent composition mirrors the run
     recovery = ToolErrorRecovery()
     events = HarnessEventBridge(model.session)
     record = DS4RunRecord(model.session, Path(session_dir or project_dir) / "events.jsonl")
+    # Pax owns the hosted capability list. It leaves out what Pax supplies itself
+    # (its coder tools replace the stock file, shell, skills, and output-limit
+    # capabilities, and Pax supplies its own workspace and ask_user) and what
+    # only the stock TUI renders (Instrumentation), because --minimal loads no
+    # Pax observability plugin to replace it. Add a capability to both lists
+    # only when Pax must run it too.
     components.extend([recovery, events, record, Instrumentation(), notes, owner])
     hosted_components.extend([recovery, events, record, notes, owner])
     if interactive and tool_profile != "pi":
