@@ -58,9 +58,9 @@ A completed Pax turn first awaits `end_hosted_turn(outcome="completed")`, then c
 
 ## Experimental frontend
 
-`ds4py --ui pax` selects the packaged frontend; omitting `--ui` keeps the stock prompt-toolkit TUI. The launcher writes a trusted `ds4py.pax_plugin:DS4Plugin` declaration into an isolated Pax configuration and starts `pax --minimal -x ds4 -m ds4:current`. It does not copy a spike plugin or modify `PYTHONPATH`.
+`ds4py --ui pax` selects the packaged frontend; omitting `--ui` keeps the stock prompt-toolkit TUI. The launcher writes a trusted `ds4py.pax_plugin:DS4Plugin` declaration into an isolated Pax configuration and starts `python -m ds4py.pax_entrypoint --minimal -x ds4 -m ds4:current`. It does not copy a spike plugin or modify `PYTHONPATH`.
 
-`DS4_PAX_HOME` overrides the default `${XDG_CACHE_HOME:-$HOME/.cache}/ds4py/pax` location. Pax configuration, host conversations, and native save records stay together under that root. The launcher passes the existing native model, engine, sampling, tool-profile, request-limit, read-only, trust, and system settings to the plugin. It rejects token traces, prefix files, and rolling context paging until those interfaces have explicit Pax behavior.
+`DS4_PAX_HOME` overrides the default `${XDG_CACHE_HOME:-$HOME/.cache}/ds4py/pax` location. Pax configuration, host conversations, and native save records stay together under that root. The launcher passes the existing native model, engine, sampling, tool-profile, request-limit, read-only, and system settings to the plugin. It rejects token traces, prefix files, rolling context paging, and `--trust-project-settings`, because the trusted plugin declaration already fixes the plugin and Pax project settings stay out of scope.
 
 Maintained tests drive the packaged plugin through a real Pax `Session` and stock `Agent`. They cover a completed prompt with one recorder and one terminal event, plus removal of a rejected image submission followed by a successful text turn. Launcher tests use a real temporary `pax` executable to check isolated configuration, disabled features, prompt forwarding, and exit status. These are fake-native integration tests, not live inference or terminal acceptance.
 
