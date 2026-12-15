@@ -1,20 +1,33 @@
+import json
 from copy import deepcopy
 from typing import cast
 
 import pytest
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import (
+    InstructionBaselinePart,
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    ModelResponse,
+    RetryFeedbackPart,
+    RetryInfo,
+    TextPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 
+from ds4py._pydantic_ai_compat import legacy_retry_prompt
 from ds4py.binding_provenance import (
     PreparedRequestViewProvenance,
     RequestViewMessageProvenance,
     _content_hash,
     message_content_hash,
+    prepare_provenance,
     prepare_request_view_provenance,
     validate_messages,
 )
 from ds4py.errors import EngineError
 from ds4py.message_metadata import DS4_CONTEXT_PAGING, DS4_KEY, DS4_VIEW_OF
-from ds4py.store import SegmentProvenance
+from ds4py.store import SaveRecord, SegmentProvenance
 
 
 def _request(text: str, key: str, **metadata: object) -> ModelRequest:
@@ -90,6 +103,70 @@ def test_public_hash_and_validator_are_canonical_operations() -> None:
     assert validate_messages([message]) is None
 
 
+def test_retry_feedback_content_changes_public_hash() -> None:
+    retry = RetryInfo("model_retry", attempt=1)
+    first = ModelRequest([RetryFeedbackPart("first failure", retry=retry)])
+    second = ModelRequest([RetryFeedbackPart("second failure", retry=retry)])
+
+    assert validate_messages([first, second]) is None
+    assert message_content_hash(first) != message_content_hash(second)
+
+
+def test_tool_return_retry_outcome_changes_hash_without_affecting_ordinary_outcomes() -> None:
+    success = ModelRequest([ToolReturnPart("read", "same", tool_call_id="call", outcome="success")])
+    failed = ModelRequest([ToolReturnPart("read", "same", tool_call_id="call", outcome="failed")])
+    retried = ModelRequest([ToolReturnPart("read", "same", tool_call_id="call", outcome="retried")])
+
+    assert message_content_hash(success) == message_content_hash(failed)
+    assert message_content_hash(success) != message_content_hash(retried)
+
+
+@pytest.mark.parametrize("tool_name", ["read", None])
+def test_pre_079_serialized_retry_save_validates_against_legacy_hash(tool_name: str | None) -> None:
+    old = ModelRequest(
+        [legacy_retry_prompt("try again", tool_name=tool_name, tool_call_id="legacy-call")],
+        metadata={DS4_KEY: "legacy-retry"},
+    )
+    legacy_hash = message_content_hash(old)
+    record = SaveRecord.from_dict(
+        {
+            "version": 2,
+            "session_id": "legacy-session",
+            "conversation_id": "legacy-session",
+            "run_id": "legacy-run",
+            "step_index": 0,
+            "model_id": 1,
+            "quant_bits": 4,
+            "ctx": 4096,
+            "title": "legacy",
+            "created_at": "2026-01-01T00:00:00Z",
+            "last_used": "2026-01-01T00:00:00Z",
+            "payload_bytes": 1,
+            "tokens": 1,
+            "tokens_sha256": "0" * 64,
+            "segments": [
+                {
+                    "start": 0,
+                    "end": 1,
+                    "kind": "tool",
+                    "key": "legacy-retry",
+                    "content_hash": legacy_hash,
+                    "source": "test",
+                }
+            ],
+            "request_view": json.loads(ModelMessagesTypeAdapter.dump_json([old])),
+        }
+    )
+
+    assert record.request_view is not None
+    migrated = record.request_view[0]
+    assert migrated.parts[0].part_kind != "retry-prompt"
+    prepared = prepare_provenance(record.request_view, record.segments, loaded=1)
+
+    assert prepared.records[0].content_hash == legacy_hash
+    assert prepared.bound_messages == (migrated,)
+
+
 def test_arbitrary_additional_canonical_messages_are_valid() -> None:
     canonical, request_view, segments = _valid_input()
     canonical.insert(0, _request("separate old request", "separate-old"))
@@ -126,6 +203,17 @@ def test_mismatched_segment_hash_fails() -> None:
 
     with pytest.raises(EngineError, match=r"content hash.*does not match"):
         _prepare(canonical, request_view, segments)
+
+
+def test_stale_hash_with_resident_instruction_parts_raises_provenance_error() -> None:
+    message = ModelRequest(
+        [UserPromptPart("request"), InstructionBaselinePart(instructions=[])],
+        metadata={DS4_KEY: "old"},
+    )
+    segment = SegmentProvenance(0, 1, "user", "old", "0" * 64, "test")
+
+    with pytest.raises(EngineError, match=r"content hash.*does not match"):
+        prepare_provenance([message], [segment], loaded=1)
 
 
 def test_keyed_segment_must_resolve_to_one_view_message() -> None:

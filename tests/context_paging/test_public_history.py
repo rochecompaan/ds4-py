@@ -8,7 +8,6 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
-    RetryPromptPart,
     TextPart,
     ThinkingPart,
     ToolCallPart,
@@ -16,6 +15,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
+from ds4py._pydantic_ai_compat import legacy_retry_prompt
 from ds4py.context_paging.history import PAGING_TOOL_NAMES, HistoryProjection, UserHistoryItem, project_history
 from ds4py.context_paging.public_history import (
     PublicModelTurn,
@@ -267,7 +267,7 @@ def test_tool_failure_outcomes_are_public_failures(outcome: str) -> None:
 
 def test_retry_prompt_is_a_public_failure() -> None:
     response = ModelResponse([ToolCallPart("read", {}, tool_call_id="call")], metadata={DS4_KEY: "turn"})
-    retry = ModelRequest([RetryPromptPart("Retry prompt: correct input", tool_name="read", tool_call_id="call")])
+    retry = ModelRequest([legacy_retry_prompt("Retry prompt: correct input", tool_name="read", tool_call_id="call")])
 
     turn = _public_turn((response, retry))
 

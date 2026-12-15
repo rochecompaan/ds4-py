@@ -58,7 +58,9 @@ class DS4RunRecord(AbstractCapability):
         self.path = Path(path)
         self.failure: OSError | None = None
         self._run_id: str | None = None
+        self._defer_identity = False
         self._written_run_end = None
+        self._run_end_offset: int | None = None
         self._subscribed = False
         if hasattr(session, "on_event"):
             session.on_event(self._on_engine_event)
@@ -73,8 +75,17 @@ class DS4RunRecord(AbstractCapability):
         if not self._subscribed and hasattr(self.session, "on_event"):
             self.session.on_event(self._on_engine_event)
             self._subscribed = True
-        self._run_id = getattr(ctx, "run_id", None)
+        if not self._defer_identity:
+            self._run_id = getattr(ctx, "run_id", None)
         return self
+
+    def defer_identity(self) -> None:
+        """Let an owning runtime set identity after admitting each run."""
+        self._defer_identity = True
+
+    def begin_run(self, run_id: str) -> None:
+        """Set shared event identity only after runtime admission succeeds."""
+        self._run_id = run_id
 
     def _write(self, record: dict[str, object]) -> None:
         try:
@@ -111,6 +122,18 @@ class DS4RunRecord(AbstractCapability):
             raise
         written_payload = cast("dict[str, JsonValue]", line["payload"])
         self._written_run_end = (line["run_id"], written_payload.get("status"))
+        self._run_end_offset = offset
+
+    def rollback_run_end(self) -> None:
+        """Withdraw a persisted terminal line before its matching bus event is published."""
+        if self._written_run_end is None:
+            return
+        offset = self._run_end_offset
+        if offset is not None:
+            with suppress(OSError), self.path.open("r+b") as handle:
+                handle.truncate(offset)
+        self._written_run_end = None
+        self._run_end_offset = None
 
     def _on_engine_event(self, event: SessionEvent) -> None:
         kind = getattr(event, "kind", type(event).__name__)
@@ -125,6 +148,7 @@ class DS4RunRecord(AbstractCapability):
             terminal = (payload.get("run_id", self._run_id), payload.get("status"))
             if kind == "run_end" and terminal == self._written_run_end:
                 self._written_run_end = None
+                self._run_end_offset = None
                 return
             line = self._line(kind, payload)
         with suppress(OSError):

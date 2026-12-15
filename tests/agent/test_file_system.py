@@ -4,11 +4,12 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-from pydantic_ai.messages import ModelResponse, RetryPromptPart, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.tools import ToolDefinition
 from test_context_strategy import StubBinder
 
+from ds4py._pydantic_ai_compat import is_legacy_retry_prompt
 from ds4py.agent import build_agent_components
 
 
@@ -33,7 +34,11 @@ class MockSession:
 
 
 def _has_tool_return(messages: Any) -> bool:
-    return any(isinstance(part, ToolReturnPart) for message in messages for part in getattr(message, "parts", []))
+    return any(
+        isinstance(part, ToolReturnPart) and part.outcome != "retried"
+        for message in messages
+        for part in getattr(message, "parts", [])
+    )
 
 
 def _run_agent(
@@ -97,7 +102,10 @@ def _run_turns(tmp_path: Path, turns: list[str | tuple[str, dict[str, Any]]]) ->
 
 def _retry_content(result: Any) -> str:
     retries = [
-        part.content for message in result.all_messages() for part in message.parts if isinstance(part, RetryPromptPart)
+        part.content
+        for message in result.all_messages()
+        for part in message.parts
+        if is_legacy_retry_prompt(part) or (isinstance(part, ToolReturnPart) and part.outcome == "retried")
     ]
     assert len(retries) == 1
     assert isinstance(retries[0], str)
@@ -166,7 +174,7 @@ def test_default_read_returns_160_lines_and_next_offset(tmp_path: Path) -> None:
 
     assert "line-160" in content
     assert "line-161" not in content
-    assert "Use offset=160" in content
+    assert "Use offset=161" in content
 
 
 def test_explicit_read_limit_overrides_default(tmp_path: Path) -> None:
@@ -176,7 +184,7 @@ def test_explicit_read_limit_overrides_default(tmp_path: Path) -> None:
 
     assert "line-020" in content
     assert "line-021" not in content
-    assert "Use offset=20" in content
+    assert "Use offset=21" in content
 
 
 def test_read_retains_50000_character_cap(tmp_path: Path) -> None:
@@ -215,7 +223,7 @@ def test_two_bad_tool_calls_finish_with_tool_error(tmp_path: Path) -> None:
         part
         for message in messages
         for part in message.parts
-        if isinstance(part, ToolReturnPart) and part.tool_name == "edit_file"
+        if isinstance(part, ToolReturnPart) and part.tool_name == "edit_file" and part.outcome != "retried"
     ]
     assert result.output == "done"
     assert len(calls) == 2

@@ -11,6 +11,7 @@ from pydantic_ai.messages import (
     ModelResponse,
     TextPart,
     ToolCallPart,
+    ToolReturnPart,
     UserPromptPart,
 )
 from pydantic_ai.tools import ToolDefinition
@@ -123,6 +124,26 @@ def test_same_key_with_changed_hash_does_not_reuse_old_segment() -> None:
 
         assert change.kind == "rewrite"
         assert b"changed" in b"".join(engine.token_text(token) for token in session.transcript.tokens)
+
+
+def test_tool_retry_outcome_incremental_render_matches_fresh_render() -> None:
+    original = [
+        user("run"),
+        ModelResponse([ToolCallPart("read", {}, tool_call_id="call")]),
+        ModelRequest([ToolReturnPart("read", "same", tool_call_id="call", outcome="success")]),
+    ]
+    with fake_engine() as incremental_engine, fake_engine() as fresh_engine:
+        incremental = MessageBinder(incremental_engine.session())
+        incremental.prepare(original)
+        changed = deepcopy(original)
+        cast("ToolReturnPart", changed[2].parts[0]).outcome = "retried"
+
+        change = incremental.prepare(changed)
+        fresh = MessageBinder(fresh_engine.session())
+        fresh.prepare(changed)
+
+        assert change.kind == "rewrite"
+        assert incremental.session.transcript.tokens == fresh.session.transcript.tokens
 
 
 def test_runtime_ids_and_timestamps_do_not_invalidate_unchanged_rendered_content() -> None:

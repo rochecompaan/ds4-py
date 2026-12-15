@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from pydantic_ai.messages import ModelMessage
     from pydantic_ai.tools import RunContext, ToolDefinition
     from pydantic_ai.toolsets import ToolsetTool
-from pydantic_ai_harness import FileSystem
+from pydantic_ai_harness.file_system import FileSystem
 
 _MAX_LINE_COMPARISONS = 10_000
 _MAX_ERROR_LINE_CHARS = 200

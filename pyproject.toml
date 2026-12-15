@@ -14,7 +14,8 @@ dependencies = [
 ]
 optional-dependencies.agent = [
   "prompt-toolkit>=3.0.52,<4",
-  "pydantic-ai-harness[cli]==0.59.0",
+  "pydantic-ai-harness[cli]==0.79.0",
+  "pydantic-ai-pax==0.79.0",
 ]
 scripts.ds4py = "ds4py.cli:main"
 

@@ -12,7 +12,7 @@ from pydantic_ai.messages import (
     ImageUrl,
     ModelRequest,
     ModelResponse,
-    RetryPromptPart,
+    RetryFeedbackPart,
     TextPart,
     ThinkingPart,
     ToolCallPart,
@@ -20,6 +20,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
+from ds4py._pydantic_ai_compat import is_legacy_retry_prompt
 from ds4py.binding_provenance import message_content_hash
 from ds4py.context_paging.estimates import TEXT_UNITS_PER_TOKEN, estimate_image_tokens
 from ds4py.context_paging.text_units import utf16_length
@@ -199,7 +200,7 @@ def _content_units(content: object) -> int:
 def _message_units(message: ModelRequest | ModelResponse) -> int:
     units = 0
     for part in message.parts:
-        if isinstance(part, (UserPromptPart, ToolReturnPart, RetryPromptPart)):
+        if isinstance(part, (UserPromptPart, ToolReturnPart, RetryFeedbackPart)) or is_legacy_retry_prompt(part):
             units += _content_units(part.content)
         elif isinstance(part, (TextPart, ThinkingPart)):
             units += utf16_length(part.content)

@@ -7,13 +7,13 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
-    RetryPromptPart,
     TextPart,
     ThinkingPart,
     ToolCallPart,
     ToolReturnPart,
 )
 
+from ds4py._pydantic_ai_compat import LegacyRetryPromptPart, is_framework_feedback, is_legacy_retry_prompt
 from ds4py.binding_provenance import is_resident_message, message_content_hash, validate_messages
 from ds4py.errors import EngineError
 from ds4py.message_metadata import DS4_KEY
@@ -34,7 +34,7 @@ type HistoryProjectionErrorCode = Literal[
     "INCOMPLETE_TOOL_RESULTS",
     "MISMATCHED_TOOL_RESULT",
 ]
-type ToolResultPart = ToolReturnPart | RetryPromptPart
+type ToolResultPart = ToolReturnPart | LegacyRetryPromptPart
 type RestoreBoundary = Literal["switched", "forked"]
 
 
@@ -58,7 +58,7 @@ class HistoryExchange:
 
     @property
     def failed(self) -> bool:
-        if isinstance(self.result, RetryPromptPart):
+        if is_legacy_retry_prompt(self.result):
             return True
         return isinstance(self.result, ToolReturnPart) and self.result.outcome != "success"
 
@@ -76,7 +76,7 @@ class UserHistoryItem:
 
 @dataclass(frozen=True, slots=True)
 class ModelTurnHistoryItem:
-    """One response and all immediately following canonical tool results."""
+    """One response and all immediately following canonical framework feedback."""
 
     history_id: str
     sequence: int
@@ -127,12 +127,14 @@ def _history_id(message: ModelMessage) -> str:
 
 def _result_parts(message: ModelRequest) -> list[tuple[int, ToolResultPart]]:
     return [
-        (index, part) for index, part in enumerate(message.parts) if isinstance(part, (ToolReturnPart, RetryPromptPart))
+        (index, part)
+        for index, part in enumerate(message.parts)
+        if isinstance(part, ToolReturnPart) or is_legacy_retry_prompt(part)
     ]
 
 
 def _is_result_message(message: ModelMessage) -> bool:
-    return isinstance(message, ModelRequest) and bool(_result_parts(message))
+    return isinstance(message, ModelRequest) and any(is_framework_feedback(part) for part in message.parts)
 
 
 def _response_interrupted(response: ModelResponse) -> bool:

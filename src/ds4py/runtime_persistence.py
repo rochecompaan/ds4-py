@@ -2,21 +2,109 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from copy import deepcopy
-from typing import TYPE_CHECKING
+from datetime import datetime
+from typing import TYPE_CHECKING, cast, override
 
-from pydantic_ai.messages import BinaryContent, BinaryImage, ImageUrl, ToolReturnPart, UserPromptPart
-from pydantic_ai_harness.step_persistence import ContinuableSnapshot
+import anyio
+from pydantic_ai.messages import (
+    BinaryContent,
+    BinaryImage,
+    ImageUrl,
+    ModelMessagesTypeAdapter,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from pydantic_ai_harness._history import STORED_HISTORY_CONTEXT
+from pydantic_ai_harness.media import restore_media
+from pydantic_ai_harness.step_persistence import ContinuableSnapshot, FileStepStore, SnapshotState
 
+from ds4py._json import is_string_key_mapping
+from ds4py._pydantic_ai_compat import preserve_legacy_retry_metadata
 from ds4py.errors import EngineError
 from ds4py.store import SaveRecord, token_digest
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from pydantic_ai.messages import ModelMessage
 
     from ds4py.store import SegmentProvenance
+
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _optional_string(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _snapshot_data(text: str) -> Mapping[str, object]:
+    data = json.loads(text)
+    if not is_string_key_mapping(data):
+        raise TypeError("snapshot must be a JSON object")
+    return data
+
+
+class DS4FileStepStore(FileStepStore):
+    """Preserve serialized retry identity across the Pydantic AI 2.79 migration.
+
+    These overrides mirror Harness 0.79.0 ``FileStepStore.list_snapshots`` and
+    ``FileStepStore.latest_snapshot`` so each snapshot keeps its raw retry metadata.
+    Recheck the mirrored methods and private media helpers on every Harness upgrade
+    until Harness exposes a snapshot decode hook.
+    """
+
+    async def _decode_snapshot(self, run_id: str, data: Mapping[str, object]) -> ContinuableSnapshot:
+        raw_messages = data["messages"]
+        messages_json = raw_messages
+        if self._media_store is not None:
+            messages_json = await restore_media(messages_json, media_store=self._media_store)
+        messages: list[ModelMessage] = ModelMessagesTypeAdapter.validate_python(
+            messages_json,
+            context=STORED_HISTORY_CONTEXT,
+        )
+        preserve_legacy_retry_metadata(messages, raw_messages)
+        timestamp = data.get("timestamp")
+        step = data.get("step_index")
+        state = data.get("state")
+        if not isinstance(timestamp, str) or type(step) is not int or state not in ("complete", "interrupted"):
+            raise ValueError("snapshot has wrong types")
+        return ContinuableSnapshot(
+            run_id=run_id,
+            step_index=step,
+            messages=messages,
+            conversation_id=_optional_string(data.get("conversation_id")),
+            parent_run_id=_optional_string(data.get("parent_run_id")),
+            agent_name=_optional_string(data.get("agent_name")),
+            timestamp=datetime.fromisoformat(timestamp),
+            state=cast("SnapshotState", state),
+            idempotency_key=_optional_string(data.get("idempotency_key")),
+        )
+
+    @override
+    async def list_snapshots(self, *, run_id: str, include_interrupted: bool = False) -> list[ContinuableSnapshot]:
+        texts = await anyio.to_thread.run_sync(self._sync_read_snapshot_texts, run_id)
+        snapshots: list[ContinuableSnapshot] = []
+        for text in texts:
+            try:
+                data = _snapshot_data(text)
+                if data.get("state") == "interrupted" and not include_interrupted:
+                    continue
+                snapshots.append(await self._decode_snapshot(run_id, data))
+            except Exception:
+                _LOGGER.warning("Skipping unparsable snapshot for run %s", run_id, exc_info=True)
+        return snapshots
+
+    @override
+    async def latest_snapshot(self, *, run_id: str, include_interrupted: bool = False) -> ContinuableSnapshot | None:
+        loaded = await anyio.to_thread.run_sync(self._sync_load_latest_snapshot, run_id, include_interrupted)
+        if loaded is None:
+            return None
+        data, _raw_messages = loaded
+        return await self._decode_snapshot(run_id, data)
 
 
 def _contains_image(content: object) -> bool:

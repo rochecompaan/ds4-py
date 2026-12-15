@@ -8,11 +8,13 @@ from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
-    RetryPromptPart,
+    RetryFeedbackPart,
     ToolReturnPart,
     UserPromptPart,
 )
 from typing_extensions import sentinel
+
+from ds4py._pydantic_ai_compat import is_legacy_retry_prompt
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -80,7 +82,9 @@ class NotePreview:
             return []
         parts = last.parts
         is_user = any(isinstance(part, UserPromptPart) for part in parts)
-        is_continuation = any(isinstance(part, (ToolReturnPart, RetryPromptPart)) for part in parts)
+        is_continuation = any(
+            isinstance(part, (ToolReturnPart, RetryFeedbackPart)) or is_legacy_retry_prompt(part) for part in parts
+        )
         if not (is_user or is_continuation):
             return []
 

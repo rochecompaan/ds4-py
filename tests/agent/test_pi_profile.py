@@ -6,12 +6,14 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, TextPart, ToolCallPart, ToolReturnPart
+from _helpers import expected_composed_instructions
+from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.tools import RunContext
 from pydantic_ai_harness.filesystem import FileReadEvent
 from test_context_strategy import StubBinder
 
+from ds4py._pydantic_ai_compat import is_legacy_retry_prompt
 from ds4py.agent import build_agent_components
 from ds4py.agent_composition import ToolProfile
 from ds4py.agent_prompt_pi import PI_CODING_AGENT_INSTRUCTIONS
@@ -107,7 +109,19 @@ def run_profile(
 
 def returns(result: Any) -> list[Any]:
     return [
-        part.content for message in result.all_messages() for part in message.parts if isinstance(part, ToolReturnPart)
+        part.content
+        for message in result.all_messages()
+        for part in message.parts
+        if isinstance(part, ToolReturnPart) and part.outcome != "retried"
+    ]
+
+
+def retries(result: Any) -> list[Any]:
+    return [
+        part
+        for message in result.all_messages()
+        for part in message.parts
+        if is_legacy_retry_prompt(part) or (isinstance(part, ToolReturnPart) and part.outcome == "retried")
     ]
 
 
@@ -135,7 +149,7 @@ def test_pi_instructions_name_only_the_four_tools(tmp_path: Path) -> None:
     result, _ = run_profile(tmp_path)
     first = result.all_messages()[0]
     assert isinstance(first, ModelRequest)
-    assert first.instructions == PI_CODING_AGENT_INSTRUCTIONS
+    assert first.instructions == expected_composed_instructions(PI_CODING_AGENT_INSTRUCTIONS)
     for name in ("read_file", "write_file", "edit_file", "run_command", "start_command"):
         assert name not in PI_CODING_AGENT_INSTRUCTIONS
     for name in ("read", "bash", "edit", "write"):
@@ -146,12 +160,10 @@ def test_pi_system_override_wins(tmp_path: Path) -> None:
     result, _ = run_profile(tmp_path, system="custom rules")
     first = result.all_messages()[0]
     assert isinstance(first, ModelRequest)
-    assert first.instructions == "custom rules"
+    assert first.instructions == expected_composed_instructions("custom rules")
 
 
-@pytest.mark.parametrize(
-    ("offset", "shown", "hidden"), [(0, "line-1", "line-2"), (1, "line-1", "line-2"), (2, "line-2", "line-1")]
-)
+@pytest.mark.parametrize(("offset", "shown", "hidden"), [(1, "line-1", "line-2"), (2, "line-2", "line-1")])
 def test_pi_read_offset_conversion(tmp_path: Path, offset: int, shown: str, hidden: str) -> None:
     (tmp_path / "lines.txt").write_text("line-1\nline-2\n")
     result, _ = run_profile(tmp_path, [("read", {"path": "lines.txt", "offset": offset, "limit": 1})])
@@ -160,13 +172,23 @@ def test_pi_read_offset_conversion(tmp_path: Path, offset: int, shown: str, hidd
     assert hidden not in content
 
 
+@pytest.mark.parametrize("offset", [0, -1])
+def test_pi_read_rejects_offsets_below_one(tmp_path: Path, offset: int) -> None:
+    (tmp_path / "lines.txt").write_text("line-1\nline-2\n")
+    result, _ = run_profile(tmp_path, [("read", {"path": "lines.txt", "offset": offset, "limit": 1})])
+
+    [retry] = retries(result)
+    assert retry.content == "offset must be at least 1"
+    assert returns(result) == []
+
+
 def test_pi_read_defaults_to_2000_lines(tmp_path: Path) -> None:
     (tmp_path / "lines.txt").write_text("".join(f"line-{number}\n" for number in range(1, 2006)))
     result, _ = run_profile(tmp_path, [("read", {"path": "lines.txt"})])
     content = returns(result)[0]
     assert "line-2000" in content
     assert "line-2001" not in content
-    assert "offset=2000" in content
+    assert "offset=2001" in content
 
 
 def test_pi_write_requires_an_existing_parent_and_says_so(tmp_path: Path) -> None:
@@ -176,7 +198,7 @@ def test_pi_write_requires_an_existing_parent_and_says_so(tmp_path: Path) -> Non
     )
     assert "Parent directories must already exist" in exposed["write"].description
     assert not (tmp_path / "nested" / "data.txt").exists()
-    assert any(isinstance(part, RetryPromptPart) for message in result.all_messages() for part in message.parts)
+    assert retries(result)
 
 
 def test_pi_write_and_nonincremental_batch_edit_round_trip(tmp_path: Path) -> None:
@@ -247,8 +269,8 @@ def test_pi_edit_missing_or_binary_file_requests_retry(tmp_path: Path, binary: b
         tmp_path,
         [("edit", {"path": "data.txt", "edits": [{"oldText": "a", "newText": "b"}]})],
     )
-    retries = [part for message in result.all_messages() for part in message.parts if isinstance(part, RetryPromptPart)]
-    assert len(retries) == 1
+    parts = retries(result)
+    assert len(parts) == 1
 
 
 def test_pi_edit_workspace_timeout_is_a_terminal_tool_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -264,8 +286,11 @@ def test_pi_edit_workspace_timeout_is_a_terminal_tool_failure(tmp_path: Path, mo
         [("edit", {"path": "data.txt", "edits": [{"oldText": "a", "newText": "b"}]})],
     )
     parts = [part for message in result.all_messages() for part in message.parts]
-    assert not any(isinstance(part, RetryPromptPart) for part in parts)
-    assert any(isinstance(part, ToolReturnPart) and "read timed out" in str(part.content) for part in parts)
+    assert retries(result) == []
+    assert any(
+        isinstance(part, ToolReturnPart) and part.outcome != "retried" and "read timed out" in str(part.content)
+        for part in parts
+    )
 
 
 def test_pi_bash_round_trip_and_timeout_forwarding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

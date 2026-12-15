@@ -266,6 +266,10 @@ class SessionHistory:
         with self.edit():
             self._transcript.install(segments)
 
+    def annotate_range(self, start: int, end: int, meta: Mapping[str, object]) -> None:
+        """Merge provenance into one bound message range."""
+        self._transcript.annotate_range(start, end, meta)
+
     def reset(self) -> None:
         """Drop history, pause state, and checkpoint keys after a native reset."""
         with self._lock:

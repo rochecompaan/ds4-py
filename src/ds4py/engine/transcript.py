@@ -193,6 +193,17 @@ class Transcript:
             ]
             self._revision += 1
 
+    def annotate_range(self, start: int, end: int, meta: Mapping[str, object]) -> None:
+        """Merge provenance into one message range without changing token history."""
+        with self._lock:
+            self._segments = [
+                replace(segment, meta=MappingProxyType({**segment.meta, **meta}))
+                if segment.start >= start and segment.end <= end
+                else segment
+                for segment in self._segments
+            ]
+            self._revision += 1
+
     def replace(self, tokens: Sequence[int], segments: Sequence[Segment]) -> None:
         """Atomically replace all tokens and provenance with a validated chat history."""
         with self._lock:

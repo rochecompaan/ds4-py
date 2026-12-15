@@ -172,12 +172,12 @@ class PiToolset(WrapperToolset[object]):
 
     def _read_args(self, args: Mapping[str, object]) -> dict[str, object]:
         offset = _integer(args.get("offset", 1), "offset")
-        if offset < 0:
-            raise ModelRetry("offset must be non-negative")
+        if offset < 1:
+            raise ModelRetry("offset must be at least 1")
         limit = _integer(args.get("limit", _READ_MAX_LINES), "limit")
         if limit < 1:
             raise ModelRetry("limit must be at least 1")
-        return {"path": _string(args, "path"), "offset": max(0, offset - 1), "limit": limit}
+        return {"path": _string(args, "path"), "offset": offset, "limit": limit}
 
     def _bash_args(self, args: Mapping[str, object]) -> dict[str, object]:
         return {

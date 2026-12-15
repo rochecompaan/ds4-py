@@ -11,7 +11,8 @@ from pydantic_ai.messages import (
     InstructionDeltaPart,
     ModelRequest,
     ModelResponse,
-    RetryPromptPart,
+    RetryFeedbackPart,
+    RetryInfo,
     TextPart,
     ThinkingPart,
     ToolCallPart,
@@ -20,8 +21,14 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.usage import RequestUsage
 
-from ds4py.context_paging.history import HistoryProjectionError, ModelTurnHistoryItem, project_history
-from ds4py.context_paging.public_history import PublicModelTurn, project_public_history
+from ds4py._pydantic_ai_compat import legacy_retry_prompt
+from ds4py.context_paging.history import (
+    HistoryProjectionError,
+    ModelTurnHistoryItem,
+    UserHistoryItem,
+    project_history,
+)
+from ds4py.context_paging.public_history import PublicModelTurn, PublicUser, project_public_history
 from ds4py.context_paging.recovery_parts import public_item_value
 from ds4py.message_metadata import DS4_KEY, DS4_TIMESTAMP
 
@@ -105,7 +112,9 @@ def _message(entry: dict[str, Any]) -> ModelRequest | ModelResponse:
         text = "\n".join(content)
         call_id = raw["toolCallId"]
         if text.startswith("Retry prompt:"):
-            part: object = RetryPromptPart(text, tool_name=raw["toolName"], tool_call_id=call_id, timestamp=timestamp)
+            part: object = legacy_retry_prompt(
+                text, tool_name=raw["toolName"], tool_call_id=call_id, timestamp=timestamp
+            )
         else:
             outcome = "denied" if "denied" in text.lower() else "failed" if raw["isError"] else "success"
             result_metadata = {key: raw[key] for key in ("nestedCalls", "details") if key in raw}
@@ -123,6 +132,11 @@ def _message(entry: dict[str, Any]) -> ModelRequest | ModelResponse:
 
 def _messages(fixture: dict[str, Any]) -> list[ModelRequest | ModelResponse]:
     return [_message(entry) for entry in fixture["input"]["entries"]]
+
+
+def _retry_feedback(key: str) -> ModelRequest:
+    part = RetryFeedbackPart("try again", retry=RetryInfo("model_retry", attempt=1))
+    return ModelRequest([part], metadata={DS4_KEY: key})
 
 
 @pytest.mark.parametrize("fixture", FIXTURES, ids=lambda fixture: fixture["id"])
@@ -163,6 +177,39 @@ def test_instruction_baseline_and_delta_are_resident_not_public_history(part: ob
     assert projection.resident_messages == (request,)
     assert projection.items == ()
     assert project_public_history(projection) == ()
+
+
+def test_retry_feedback_stays_with_preceding_response_and_out_of_public_user_history() -> None:
+    user = ModelRequest([UserPromptPart("do work")], metadata={DS4_KEY: "user"})
+    first = ModelResponse([TextPart("first")], metadata={DS4_KEY: "first"})
+    feedback = _retry_feedback("feedback")
+    second = ModelResponse([TextPart("second")], metadata={DS4_KEY: "second"})
+
+    projection = project_history([user, first, feedback, second])
+
+    assert [type(item) for item in projection.items] == [UserHistoryItem, ModelTurnHistoryItem, ModelTurnHistoryItem]
+    first_turn = projection.items[1]
+    assert isinstance(first_turn, ModelTurnHistoryItem)
+    assert first_turn.response is first
+    assert first_turn.result_messages == (feedback,)
+    assert first_turn.result_message_indices == (2,)
+    assert first_turn.exchanges == ()
+    second_turn = projection.items[2]
+    assert isinstance(second_turn, ModelTurnHistoryItem)
+    assert second_turn.response_index == 3
+
+    public = project_public_history(projection)
+    assert [type(item) for item in public] == [PublicUser, PublicModelTurn, PublicModelTurn]
+    assert isinstance(public[0], PublicUser)
+    assert public[0].content == ("do work",)
+    assert [item.history_id for item in public] == ["user", "first", "second"]
+
+
+def test_orphaned_retry_feedback_is_rejected() -> None:
+    with pytest.raises(HistoryProjectionError) as caught:
+        project_history([_retry_feedback("orphan")])
+
+    assert caught.value.code == "ORPHAN_TOOL_RESULT"
 
 
 def test_newest_incomplete_turn_is_retained_for_selection_but_not_public() -> None:

@@ -16,7 +16,6 @@ from pydantic_ai.messages import (
     ImageUrl,
     ModelRequest,
     ModelResponse,
-    RetryPromptPart,
     TextPart,
     ToolCallPart,
     ToolReturnPart,
@@ -25,6 +24,7 @@ from pydantic_ai.messages import (
     VideoUrl,
 )
 
+from ds4py._pydantic_ai_compat import is_legacy_retry_prompt
 from ds4py.context_paging.history import (
     PAGING_TOOL_NAMES,
     HistoryProjection,
@@ -298,7 +298,7 @@ def _public_result(
     part_index: int,
     call_names: Mapping[str, str],
 ) -> PublicToolResult:
-    failed = isinstance(result, RetryPromptPart) or (isinstance(result, ToolReturnPart) and result.outcome != "success")
+    failed = is_legacy_retry_prompt(result) or (isinstance(result, ToolReturnPart) and result.outcome != "success")
     tool_name = result.tool_name or call_names.get(result.tool_call_id, "")
     metadata = getattr(result, "metadata", None)
     return PublicToolResult(
@@ -332,7 +332,7 @@ def _public_model_turn(turn: ModelTurnHistoryItem) -> PublicModelTurn | None:
         _public_result(part, message_index, part_index, call_names)
         for message, message_index in zip(turn.result_messages, turn.result_message_indices, strict=True)
         for part_index, part in enumerate(message.parts)
-        if isinstance(part, (ToolReturnPart, RetryPromptPart)) and part.tool_call_id not in excluded
+        if (isinstance(part, ToolReturnPart) or is_legacy_retry_prompt(part)) and part.tool_call_id not in excluded
     )
     files: list[str] = []
     seen: set[str] = set()

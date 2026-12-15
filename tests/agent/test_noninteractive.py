@@ -158,7 +158,7 @@ def test_noninteractive_two_bad_tool_calls_exit_zero(tmp_path: Path, call: str, 
         part
         for message in runtime.messages
         for part in message.parts
-        if isinstance(part, ToolReturnPart) and part.tool_name == tool_name
+        if isinstance(part, ToolReturnPart) and part.tool_name == tool_name and part.outcome != "retried"
     ]
     assert len(returns) == 1
     assert isinstance(returns[0].content, str)
