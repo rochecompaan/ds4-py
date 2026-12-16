@@ -24,6 +24,8 @@ from pydantic_ai_pax.plugins import (
 from ds4py import ThinkMode
 from ds4py.agent_composition import EngineOpenOptions, ToolProfile, compose_runtime
 from ds4py.errors import VisionUnsupported
+from ds4py.pax_commands import native_commands
+from ds4py.pax_status import DS4Status
 from ds4py.store import SessionStore
 
 if TYPE_CHECKING:
@@ -31,6 +33,8 @@ if TYPE_CHECKING:
 
     from pydantic_ai.messages import ModelMessage
     from pydantic_ai.models import Model
+    from pydantic_ai_pax.plugins import Command
+    from pydantic_ai_pax.ui.rendering.status import StatusSegment
 
     from ds4py.runtime import AgentRuntime
 
@@ -104,6 +108,7 @@ class DS4Plugin(Plugin[DS4Settings]):
         super().__init__(host, settings)
         self.runtime, self._close_engine = _open_runtime(settings, Path(self.host.workspace))
         self._turn_messages: list[ModelMessage] | None = None
+        self.status = DS4Status(self.runtime)
 
     @override
     def get_capabilities(self) -> Sequence[AgentCapability[None]]:
@@ -115,6 +120,20 @@ class DS4Plugin(Plugin[DS4Settings]):
             *self.runtime.components.hosted_components,
             *self.runtime.hosted_capabilities(store),
         ]
+
+    @override
+    def get_commands(self) -> Sequence[Command]:
+        return native_commands(
+            self.runtime,
+            self.host.conversation,
+            self.status,
+            self.host.interrupt,
+            lambda: self.status.turn_active,
+        )
+
+    @override
+    def get_status_segments(self) -> Sequence[StatusSegment]:
+        return (self.status.segment,)
 
     @override
     def get_model_providers(self) -> Sequence[ModelProvider]:
@@ -158,6 +177,7 @@ class DS4Plugin(Plugin[DS4Settings]):
     @override
     async def on_turn_start(self, event: TurnStart) -> None:
         self._turn_messages = list(self.host.conversation.messages)
+        self.status.begin_turn()
         self.runtime.begin_hosted_turn()
 
     @override
@@ -178,6 +198,7 @@ class DS4Plugin(Plugin[DS4Settings]):
             if repair_error is not None:
                 raise repair_error
         finally:
+            self.status.end_turn()
             self._turn_messages = None
 
     @override
@@ -185,4 +206,5 @@ class DS4Plugin(Plugin[DS4Settings]):
         try:
             await self.runtime.close()
         finally:
+            self.status.close()
             self._close_engine()

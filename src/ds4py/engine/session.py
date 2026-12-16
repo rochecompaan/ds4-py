@@ -220,6 +220,10 @@ class Session:
     def ctx_used(self) -> int:
         return self._worker.call(lambda e, s: s.pos()).result()
 
+    def ctx(self) -> int:
+        """Live context capacity of the native session."""
+        return self._worker.call(lambda e, s: s.ctx()).result()
+
     def on_event(
         self,
         listener: Callable[[SessionEvent], None],
