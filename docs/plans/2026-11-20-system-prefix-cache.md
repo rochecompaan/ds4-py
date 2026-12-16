@@ -191,4 +191,4 @@ Inspect `git diff origin/main...HEAD` and `git status --short`; ensure only plan
 
 - [ ] **Step 5: Run the required PR review loop**
 
-Load and follow `.agents/skills/pr-review-loop/SKILL.md`, alternating fresh reviewers between the two models requested by the owner. Ask the owner for each ruling before accepting a scope/design change or declining a concrete finding. Fix correctness findings through TDD, rerun affected gates after pushed changes, and record every finding and disposition in the PR's review-evidence section.
+Load and follow the [upstream `pr-review-loop` skill](https://github.com/rochecompaan/patchmill/tree/main/skills/pr-review-loop), alternating fresh reviewers between the two models requested by the owner. Ask the owner for each ruling before accepting a scope/design change or declining a concrete finding. Fix correctness findings through TDD, rerun affected gates after pushed changes, and record every finding and disposition in the PR's review-evidence section.
