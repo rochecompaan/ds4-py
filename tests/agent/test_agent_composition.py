@@ -1,5 +1,7 @@
 import argparse
 import asyncio
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast, override
@@ -279,6 +281,7 @@ def test_noninteractive_extension_receives_one_typed_options_value(
     runtime = runtimes[0]
     assert runtime.project_dir == tmp_path
     assert runtime.kwargs == {
+        "store": None,
         "read_only": True,
         "system": "rules",
         "interactive": False,
@@ -355,6 +358,75 @@ def test_duplicate_generic_parser_option_fails() -> None:
 
     with pytest.raises(argparse.ArgumentError):
         agent_cli.parser(DuplicateOption())
+
+
+def test_context_manager_extension_stays_open_until_the_runtime_closes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import ds4py.model as model_module
+    import ds4py.noninteractive as noninteractive_module
+    import ds4py.runtime as runtime_module
+    from ds4py import agent_cli
+    from ds4py.agent_composition import ConfiguredSession
+
+    events: list[Any] = []
+
+    class ManagedExtension:
+        program = "managed-agent"
+
+        def configure_parser(self, parser: argparse.ArgumentParser) -> None:
+            pass
+
+        def resolve_extension_config(self, args: argparse.Namespace, project_dir: Path) -> object:
+            return object()
+
+        @contextmanager
+        def open_session(
+            self, options: Any, project_dir: Path, extension_config: object
+        ) -> Generator[ConfiguredSession]:
+            events.append("enter")
+            try:
+                yield ConfiguredSession(session=cast("Any", object()), sampling=SamplingPolicy(), close=lambda: None)
+            finally:
+                events.append("exit")
+
+        def configure_commands(self, registry: Any, runtime: Any) -> None:
+            pass
+
+        def before_identity_change(self) -> None:
+            pass
+
+        def after_identity_change(self) -> None:
+            pass
+
+    class Runtime:
+        def __init__(self, model: Any, project_dir: Path, **kwargs: Any) -> None:
+            self.model = model
+
+        async def close(self) -> None:
+            events.append("runtime-close")
+
+    def make_model(actual_session: Any, **kwargs: Any) -> Any:
+        return SimpleNamespace(session=actual_session, kwargs=kwargs)
+
+    async def run_fake(runtime: Any, prompt: str, **kwargs: Any) -> int:
+        events.append("run")
+        return 0
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(model_module, "DS4Model", make_model)
+    monkeypatch.setattr(runtime_module, "AgentRuntime", Runtime)
+    monkeypatch.setattr(noninteractive_module, "run_noninteractive", run_fake)
+
+    result = agent_cli.main(
+        ["--non-interactive", "--prompt", "hello", "--model", "m.gguf", "--lib", str(tmp_path / "libds4.so")],
+        extension=cast("Any", ManagedExtension()),
+    )
+
+    assert result == 0
+    assert events.index("run") < events.index("exit")
+    assert events.index("runtime-close") < events.index("exit")
 
 
 def test_extension_program_labels_parser_and_top_level_errors(

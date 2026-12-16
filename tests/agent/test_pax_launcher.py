@@ -1,0 +1,367 @@
+"""The opt-in Pax launcher configures an installed plugin and real child process."""
+
+import importlib
+import json
+import os
+import signal
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import cast
+
+import pytest
+from pydantic_ai_pax.config.settings_store import SettingsStore
+
+from ds4py import ThinkMode, cli, pax_launcher
+
+
+def _settings_store(home: Path) -> SettingsStore:
+    return SettingsStore(home / "config" / "pydantic-ai-pax" / "config.db")
+
+
+def _install_fake_python(monkeypatch: pytest.MonkeyPatch, root: Path) -> None:
+    executable = root / "bin" / "python"
+    executable.parent.mkdir()
+    executable.write_text(
+        f"""#!{sys.executable}
+import json
+import os
+import signal
+import sys
+from pathlib import Path
+from typing import Callable, cast
+import signal
+import subprocess
+
+signal_number = os.environ.get("PAX_PROBE_SIGNAL")
+if signal_number:
+    os.kill(os.getpid(), int(signal_number))
+root = Path(os.environ["PAX_PROBE_ROOT"])
+(root / "argv.json").write_text(json.dumps(sys.argv[1:]))
+(root / "executable.txt").write_text(sys.argv[0])
+(root / "env.json").write_text(json.dumps({{
+    key: os.environ.get(key)
+    for key in ("DS4_PAX_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "PYTHONPATH")
+}}))
+raise SystemExit(int(os.environ.get("PAX_PROBE_EXIT", "0")))
+"""
+    )
+    executable.chmod(0o755)
+    monkeypatch.setenv("PAX_PROBE_ROOT", str(root))
+
+
+def _prepare_launch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SettingsStore:
+    home = tmp_path / "pax-home"
+    monkeypatch.setenv("DS4_PAX_HOME", str(home))
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    store = _settings_store(home)
+    store.set("sessions.naming", True)
+    store.set("run.code_mode", True)
+    store.set("run.speculative_code_mode", True)
+    _install_fake_python(monkeypatch, tmp_path)
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "bin" / "python"))
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
+    return store
+
+
+def test_pax_ui_launches_installed_plugin_with_safe_isolated_settings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A launch must not inherit unsafe naming/code-mode preferences or require spike files."""
+    store = _prepare_launch(monkeypatch, tmp_path)
+    home = Path(os.environ["DS4_PAX_HOME"])
+    library = tmp_path / "libds4.so"
+
+    result = cli.main(
+        [
+            "--ui",
+            "pax",
+            "--model",
+            "custom.gguf",
+            "--ctx",
+            "32000",
+            "--tokens",
+            "1234",
+            "--cpu",
+            "--think",
+            "low",
+            "--seed",
+            "7",
+            "--threads",
+            "3",
+            "--lib",
+            str(library),
+            "--read-only",
+            "--system",
+            "persistent rules",
+            "--tool-profile",
+            "native",
+            "--request-limit",
+            "9",
+            "--temp",
+            "0.2",
+            "--top-k",
+            "4",
+            "--top-p",
+            "0.8",
+            "--min-p",
+            "0.1",
+        ]
+    )
+
+    assert result == 0
+    assert json.loads((tmp_path / "argv.json").read_text()) == [
+        "-m",
+        "ds4py.pax_entrypoint",
+        "--minimal",
+        "-x",
+        "ds4",
+        "-m",
+        "ds4:current",
+    ]
+    assert json.loads((tmp_path / "env.json").read_text()) == {
+        "DS4_PAX_HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / "config"),
+        "XDG_STATE_HOME": str(home / "state"),
+        "PYTHONPATH": None,
+    }
+    launched = store.load()
+    assert launched.session_namer is False
+    assert launched.code_mode is False
+    assert launched.speculative_code_mode is False
+    assert launched.request_limit == 9
+    [plugin] = [plugin for plugin in store.plugins() if plugin.id == "ds4"]
+    assert plugin.factory == "ds4py.pax_plugin:DS4Plugin"
+    from ds4py.pax_plugin import DS4Plugin
+
+    module_name, class_name = plugin.factory.split(":", 1)
+    assert getattr(importlib.import_module(module_name), class_name) is DS4Plugin
+    assert plugin.enabled is True
+    assert plugin.settings == {
+        "model": "custom.gguf",
+        "ctx": 32000,
+        "tokens": 1234,
+        "backend": "cpu",
+        "think": int(ThinkMode.LOW),
+        "seed": 7,
+        "threads": 3,
+        "lib": str(library),
+        "temperature": 0.2,
+        "top_k": 4,
+        "top_p": 0.8,
+        "min_p": 0.1,
+        "tool_profile": "native",
+        "read_only": True,
+        "interactive": True,
+        "system": "persistent rules",
+        "store_root": str(home / "ds4-native"),
+        "request_limit": 9,
+    }
+
+
+@pytest.mark.parametrize("prompt_file", [False, True])
+@pytest.mark.parametrize("prompt", ["hello", "--version"])
+def test_pax_ui_maps_noninteractive_prompts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, prompt_file: bool, prompt: str
+) -> None:
+    """Pax must receive even a dash-leading prompt as one literal option value."""
+    _prepare_launch(monkeypatch, tmp_path)
+    argv = ["--ui", "pax", "--non-interactive"]
+    if prompt_file:
+        source = tmp_path / "prompt.txt"
+        source.write_text(prompt)
+        argv.extend(["--prompt-file", str(source)])
+    else:
+        # The outer argparse parser also needs the joined form for a dash-leading value.
+        argv.append(f"--prompt={prompt}")
+
+    assert cli.main(argv) == 0
+    assert json.loads((tmp_path / "argv.json").read_text())[-1] == f"--prompt={prompt}"
+    [plugin] = [plugin for plugin in _settings_store(Path(os.environ["DS4_PAX_HOME"])).plugins() if plugin.id == "ds4"]
+    assert plugin.settings["interactive"] is False
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        ["--trace", "trace.jsonl"],
+        ["--prefix-file", "prefix.txt"],
+        ["--trust-project-settings"],
+        ["--context-strategy", "rolling"],
+        ["--context-token-budget", "5000"],
+        ["--context-trim-to", "100"],
+    ],
+)
+def test_pax_ui_rejects_stock_only_options(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], option: list[str]
+) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+
+    assert cli.main(["--ui", "pax", *option]) == 1
+    assert "not supported with --ui pax" in capsys.readouterr().err
+    assert not (tmp_path / "argv.json").exists()
+
+
+@pytest.mark.parametrize("prompt_file", [False, True])
+def test_pax_ui_rejects_interactive_one_shot_prompts(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    prompt_file: bool,
+) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    prompt_args = ["--prompt=hello"]
+    if prompt_file:
+        source = tmp_path / "prompt.txt"
+        source.write_text("hello")
+        prompt_args = ["--prompt-file", str(source)]
+
+    assert cli.main(["--ui", "pax", *prompt_args]) == 1
+    assert "require --non-interactive with --ui pax" in capsys.readouterr().err
+    assert not (tmp_path / "argv.json").exists()
+
+
+def test_pax_ui_does_not_execute_pax_from_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+
+    assert cli.main(["--ui", "pax"]) == 0
+    assert (tmp_path / "executable.txt").read_text() == str(tmp_path / "bin" / "python")
+
+
+def test_pax_ui_reports_a_missing_pax_package_without_importing_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("DS4_PAX_HOME", str(tmp_path / "pax-home"))
+    monkeypatch.setattr("ds4py.agent_cli.find_spec", lambda name: None)
+    # The guard must run before the import, so a blocked module proves the order.
+    monkeypatch.setitem(sys.modules, "ds4py.pax_launcher", None)
+
+    assert cli.main(["--ui", "pax"]) == 1
+    assert "pydantic-ai-pax not found" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("cache_home", ["", "relative-cache"])
+def test_pax_home_ignores_a_relative_or_empty_cache_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cache_home: str
+) -> None:
+    monkeypatch.delenv("DS4_PAX_HOME", raising=False)
+    monkeypatch.setenv("XDG_CACHE_HOME", cache_home)
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    assert pax_launcher._home() == tmp_path / ".cache" / "ds4py" / "pax"
+
+
+def test_pax_ui_reports_a_signalled_child_as_128_plus_the_signal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    monkeypatch.setenv("PAX_PROBE_SIGNAL", "9")
+
+    assert cli.main(["--ui", "pax"]) == 137
+
+
+def test_pax_ui_shuts_down_the_child_without_a_traceback_on_ctrl_c(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    waits: list[float | None] = []
+
+    class FakeChild:
+        def wait(self, timeout: float | None = None) -> int:
+            waits.append(timeout)
+            if len(waits) == 1:
+                raise KeyboardInterrupt
+            return 130
+
+    monkeypatch.setattr(pax_launcher.subprocess, "Popen", lambda *args, **kwargs: FakeChild())
+
+    assert cli.main(["--ui", "pax"]) == 130
+    assert len(waits) == 2
+    assert waits[0] is None
+    assert waits[1] == pax_launcher.INTERRUPT_GRACE
+
+
+def test_pax_ui_terminates_a_child_that_ignores_the_interrupt(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    calls: list[str] = []
+
+    class StubbornChild:
+        def wait(self, timeout: float | None = None) -> int:
+            calls.append("wait")
+            if len(calls) == 1:
+                raise KeyboardInterrupt
+            if len(calls) == 2:
+                raise subprocess.TimeoutExpired("pax", timeout or 0)
+            return -15
+
+        def terminate(self) -> None:
+            calls.append("terminate")
+
+    monkeypatch.setattr(pax_launcher.subprocess, "Popen", lambda *args, **kwargs: StubbornChild())
+
+    assert cli.main(["--ui", "pax"]) == 130
+    assert calls == ["wait", "wait", "terminate", "wait"]
+
+
+def test_pax_ui_forwards_supervisor_signals_and_restores_them(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    sent: list[int] = []
+    original = {signum: signal.getsignal(signum) for signum in (signal.SIGTERM, signal.SIGHUP)}
+
+    class FakeChild:
+        def poll(self) -> None:
+            return None
+
+        def send_signal(self, signum: int) -> None:
+            sent.append(signum)
+
+        def wait(self, timeout: float | None = None) -> int:
+            for signum in (signal.SIGTERM, signal.SIGHUP):
+                handler = cast("Callable[[int, object | None], None]", signal.getsignal(signum))
+                handler(signum, None)
+            return 0
+
+    monkeypatch.setattr(pax_launcher.subprocess, "Popen", lambda *args, **kwargs: FakeChild())
+
+    assert cli.main(["--ui", "pax"]) == 0
+    assert sent == [signal.SIGTERM, signal.SIGHUP]
+    assert {signum: signal.getsignal(signum) for signum in original} == original
+
+
+def test_pax_ui_escalates_when_a_second_interrupt_arrives(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    calls: list[str] = []
+
+    class StubbornChild:
+        def poll(self) -> None:
+            return None
+
+        def send_signal(self, signum: int) -> None:
+            pass
+
+        def wait(self, timeout: float | None = None) -> int:
+            calls.append("wait")
+            if len(calls) <= 2:
+                raise KeyboardInterrupt
+            if len(calls) == 4:
+                raise subprocess.TimeoutExpired("pax", timeout or 0)
+            return -9
+
+        def terminate(self) -> None:
+            calls.append("terminate")
+
+        def kill(self) -> None:
+            calls.append("kill")
+
+    monkeypatch.setattr(pax_launcher.subprocess, "Popen", lambda *args, **kwargs: StubbornChild())
+
+    assert cli.main(["--ui", "pax"]) == 130
+    assert calls == ["wait", "wait", "terminate", "wait", "kill", "wait"]
+
+
+def test_pax_ui_returns_the_child_exit_status(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    monkeypatch.setenv("PAX_PROBE_EXIT", "23")
+
+    assert cli.main(["--ui", "pax"]) == 23

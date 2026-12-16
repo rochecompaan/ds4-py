@@ -49,6 +49,38 @@ uv run --extra agent ds4py \
 Read [the agent guide](docs/agent.md) for workspace access, sessions, restore
 paths, and storage.
 
+### Experimental Pax frontend
+
+The stock prompt-toolkit interface remains the default. Opt in to Pax explicitly:
+
+```bash
+uv run --extra agent ds4py \
+  --ui pax \
+  --model /absolute/path/ds4f-q2.gguf \
+  --backend cpu
+```
+
+Run one headless Pax prompt with `--non-interactive --prompt "Explain this
+repository"` (or `--prompt-file`). Interactive Pax sessions do not accept an
+initial prompt; the launcher rejects `--prompt` and `--prompt-file` without
+`--non-interactive`. The Pax frontend accepts the same model,
+engine, sampling, tool-profile, request-limit, read-only, and
+system-instruction options. It rejects `--trace`, `--prefix-file`,
+`--trust-project-settings`, and rolling context paging rather than ignoring
+them. Use `--ui stock` or omit `--ui` to
+return to the standard interface.
+
+Pax starts with fresh conversation history; it does not import existing ds4
+sessions. Configuration, Pax history, and native save records live under
+`${XDG_CACHE_HOME:-$HOME/.cache}/ds4py/pax`. Set `DS4_PAX_HOME` to use another
+location. The launcher uses Pax's minimal profile and disables automatic
+session naming, code mode, and speculative code mode so a second agent cannot
+share the native session.
+
+This frontend is experimental. Native live acceptance, full terminal
+conformance, and ds4-specific Pax commands and status displays remain follow-up
+work.
+
 ### Compact context
 
 The default agent uses `LLMCompaction` to summarize older history automatically

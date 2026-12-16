@@ -446,6 +446,8 @@ agent = [
     { name = "prompt-toolkit" },
     { name = "pydantic-ai-harness", extra = ["cli"] },
     { name = "pydantic-ai-pax" },
+    { name = "pyfiglet" },
+    { name = "rich" },
 ]
 
 [package.dev-dependencies]
@@ -462,6 +464,8 @@ requires-dist = [
     { name = "prompt-toolkit", marker = "extra == 'agent'", specifier = ">=3.0.52,<4" },
     { name = "pydantic-ai-harness", extras = ["cli"], marker = "extra == 'agent'", specifier = "==0.79.0" },
     { name = "pydantic-ai-pax", marker = "extra == 'agent'", specifier = "==0.79.0" },
+    { name = "pyfiglet", marker = "extra == 'agent'", specifier = ">=1.0.4" },
+    { name = "rich", marker = "extra == 'agent'", specifier = ">=14" },
     { name = "typing-extensions", specifier = ">=4.16.0,<5" },
 ]
 provides-extras = ["agent"]

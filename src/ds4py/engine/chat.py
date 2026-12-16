@@ -2,7 +2,7 @@
 
 from typing import TYPE_CHECKING, cast
 
-from ds4py.errors import EngineError
+from ds4py.errors import EngineError, VisionUnsupported
 
 from .decode import GenerateJob
 from .pause import resolve_control
@@ -55,7 +55,7 @@ def append_message(
 ) -> Segment:
     """Append one plain-payload chat message, initializing an empty chat if needed."""
     if images:
-        raise EngineError("image input requires M5 vision support")
+        raise VisionUnsupported("image input requires M5 vision support")
     _start_if_empty(session)
     history = session.history
     with history.edit():
@@ -70,7 +70,7 @@ def append_user(
     images: Sequence[object] = (),
 ) -> Segment:
     if images:
-        raise EngineError("image input requires M5 vision support")
+        raise VisionUnsupported("image input requires M5 vision support")
     _start_if_empty(session)
     history = session.history
     with history.edit():

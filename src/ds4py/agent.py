@@ -35,6 +35,9 @@ if TYPE_CHECKING:
     from ds4py.model import DS4Model
 
 
+STOCK_ONLY = (DS4FileSystem, Shell, DS4ShellJobs, Skills, ToolOutputLimits, Instrumentation, AskUser)
+
+
 class AgentOptions(TypedDict, total=False):
     capabilities: list[AbstractCapability]
     instructions: str
@@ -44,6 +47,7 @@ class AgentOptions(TypedDict, total=False):
 class AgentComponents:
     agent: Agent
     components: list[AbstractCapability]
+    hosted_components: list[AbstractCapability]
     compactor: LLMCompaction
     instructions: str
 
@@ -74,11 +78,15 @@ def build_agent_components(  # noqa: PLR0913 - Agent composition mirrors the run
     family = getattr(getattr(getattr(model.session, "engine", None), "info", None), "family", "")
     tool_profile = resolve_tool_profile(tool_profile, family=family)
 
-    components: list[AbstractCapability] = [LocalWorkspace(project_dir, read_only=read_only)]
+    workspace = LocalWorkspace(project_dir, read_only=read_only)
+    components: list[AbstractCapability] = [workspace]
     if tool_profile == "pi":
-        components.extend([PiProfile(project_dir), RepoContext(workspace_dir=project_dir)])
+        profile = PiProfile(project_dir)
+        repo_context = RepoContext(workspace_dir=project_dir)
+        components.extend([profile, repo_context])
         default_instructions = PI_CODING_AGENT_INSTRUCTIONS
     else:
+        repo_context = RepoContext(workspace_dir=project_dir)
         components.extend(
             [
                 DS4FileSystem(
@@ -100,7 +108,7 @@ def build_agent_components(  # noqa: PLR0913 - Agent composition mirrors the run
                 ),
                 Shell(cwd=project_dir),
                 DS4ShellJobs(model.session, project_dir),
-                RepoContext(workspace_dir=project_dir),
+                repo_context,
                 Skills(
                     directories=[
                         project_dir / ".claude" / "skills",
@@ -113,19 +121,19 @@ def build_agent_components(  # noqa: PLR0913 - Agent composition mirrors the run
             ]
         )
         default_instructions = DEFAULT_CODING_AGENT_INSTRUCTIONS
-    components.extend(
-        [
-            ToolErrorRecovery(),
-            HarnessEventBridge(model.session),
-            DS4RunRecord(model.session, Path(session_dir or project_dir) / "events.jsonl"),
-            Instrumentation(),
-            notes,
-            owner,
-        ]
-    )
+    recovery = ToolErrorRecovery()
+    events = HarnessEventBridge(model.session)
+    record = DS4RunRecord(model.session, Path(session_dir or project_dir) / "events.jsonl")
+    components.extend([recovery, events, record, Instrumentation(), notes, owner])
     if interactive and tool_profile != "pi":
         components.append(AskUser(answerer=question_answerer))
 
+    # Pax runs the shared workspace so it defers to ds4's LocalWorkspace and
+    # --read-only still holds. It leaves out the stock coder tools (Pax's coder
+    # plugin supplies them), AskUser (Pax supplies its own), and Instrumentation
+    # (only the stock TUI renders it; --minimal loads no Pax observability plugin
+    # to replace it). A new capability reaches Pax unless it is listed here.
+    hosted_components = [item for item in components if not isinstance(item, STOCK_ONLY)]
     options: AgentOptions = {
         "capabilities": components,
         "instructions": system if system is not None else default_instructions,
@@ -133,6 +141,7 @@ def build_agent_components(  # noqa: PLR0913 - Agent composition mirrors the run
     return AgentComponents(
         agent=Agent(model, **options),
         components=components,
+        hosted_components=hosted_components,
         compactor=compactor,
         instructions=options["instructions"],
     )
