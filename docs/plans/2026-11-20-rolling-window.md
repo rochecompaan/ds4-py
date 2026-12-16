@@ -887,7 +887,7 @@ Run `git diff --check`, inspect `git diff main...HEAD` and `git status --short`,
 
 - [ ] **Step 6: Run the required author-side PR review loop**
 
-Load and follow `.agents/skills/pr-review-loop/SKILL.md` before requesting human review. Give fresh reviewers the spec, plan, base/head, diff, acceptance criteria, portable results, and Salad evidence. Record every accepted, declined, and deferred finding and every human reviewer callout. Rerun the loop after pushed code changes.
+Load and follow the [upstream `pr-review-loop` skill](https://github.com/rochecompaan/patchmill/tree/main/skills/pr-review-loop) before requesting human review. Give fresh reviewers the spec, plan, base/head, diff, acceptance criteria, portable results, and Salad evidence. Record every accepted, declined, and deferred finding and every human reviewer callout. Rerun the loop after pushed code changes.
 
 - [ ] **Step 7: Push and open the PR**
 

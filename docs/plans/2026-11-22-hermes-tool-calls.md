@@ -288,5 +288,5 @@ git commit -m "test(compaction): cover Hermes tool marker masking"
 
 - [ ] Review the diff against the spec and list every actual departure, including any discovered during implementation.
 - [ ] Push `feat/hermes-tool-calls` and open the PR with a short body containing the feature summary, departures, exact static/portable gate counts, and the full downstream issue URL from the handoff. Add no tool or agent trailers.
-- [ ] Run the repository `pr-review-loop` skill, alternate the two reviewer models specified by the handoff, ask the owner for every decline/defer ruling, and record all findings in the PR evidence.
+- [ ] Run the [upstream `pr-review-loop` skill](https://github.com/rochecompaan/patchmill/tree/main/skills/pr-review-loop), alternate the two reviewer models specified by the handoff, ask the owner for every decline/defer ruling, and record all findings in the PR evidence.
 - [ ] Report the PR URL, head commit, duplicate-key ruling, departures, and gate counts. After the review loop, read the separate tool-profile handoff requested by the owner.
