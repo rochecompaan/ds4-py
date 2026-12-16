@@ -88,7 +88,8 @@ Agent correctness review happens on the author's side, before a person
 reviews the PR.
 
 - Authors check whether the [`pr-review-loop`](https://github.com/rochecompaan/patchmill/tree/main/skills/pr-review-loop)
-  skill is available. If it is not, they install it from that upstream source.
+  skill is available. If it is not, they install it from that upstream source
+  into their agent's user-level skill directory, not into this repository.
   They run it before requesting human review and again after they push code
   changes, including changes made in answer to a human reviewer.
 - We strongly recommend that human reviewers do not run agents for
