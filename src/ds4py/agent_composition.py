@@ -66,6 +66,8 @@ class EngineOpenOptions:
     top_p: float | None
     min_p: float | None
     tool_profile: ToolProfile = "auto"
+    ssd_streaming: bool = False
+    ssd_streaming_cache_bytes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -139,6 +141,8 @@ class DefaultAgentExtension:
                     seed=options.seed,
                     threads=options.threads,
                     lib=options.lib,
+                    ssd_streaming=options.ssd_streaming,
+                    ssd_streaming_cache_bytes=options.ssd_streaming_cache_bytes,
                 )
             )
             session = engine.session()

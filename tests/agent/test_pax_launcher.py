@@ -209,6 +209,7 @@ def test_pax_ui_maps_noninteractive_prompts(
         ["--trace", "trace.jsonl"],
         ["--prefix-file", "prefix.txt"],
         ["--trust-project-settings"],
+        ["--ssd-streaming", "--ssd-streaming-cache-bytes", "6442450944"],
         ["--context-strategy", "rolling"],
         ["--context-token-budget", "5000"],
         ["--context-trim-to", "100"],

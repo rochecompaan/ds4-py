@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ds4py import ThinkMode
+from ds4py._native.protocol import validate_ssd_streaming
 from ds4py.agent_composition import (
     THINK_MODES,
     AgentExtension,
@@ -60,6 +61,8 @@ def parser(extension: AgentExtension | None = None) -> argparse.ArgumentParser:
     result.add_argument("--tool-profile", choices=("auto", "native", "pi"), default="auto")
     result.add_argument("-m", "--model", default="ds4flash.gguf")
     result.add_argument("-c", "--ctx", type=int, default=100_000)
+    result.add_argument("--ssd-streaming", action="store_true", help="stream model experts from SSD")
+    result.add_argument("--ssd-streaming-cache-bytes", type=int, metavar="BYTES", help="requested expert cache size")
     result.add_argument("-n", "--tokens", type=int, default=50_000)
     result.add_argument("--request-limit", type=_positive_int, default=100)
     result.add_argument("--context-strategy", choices=("compaction", "rolling"), default="compaction")
@@ -123,6 +126,7 @@ def open_runtime(
     hooks_configured = extension is not None
     extension = DefaultAgentExtension() if extension is None else extension
     project_dir = Path(project_dir)
+    validate_ssd_streaming(args.ssd_streaming, args.ssd_streaming_cache_bytes)
     rolling_settings = None
     if args.context_strategy == "rolling":
         from ds4py.context_paging.settings import resolve_settings
@@ -150,6 +154,8 @@ def open_runtime(
         top_p=args.top_p,
         min_p=args.min_p,
         tool_profile=args.tool_profile,
+        ssd_streaming=args.ssd_streaming,
+        ssd_streaming_cache_bytes=args.ssd_streaming_cache_bytes,
     )
     runtime, close = compose_runtime(
         options,

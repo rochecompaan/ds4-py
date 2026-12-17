@@ -339,12 +339,14 @@ class SessionHistory:
                 self._transcript.append(segment.tokens, segment.kind)
 
     def _sync_chat(self) -> None:
-        """Load or sync the staged preamble and hold its system checkpoint."""
+        """Load or sync the staged preamble and checkpoint it when supported."""
         tokens = self._transcript.tokens
         if not tokens:
             return
         sync_system_prefix(self._session, tokens)
-        self._checkpoint_native(SYSTEM)
+        # Mellum keeps live KV, but its native in-memory snapshots are disabled.
+        if not self._session.engine.info.is_mellum:
+            self._checkpoint_native(SYSTEM)
 
     def _set_chat(self) -> None:
         with self._lock:

@@ -111,6 +111,43 @@ def test_configured_session_exit_closes_wrapper() -> None:
     assert closed == ["closed"]
 
 
+def test_stock_cli_forwards_streaming_to_public_open(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from ds4py import agent_cli
+
+    open_engine = ds4py.open
+    seen = []
+
+    def record(*args: Any, **kwargs: Any) -> Any:
+        seen.append((kwargs["ctx"], kwargs["ssd_streaming"], kwargs["ssd_streaming_cache_bytes"]))
+        return open_engine(*args, **kwargs, native=FakeNative())
+
+    monkeypatch.setattr(ds4py, "open", record)
+    args = agent_cli.parser().parse_args(
+        ["--ctx", "32768", "--ssd-streaming", "--ssd-streaming-cache-bytes", "6442450944"]
+    )
+    with agent_cli.open_runtime(args, tmp_path):
+        pass
+
+    assert seen == [(32768, True, 6 << 30)]
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (["--ssd-streaming"], "requires a cache byte budget"),
+        (["--ssd-streaming-cache-bytes", "1"], "requires SSD streaming"),
+        (["--ssd-streaming", "--ssd-streaming-cache-bytes", str(1 << 64)], "positive uint64"),
+    ],
+)
+def test_cli_rejects_invalid_streaming_before_open(
+    argv: list[str], message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ds4py import agent_cli
+
+    assert agent_cli.main(argv) == 1
+    assert message in capsys.readouterr().err
+
+
 class RecordingExtension:
     program = "companion-agent"
 
@@ -245,6 +282,9 @@ def test_noninteractive_extension_receives_one_typed_options_value(
             "7",
             "--tool-profile",
             "pi",
+            "--ssd-streaming",
+            "--ssd-streaming-cache-bytes",
+            "6442450944",
             "--system",
             "rules",
             "--read-only",
@@ -271,6 +311,8 @@ def test_noninteractive_extension_receives_one_typed_options_value(
             top_p=0.0,
             min_p=0.0,
             tool_profile="pi",
+            ssd_streaming=True,
+            ssd_streaming_cache_bytes=6 << 30,
         )
     ]
     assert extension.project_dirs == [tmp_path]
