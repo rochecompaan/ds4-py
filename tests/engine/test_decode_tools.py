@@ -1,7 +1,7 @@
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, cast, override
 
 import pytest
 
@@ -32,6 +32,7 @@ GLM_TWO = (
     "<tool_call>second<arg_key>y</arg_key><arg_value>2</arg_value></tool_call>"
 )
 QWEN = "<tool_call><function=read><parameter=path>/tmp/x</parameter></function></tool_call>"
+HERMES = '<tool_call>{"name":"read","arguments":{"path":"/tmp/x"}}</tool_call>'
 
 
 def scripted(tokens: Any) -> Any:
@@ -45,7 +46,8 @@ def native_for(family: Any, text: Any) -> FakeNative:
         family=family,
         is_deepseek41=family == "deepseek41",
         is_glm_dsa=family == "glm",
-        is_qwen4=family == "qwen",
+        is_qwen4=family in ("qwen", "hermes"),
+        is_mellum=family == "hermes",
     )
     return FakeNative(info=info, script=scripted(tokenize_rendered(text)))
 
@@ -179,6 +181,40 @@ def test_eos_finalizes_an_incomplete_call_as_parser_error(workers: Any) -> None:
     assert stream.snapshot.state == "ERROR" and event_calls(events) == []
 
 
+def test_hermes_default_thinking_allows_direct_tool_call(workers: Any) -> None:
+    events, _, stream, _ = run_native(workers, native_for("hermes", HERMES), think=ThinkMode.HIGH)
+    calls = event_calls(events)
+    assert len(calls) == 1 and events[-1] == Stopped("tool_call_complete")
+    assert calls[0].calls[0].name == "read" and calls[0].calls[0].args["path"] == "/tmp/x"
+    assert not any(isinstance(event, Thinking) for event in events)
+    assert stream.finalized and not stream.parser.wants_greedy_sampling()
+
+
+def test_hermes_default_thinking_keeps_plain_answer_outside_thinking(workers: Any) -> None:
+    events, _, _, _ = run_native(workers, native_for("hermes", "Ready"), think=ThinkMode.HIGH)
+    assert events[-1] == Stopped("stop_token")
+    assert not any(isinstance(event, Thinking) for event in events)
+    deltas = [event for event in events if isinstance(event, TextDelta)]
+    assert "".join(event.text for event in deltas) == "Ready"
+    assert all(not event.thinking for event in deltas)
+
+
+def test_hermes_paired_thought_markers_toggle_thinking(workers: Any) -> None:
+    events, _, _, _ = run_native(workers, native_for("hermes", "<think>plan</think>answer"), think=ThinkMode.HIGH)
+    assert events[-1] == Stopped("stop_token")
+    assert [event.on for event in events if isinstance(event, Thinking)] == [True, False]
+    deltas = [event for event in events if isinstance(event, TextDelta)]
+    assert "".join(event.text for event in deltas if event.thinking) == "plan"
+    assert "".join(event.text for event in deltas if not event.thinking) == "answer"
+
+
+def test_hermes_stray_think_marker_under_nothink_is_abnormal(workers: Any) -> None:
+    events, transcript, _, _ = run_native(workers, native_for("hermes", "hello<think>"), think=ThinkMode.NONE)
+    assert events[-1] == Stopped("think_control_stop")
+    marker = tokenize_rendered("<think>")[0]
+    assert marker not in transcript.tokens
+
+
 def test_raw_round_has_no_parser_or_display_events(workers: Any) -> None:
     events, _, stream, _ = run_native(workers, native_for("glm", GLM_TWO), chat=False)
     assert stream is None and events[-1] == Stopped("stop_token")
@@ -200,6 +236,12 @@ class StopEngine:
     def is_stop_for_think_mode(self, token: Any, mode: Any) -> Any:
         self.chat_stops.append((token, mode))
         return token == 0
+
+    def stop_class(self, token: Any) -> int:
+        return 0
+
+    def is_thinking_control(self, token: Any) -> bool:
+        return False
 
     def token_text(self, token: Any) -> bytes:
         return bytes(self.texts.get(token, b"x"))
@@ -247,6 +289,55 @@ def test_raw_and_chat_use_their_respective_stop_bindings() -> None:
         assert bool(engine.raw_stops) != chat
         if chat:
             assert engine.chat_stops == [(0, ThinkMode.HIGH)]
+
+
+class ProtocolStopEngine(StopEngine):
+    def __init__(self) -> None:
+        super().__init__()
+        self.info = replace(
+            FakeNative()._info,
+            family="hermes",
+            is_mellum=True,
+            is_qwen4=True,
+        )
+
+    @override
+    def is_stop(self, token: Any) -> Any:
+        return token == 5
+
+    @override
+    def is_stop_for_think_mode(self, token: Any, mode: Any) -> Any:
+        return token == 5
+
+    @override
+    def stop_class(self, token: Any) -> int:
+        return 3 if token == 5 else 0
+
+    @override
+    def is_thinking_control(self, token: Any) -> bool:
+        return False
+
+
+def test_protocol_stop_preserves_its_native_class() -> None:
+    engine, session, transcript = ProtocolStopEngine(), StopSession([5]), Transcript()
+    stream = RoundStream(engine.info, ThinkMode.HIGH)
+    reason = generate(
+        cast("Any", engine),
+        cast("Any", session),
+        GenerateJob(
+            SamplingPolicy(),
+            Rng(1),
+            5,
+            transcript,
+            think_mode=ThinkMode.HIGH,
+            stream=stream,
+            control=stream.control,
+        ),
+        cancelled=lambda: False,
+        emit=lambda event: None,
+    )
+    assert reason == "protocol_stop"
+    assert stream.snapshot.state != "ERROR" and transcript.tokens == ()
 
 
 def test_stream_observe_snapshots_once_per_token() -> None:

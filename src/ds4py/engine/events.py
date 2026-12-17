@@ -153,6 +153,8 @@ STOP_REASONS = (
     "interrupted",
     "parser_error",
     "context_exhausted",
+    "protocol_stop",
+    "think_control_stop",
 )
 Event = (
     Prefill

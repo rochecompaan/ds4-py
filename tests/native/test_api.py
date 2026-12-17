@@ -256,6 +256,17 @@ def test_token_text_live(live_engine: Any) -> None:
     assert b"".join(live_engine.token_text(t) for t in live_engine.tokenize("Hello world")) == b"Hello world"
 
 
+def test_stop_class_and_thinking_control_bindings(stub_engine: Any) -> None:
+    from ds4py._native.protocol import StopClass
+
+    engine, _ = stub_engine
+    assert engine.stop_class(0) == StopClass.EOS
+    assert engine.stop_class(7) == StopClass.PROTOCOL
+    assert engine.stop_class(9) == StopClass.NONE
+    assert engine.is_thinking_control(23) and engine.is_thinking_control(24)
+    assert not engine.is_thinking_control(7)
+
+
 @pytest.mark.live
 def test_lock_lifetime_live(live_engine: Any) -> None:
     assert os.environ.get("DS4_LOCK_FILE") == live_engine._test_lock_env

@@ -53,6 +53,12 @@ class TextEngine:
     def is_stop(self, token: Any) -> Any:
         return token == 0
 
+    def stop_class(self, token: Any) -> int:
+        return 0
+
+    def is_thinking_control(self, token: Any) -> bool:
+        return False
+
     def is_stop_for_think_mode(self, token: Any, mode: Any) -> Any:
         return token == 0
 

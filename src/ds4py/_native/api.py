@@ -28,6 +28,7 @@ from .protocol import (
     LibraryIdentity,
     ProgressFn,
     Snapshot,
+    StopClass,
     SyncStatus,
     family_of,
 )
@@ -299,8 +300,16 @@ class NativeEngine(_Handle):
     def eos(self) -> int:
         return int_result(self._call("ds4_token_eos"))
 
+    def stop_class(self, token: int) -> StopClass:
+        if not self._lib.has("ds4_token_stop_class"):
+            return StopClass.NONE
+        return StopClass(int_result(self._call("ds4_token_stop_class", token)))
+
     def is_stop(self, token: int) -> bool:
         return bool_result(self._call("ds4_token_is_stop", token))
+
+    def is_thinking_control(self, token: int) -> bool:
+        return bool_result(self._call("ds4_token_is_thinking_control", token))
 
     def is_stop_for_think_mode(self, token: int, mode: int) -> bool:
         """Apply the native mode-aware stop policy on the owning worker."""

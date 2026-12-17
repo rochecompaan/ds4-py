@@ -86,6 +86,12 @@ class StubEngine:
     def is_stop(self, token: Any) -> Any:
         return token == 0
 
+    def stop_class(self, token: Any) -> int:
+        return 0
+
+    def is_thinking_control(self, token: Any) -> bool:
+        return False
+
     def token_text(self, token: Any) -> bytes:
         return b"x"
 

@@ -77,7 +77,13 @@ CORE_BINDINGS: tuple[Binding, ...] = (
     ),
     Binding("ds4_token_text", "char *ds4_token_text(ds4_engine *e, int token, size_t *len)"),
     Binding("ds4_token_eos", "int ds4_token_eos(ds4_engine *e)"),
+    Binding(
+        "ds4_token_stop_class",
+        "int ds4_token_stop_class(ds4_engine *e, int token)",
+        required=False,
+    ),
     Binding("ds4_token_is_stop", "bool ds4_token_is_stop(ds4_engine *e, int token)"),
+    Binding("ds4_token_is_thinking_control", "bool ds4_token_is_thinking_control(ds4_engine *e, int token)"),
     Binding(
         "ds4_token_is_stop_for_think_mode",
         "bool ds4_token_is_stop_for_think_mode(ds4_engine *e, int token, ds4_think_mode mode)",

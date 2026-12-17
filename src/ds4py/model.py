@@ -368,6 +368,8 @@ class DS4StreamedResponse(StreamedResponse):
                 "tool_call_complete": "tool_call",
                 "parser_error": "error",
                 "context_exhausted": "error",
+                "protocol_stop": "error",
+                "think_control_stop": "error",
             }.get(reason),
         )
         if reason == "interrupted":
@@ -629,6 +631,8 @@ class DS4StreamedResponse(StreamedResponse):
                 if isinstance(event, Stopped) and event.reason in {
                     "max_tokens",
                     "parser_error",
+                    "protocol_stop",
+                    "think_control_stop",
                 }:
                     raise ResponseTerminalError(event.reason)
         finally:
