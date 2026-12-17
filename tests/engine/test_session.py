@@ -64,6 +64,35 @@ def test_open_forwards_mtp_configuration(tmp_path: Path, monkeypatch: pytest.Mon
         assert engine.config.mtp_draft_tokens == 1
 
 
+def test_public_open_forwards_streaming_to_the_engine_worker() -> None:
+    seen = []
+
+    class RecordingNative(FakeNative):
+        @override
+        def open_engine(self, config: EngineConfig) -> Any:
+            seen.append((config.ctx, config.ssd_streaming, config.ssd_streaming_cache_bytes))
+            return super().open_engine(config)
+
+    with ds4py.open(
+        "m.gguf", native=RecordingNative(), ctx=32768, ssd_streaming=True, ssd_streaming_cache_bytes=6 << 30
+    ):
+        pass
+    assert seen == [(32768, True, 6 << 30)]
+
+
+def test_public_open_rejects_an_invalid_streaming_request_before_loading_a_library(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ds4py.engine import session
+
+    def unexpected_load(path: object) -> Never:
+        pytest.fail(f"loaded a native library before validating options: {path}")
+
+    monkeypatch.setattr(session, "load_library", unexpected_load)
+    with pytest.raises(ValueError, match="requires a cache byte budget"):
+        ds4py.open("m.gguf", ssd_streaming=True)
+
+
 @pytest.mark.parametrize("fail", [False, True])
 def test_think_helper_runs_on_owner_and_failure_closes_worker(fail: Any) -> None:
     handles, calls = [], []

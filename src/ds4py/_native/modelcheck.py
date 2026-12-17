@@ -41,6 +41,9 @@ def inspect_model(lib: Path, config: EngineConfig, lock_file: Path) -> None:
             str(lib),
             str(config.model),
             config.backend,
+            str(config.ctx),
+            "1" if config.ssd_streaming else "0",
+            "" if config.ssd_streaming_cache_bytes is None else str(config.ssd_streaming_cache_bytes),
         ],
         env={**os.environ, "DS4_LOCK_FILE": str(lock_file)},
         capture_output=True,
@@ -57,8 +60,16 @@ def main(argv: list[str]) -> int:
         from .api import engine_options  # noqa: PLC0415 - Keep child-only imports out of the parent.
         from .loader import load_library  # noqa: PLC0415 - Keep child-only imports out of the parent.
 
-        lib = load_library(Path(argv[0]))
-        options = engine_options(EngineConfig(Path(argv[1]), backend=argv[2]), inspect_only=True)
+        library_path, model_path, backend, context, streaming, budget = argv
+        config = EngineConfig(
+            Path(model_path),
+            ctx=int(context),
+            backend=backend,
+            ssd_streaming=streaming == "1",
+            ssd_streaming_cache_bytes=int(budget) if budget else None,
+        )
+        options = engine_options(config, inspect_only=True)
+        lib = load_library(Path(library_path))
         raw = ctypes.c_void_p()
         if lib.fn("ds4_engine_open")(ctypes.byref(raw), ctypes.byref(options)):
             return NATIVE_REFUSED

@@ -122,6 +122,8 @@ def engine_options(config: EngineConfig, *, inspect_only: bool = False) -> struc
         mtp_draft_tokens=config.mtp_draft_tokens,
         mtp_margin=3.0,
         inspect_only=inspect_only,
+        ssd_streaming=config.ssd_streaming,
+        ssd_streaming_cache_bytes=config.ssd_streaming_cache_bytes or 0,
     )
 
 

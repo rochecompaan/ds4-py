@@ -103,6 +103,77 @@ def test_engine_options_mtp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert engine_options(EngineConfig(Path("model.gguf"))).mtp_path is None
 
 
+@pytest.mark.parametrize("budget", [None, 1, (1 << 64) - 1])
+def test_streaming_options_are_identical_for_inspect_and_open(budget: int | None) -> None:
+    config = EngineConfig(Path("m.gguf"), ctx=32768, ssd_streaming=budget is not None, ssd_streaming_cache_bytes=budget)
+    for inspect_only in (False, True):
+        options = engine_options(config, inspect_only=inspect_only)
+        assert options.inspect_only is inspect_only
+        assert options.context_size == options.placement_ctx_hint == 32768
+        assert options.ssd_streaming is (budget is not None)
+        assert options.ssd_streaming_cache_bytes == (0 if budget is None else budget)
+
+
+@pytest.mark.parametrize(
+    ("enabled", "budget", "error_type", "message"),
+    [
+        (False, 1, ValueError, "requires SSD streaming"),
+        (True, None, ValueError, "requires a cache byte budget"),
+        (True, True, TypeError, "positive uint64"),
+        (True, 1.5, TypeError, "positive uint64"),
+        (True, "1", TypeError, "positive uint64"),
+        (True, 0, ValueError, "positive uint64"),
+        (True, -1, ValueError, "positive uint64"),
+        (True, 1 << 64, ValueError, "positive uint64"),
+        (1, 2048, TypeError, "must be a bool"),
+    ],
+)
+def test_streaming_validation(enabled: Any, budget: Any, error_type: type[Exception], message: str) -> None:
+    with pytest.raises(error_type, match=message):
+        EngineConfig(Path("m.gguf"), ssd_streaming=enabled, ssd_streaming_cache_bytes=budget)
+
+
+def test_child_inspection_decodes_the_forwarded_streaming_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ctypes
+    import subprocess
+    from types import SimpleNamespace
+
+    from ds4py._native import loader, modelcheck, structs
+
+    library = tmp_path / "libds4"
+    seen = []
+
+    def open_stub(raw: object, options_pointer: Any) -> int:
+        options = ctypes.cast(options_pointer, ctypes.POINTER(structs.EngineOptions)).contents
+        seen.append(
+            (
+                options.context_size,
+                options.placement_ctx_hint,
+                options.ssd_streaming,
+                options.ssd_streaming_cache_bytes,
+                options.inspect_only,
+            )
+        )
+        return 0
+
+    def load_stub(path: Path) -> object:
+        assert path == library
+        return SimpleNamespace(fn=lambda name: open_stub if name == "ds4_engine_open" else lambda raw: None)
+
+    def run_child(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert argv[1:4] == ["-P", "-m", "ds4py._native.modelcheck"]
+        assert kwargs["env"]["DS4_LOCK_FILE"] == str(tmp_path / "engine.lock")
+        return subprocess.CompletedProcess(argv, modelcheck.main(argv[4:]), "", "")
+
+    monkeypatch.setattr(loader, "load_library", load_stub)
+    monkeypatch.setattr(modelcheck.subprocess, "run", run_child)
+    config = EngineConfig(Path("m.gguf"), ctx=32768, ssd_streaming=True, ssd_streaming_cache_bytes=6 << 30)
+    modelcheck.inspect_model(library, config, tmp_path / "engine.lock")
+    assert seen == [(32768, 32768, True, 6 << 30, True)]
+
+
 @pytest.mark.parametrize("draft_tokens", [0, 1, 7])
 def test_engine_options_mtp_draft_tokens(draft_tokens: int) -> None:
     config = EngineConfig(Path("/model.gguf"), mtp_draft_tokens=draft_tokens)
