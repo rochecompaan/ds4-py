@@ -926,6 +926,12 @@ class AgentRuntime:
             return
         raise EngineError("a hosted fork requires fork_kind='full' or 'truncated'")
 
+    def _relocate_session_stores(self, session_id: str) -> None:
+        self._created_at = self._timestamp()
+        self._holder().relocate(self._step_store(session_id))
+        if self._record is not None:
+            self._record.relocate(self.store.session_dir(session_id) / "events.jsonl")
+
     def _fork_host_conversation(
         self,
         conversation_id: str,
@@ -934,7 +940,6 @@ class AgentRuntime:
         fork_kind: HostForkKind | None,
     ) -> None:
         """Adopt the host's fork ID while retaining session-scoped state."""
-        session_dir = self.store.session_dir(conversation_id)
 
         def reset() -> dict[str, str]:
             self._session._reset()
@@ -951,10 +956,7 @@ class AgentRuntime:
                 # A restore failure still adopts the host's committed identity.
                 # Keep native records and later steps under that same identity.
                 self._messages = host_messages
-                self._created_at = self._timestamp()
-                self._holder().relocate(self._step_store(conversation_id))
-                if self._record is not None:
-                    self._record.relocate(session_dir / "events.jsonl")
+                self._relocate_session_stores(conversation_id)
 
     async def _adopt_host_conversation(
         self,
@@ -1297,10 +1299,7 @@ class AgentRuntime:
         self._require_open()
         await self._stop_active()
         session_id = self._session.fork()
-        self._created_at = self._timestamp()
-        self._holder().relocate(self._step_store(session_id))
-        if self._record is not None:
-            self._record.relocate(self.store.session_dir(session_id) / "events.jsonl")
+        self._relocate_session_stores(session_id)
         return session_id
 
     async def close(self) -> None:
