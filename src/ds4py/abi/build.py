@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 from ds4py._native.bindings import Binding, all_bindings
 from ds4py._native.loader import LIB_NAME
-from ds4py._native.structs import PROFILE_REQUIRED_BINDINGS, STRUCTS, struct_layout
+from ds4py._native.structs import PROFILE_REQUIRED_BINDINGS
 from ds4py._native.typemap import TYPE_MAP_VERSION
 from ds4py.errors import AbiMismatch, BuildError
 
@@ -130,7 +130,6 @@ def install(
                 Manifest.read(manifest_path(staged)),
                 lib_sha256=file_sha256(staged),
                 bindings=all_bindings(),
-                layouts={name: struct_layout(cls) for name, cls in STRUCTS.items()},
             )
         except AbiMismatch as exc:
             raise BuildError(str(exc)) from exc

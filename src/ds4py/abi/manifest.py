@@ -14,7 +14,6 @@ if TYPE_CHECKING:
     from ds4py._json import JsonValue
     from ds4py._native.bindings import Binding
 from ds4py._native.structs import (
-    ABI_PROFILE_V1,
     PROFILE_REQUIRED_BINDINGS,
     PROFILE_STRUCTS,
     StructLayout,
@@ -102,14 +101,10 @@ def binding_required(m: Manifest, name: str) -> bool:
     return m.bindings[name].required or name in PROFILE_REQUIRED_BINDINGS[m.abi_profile]
 
 
-def _expected_layouts(m: Manifest, layouts: dict[str, StructLayout]) -> dict[str, StructLayout]:
+def _expected_layouts(m: Manifest) -> dict[str, StructLayout]:
     if m.abi_profile not in PROFILE_STRUCTS:
         raise AbiMismatch(f"unknown abi_profile {m.abi_profile!r}." + _REBUILD)
-    expected = dict(layouts)
-    if m.abi_profile == ABI_PROFILE_V1:
-        expected.pop("ds4_sampling_options", None)
-        expected["ds4_engine_options"] = struct_layout(PROFILE_STRUCTS[ABI_PROFILE_V1]["ds4_engine_options"])
-    return expected
+    return {name: struct_layout(cls) for name, cls in PROFILE_STRUCTS[m.abi_profile].items()}
 
 
 def _validate_binding(m: Manifest, binding: Binding, effective_required: frozenset[str]) -> bool:
@@ -145,9 +140,8 @@ def validate(
     *,
     lib_sha256: str,
     bindings: Sequence[Binding],
-    layouts: dict[str, StructLayout],
 ) -> Validation:
-    expected_layouts = _expected_layouts(m, layouts)
+    expected_layouts = _expected_layouts(m)
     effective_required = PROFILE_REQUIRED_BINDINGS[m.abi_profile]
     if m.backend == "metal" and (not isinstance(m.metal_sources, dict) or not m.metal_sources):
         raise AbiMismatch("Metal shader records are missing or invalid." + _REBUILD)
