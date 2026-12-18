@@ -873,7 +873,7 @@ class AgentRuntime:
         self._validate_host_conversation_id(conversation_id)
         self._require_open()
         host_messages = _bindable(list(messages)) if reason == "fork" else list(messages)
-        if reason == "fork" and (len(host_messages) < len(messages) or self._status in {"interrupted", "failed"}):
+        if reason == "fork" and (len(host_messages) < len(messages) or self._status in {"interrupted", "error"}):
             candidates = self.model.binder.adopt(host_messages, publish=False)
             current = self._messages[: len(candidates)]
             if len(candidates) <= len(self._messages) and all(

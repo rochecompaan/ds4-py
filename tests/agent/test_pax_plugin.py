@@ -419,6 +419,67 @@ def test_plugin_forks_after_an_interrupted_turn_without_losing_native_state(
         engine.close()
 
 
+@pytest.mark.parametrize("fork_kind", ["full", "truncated"])
+def test_plugin_forks_after_a_failed_turn_and_continues(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fork_kind: str
+) -> None:
+    """A native failure leaves an errored runtime whose canonical history can still be forked."""
+    rounds = 0
+
+    def fail_once(_prompt: Sequence[int], generated: Sequence[int]) -> int:
+        nonlocal rounds
+        if not generated:
+            rounds += 1
+        if rounds == 1:
+            raise RuntimeError("native failed")
+        text = b"after failure"
+        return text[len(generated)] + 1 if len(generated) < len(text) else 0
+
+    project = project_dir(tmp_path)
+    settings = DS4Settings(store_root=tmp_path / "native", interactive=False)
+    engine = fake_engine(script=fail_once)
+    _install_fake_engine(monkeypatch, engine, [])
+    session, host = _session_and_host(project, settings, tmp_path)
+    runtimes: list[AgentRuntime] = []
+
+    async def scenario() -> None:
+        loaded, runtime, _ = _load_plugin(session, host)
+        runtimes.append(runtime)
+        await loaded.dispatch(SessionStart(agent=runtime.components.agent))
+        state = runtime.model.session.state("extension", lambda: {"retained": True})
+        await loaded.dispatch(TurnStart(text="fail"))
+        with pytest.raises(RuntimeError, match="native failed") as rejection:
+            await session.prompt("fail")
+        await loaded.dispatch(TurnEnd(text="fail", outcome="failed", error=rejection.value))
+
+        assert runtime.status == "error"
+        accepted_messages = runtime.messages
+        assert accepted_messages
+        assert dump(accepted_messages) != dump(session.messages)
+        tokens = runtime.model.session.transcript.tokens
+        original_id = session.conversation_id
+        if fork_kind == "full":
+            await session.fork()
+        else:
+            await session.fork(message_count=len(accepted_messages))
+
+        assert session.conversation_id != original_id
+        assert runtime.session_id == session.conversation_id
+        assert runtime.messages == accepted_messages
+        assert runtime.model.session.transcript.tokens == tokens
+        assert runtime.model.session.state("extension", dict) is state
+        recovered = await _completed_turn(loaded, session, runtime, "after")
+        assert recovered.output == "after failure"
+        await loaded.dispatch(SessionEnd(reason="exit"))
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        for runtime in runtimes:
+            asyncio.run(runtime.close())
+        engine.close()
+
+
 def test_plugin_surfaces_a_failed_image_repair_after_ending_the_turn(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
