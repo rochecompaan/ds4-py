@@ -1,12 +1,15 @@
 import ctypes
 from dataclasses import replace
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
+import ds4py
 from ds4py._native.fake import FakeNative
-from ds4py._native.protocol import EngineConfig
+from ds4py._native.protocol import THINK_LEVEL_BASE, EngineConfig, ThinkMode
 from ds4py.engine.sampling import Rng, SamplingPolicy
+from ds4py.errors import EngineError
 
 INFO = FakeNative().open_engine(EngineConfig(Path("f"))).info()
 
@@ -19,6 +22,78 @@ def test_glm_defaults_unless_set() -> None:
     assert SamplingPolicy.for_engine(glm, temperature=0.5, top_p=0.8, min_p=0.2, top_k=4, seed=0) == SamplingPolicy(
         0.5, 0.8, 0.2, 4, 0
     )
+
+
+def _qwen4_native() -> FakeNative:
+    return FakeNative(
+        info=replace(INFO, family="qwen", is_qwen4=True, is_qwen4_35b=True),
+    )
+
+
+def test_qwen4_sampling_defaults_and_explicit_overrides() -> None:
+    with ds4py.open("f.gguf", native=_qwen4_native(), think=ThinkMode.HIGH, seed=1) as engine:
+        assert engine.sampling_defaults == SamplingPolicy(
+            temperature=1.0, top_p=ctypes.c_float(0.95).value, min_p=0.0, top_k=20, seed=1, presence_penalty=0.0
+        )
+        resolved = engine.configure_sampling(
+            temperature=0.0,
+            top_p=0.81,
+            min_p=0.02,
+            top_k=0,
+            presence_penalty=0.25,
+        )
+        assert resolved == SamplingPolicy(
+            temperature=0.0,
+            top_p=ctypes.c_float(0.81).value,
+            min_p=ctypes.c_float(0.02).value,
+            top_k=0,
+            seed=1,
+            presence_penalty=0.25,
+        )
+        session = engine.session()
+        session.set_think(ThinkMode.NONE)
+        assert engine.sampling_defaults == resolved
+
+
+def test_qwen4_set_think_recomputes_only_unset_defaults() -> None:
+    with ds4py.open("f.gguf", native=_qwen4_native(), think=ThinkMode.HIGH) as engine:
+        engine.configure_sampling(top_k=0)
+        session = engine.session()
+        session.set_think(ThinkMode.NONE)
+        assert engine.sampling_defaults == SamplingPolicy(
+            temperature=ctypes.c_float(0.7).value,
+            top_p=ctypes.c_float(0.8).value,
+            min_p=0.0,
+            top_k=0,
+            presence_penalty=1.5,
+        )
+
+
+def test_qwen4_sampling_falls_back_when_native_defaults_symbol_is_absent() -> None:
+    native = _qwen4_native()
+    native.absent.add("ds4_apply_qwen4_sampling_defaults")
+    with ds4py.open("f.gguf", native=native, think=ThinkMode.HIGH) as engine:
+        assert engine.info.has_qwen4_sampling_defaults is False
+        assert engine.sampling_defaults == SamplingPolicy.for_engine(engine.info)
+
+
+def test_qwen4_nonthinking_presence_reaches_native_begin() -> None:
+    with ds4py.open("f.gguf", native=_qwen4_native(), think=ThinkMode.NONE) as engine:
+        session = engine.session()
+        session.append_user("hi")
+        list(session.run_round(max_tokens=1))
+        calls = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
+        assert calls.count(("begin_sampling", 1.5)) == 1
+
+
+def test_qwen4_numeric_think_level_is_rejected() -> None:
+    with pytest.raises(EngineError, match=r"numeric think levels.*DeepSeek V4.1"):
+        ds4py.open("f.gguf", native=_qwen4_native(), think=THINK_LEVEL_BASE + 7)
+    with ds4py.open("f.gguf", native=_qwen4_native(), think=ThinkMode.HIGH) as engine:
+        session = engine.session()
+        with pytest.raises(EngineError, match=r"numeric think levels.*DeepSeek V4.1"):
+            session.set_think(THINK_LEVEL_BASE + 1)
+        assert engine.think == ThinkMode.HIGH
 
 
 def test_rng_seed() -> None:

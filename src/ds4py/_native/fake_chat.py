@@ -151,6 +151,8 @@ def _qwen_close(engine: FakeEngine) -> list[int]:
 
 def _qwen_message(engine: FakeEngine, role: str, content: str) -> list[int]:
     if role in ("tool", "function"):
+        if engine.info().is_qwen4_35b:
+            return _qwen_open(engine, "tool") + engine.tokenize(content) + engine.tokenize("\n") + _qwen_close(engine)
         return (
             _qwen_open(engine, "user")
             + engine.tokenize("<tool_response>\n")
@@ -159,7 +161,11 @@ def _qwen_message(engine: FakeEngine, role: str, content: str) -> list[int]:
             + _qwen_close(engine)
         )
     name = "system" if role in ("system", "developer") else "assistant" if role == "assistant" else "user"
-    body = engine.tokenize(content, rendered=True) if name == "assistant" else engine.tokenize(content)
+    body = (
+        engine.tokenize(content, rendered=True)
+        if name == "assistant" and not engine.info().is_qwen4_35b
+        else engine.tokenize(content)
+    )
     return _qwen_open(engine, name) + body + _qwen_close(engine)
 
 
@@ -239,6 +245,11 @@ def assistant_prefix(
             + engine.tokenize("</think>", rendered=True)
             + engine.tokenize("\n\n")
         )
+    if info.is_qwen4_35b:
+        tokens = _qwen_open(engine, "assistant") + engine.tokenize("<think>", rendered=True)
+        if not think_enabled(mode):
+            tokens += engine.tokenize("</think>", rendered=True)
+        return tokens
     if info.is_qwen4:
         suffix = engine.tokenize("\n" if think_enabled(mode) else "\n\n")
         if not think_enabled(mode):
@@ -254,7 +265,16 @@ def assistant_prefix(
     return opening + engine.tokenize(marker, rendered=True)
 
 
-def qwen_reasoning_effort(mode: int) -> str | None:
+def qwen_reasoning_effort(engine: FakeEngine, mode: int) -> str | None:
+    if engine.info().is_qwen4_35b:
+        effort = {
+            ThinkMode.NONE: "off",
+            ThinkMode.LOW: "low",
+            ThinkMode.MEDIUM: "high",
+            ThinkMode.HIGH: "high",
+            ThinkMode.MAX: "xhigh",
+        }.get(ThinkMode(mode))
+        return None if effort is None else f"Reasoning effort is set to {effort}."
     if mode in (ThinkMode.HIGH, ThinkMode.MAX):
         return _QWEN_XHIGH
     if mode == ThinkMode.LOW:

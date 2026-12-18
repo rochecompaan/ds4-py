@@ -1,6 +1,6 @@
 import gc
 import weakref
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -87,6 +87,8 @@ def test_paused_round_rejects_step_changes(chat: bool) -> None:
         assert list(session.run_round(stop_sequences=[b"stop"]))[-1] == Stopped("stop_sequence")
         with pytest.raises(EngineError, match="paused round"):
             session.set_decode_step(None)
+        with pytest.raises(EngineError, match="paused round"):
+            session.set_think(ThinkMode.HIGH)
 
 
 def test_raw_stop_sequence_resume_uses_the_same_step() -> None:
@@ -100,6 +102,45 @@ def test_raw_stop_sequence_resume_uses_the_same_step() -> None:
         assert step.calls == 1
         assert list(session.run_round(stop_sequences=[b"stop"]))[-1] == Stopped("stop_token")
         assert step.calls == 2
+
+
+def test_presence_penalty_survives_reserve_resume_without_reset() -> None:
+    native = FakeNative(script=reply(b"ok"))
+    with ds4py.open("f.gguf", ctx=673, think=ThinkMode.NONE, native=native) as engine:
+        engine.configure_sampling(presence_penalty=1.5)
+        session = engine.session()
+        session.append_user("hi")
+        events = session.run_round()
+        initial = []
+        for event in events:
+            initial.append(event)
+            if isinstance(event, ReserveReached):
+                pause = event
+                break
+        else:
+            raise AssertionError("round did not reach a reserve pause")
+        session._worker.call(lambda engine_handle, native_session: setattr(native_session, "_ctx", 1024)).result()
+        pause.resume(0)
+        completed = [*initial, *list(events)]
+        assert completed[-1] == Stopped("stop_token")
+        calls = session._worker.call(
+            lambda engine_handle, native_session: list(cast("Any", native_session).calls)
+        ).result()
+        assert calls.count(("begin_sampling", 1.5)) == 1
+        retained = [event.id for event in completed if isinstance(event, Token)]
+        assert [call for call in calls if call[0] == "note_output"] == [("note_output", token) for token in retained]
+
+
+def test_presence_penalty_survives_stop_sequence_pause_resume() -> None:
+    native = FakeNative(script=stop_then_next)
+    with ds4py.open("f.gguf", think=ThinkMode.NONE, native=native) as engine:
+        engine.configure_sampling(presence_penalty=1.5)
+        session = engine.session()
+        session.append_tokens([5, 6], "user")
+        assert list(session.run_round(stop_sequences=[b"stop"]))[-1] == Stopped("stop_sequence")
+        assert list(session.run_round(stop_sequences=[b"stop"]))[-1] == Stopped("stop_token")
+        calls = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
+        assert calls.count(("begin_sampling", 1.5)) == 1
 
 
 def test_reserve_resume_uses_the_same_step() -> None:

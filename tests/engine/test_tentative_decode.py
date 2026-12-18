@@ -65,6 +65,12 @@ class TransactionSession:
         del self.tokens[position:]
         self.calls.append(("rewind", position))
 
+    def begin_sampling(self, presence_penalty: float) -> None:
+        pass
+
+    def note_output(self, token: int) -> None:
+        self.calls.append(("note_output", token))
+
 
 def make_context(
     chat: bool,
@@ -157,6 +163,9 @@ def test_staging_publishes_exact_prefix_and_preserves_canonical_identities(chat:
             TextDelta("<function=", False),
         ]
     assert events == [*prefix_events, *expected_tail]
+    assert [call for call in session.calls if call[0] == "note_output"] == [
+        ("note_output", token) for token in (7, 8, 9)
+    ]
 
     ctx.before_sample()
     assert seen[-1].position == 5
@@ -168,6 +177,7 @@ def test_staging_publishes_exact_prefix_and_preserves_canonical_identities(chat:
     ctx.stage(10, verdict)
     ctx.discard()
     assert (job.transcript.tokens, job.transcript.segments, sampled, events) == canonical_after_publish
+    assert len([call for call in session.calls if call[0] == "note_output"]) == 3
 
 
 @pytest.mark.parametrize("eval_before_stage", [False, True], ids=["stage-before-eval", "eval-before-stage"])
