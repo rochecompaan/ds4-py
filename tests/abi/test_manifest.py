@@ -200,7 +200,10 @@ def test_manifest_allows_missing_optional_sections(make_manifest: Any, tmp_path:
     ("section", "value"),
     [
         ("headers", []),
+        ("headers", {"ds4.h": 123}),
+        ("source_commit", 123),
         ("live_checks", {"sync_plans": {}}),
+        ("live_checks", {"sync_plans": {"ok": None}}),
     ],
 )
 def test_malformed_manifest_sections_are_refused(
