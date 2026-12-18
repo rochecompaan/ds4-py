@@ -2,7 +2,7 @@ import io
 import threading
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, cast, override
 
 import pytest
 
@@ -118,7 +118,7 @@ def _run_blocks(
     text: str | None = None,
     stop_sequences: tuple[bytes, ...] = (),
     max_tokens: int = 100,
-    native_rng: bool = False,
+    native_rng: bool = True,
 ) -> tuple[Any, ...]:
     if text is None:
         text = "<tool_call><function=read><parameter=path>/tmp/x</parameter></function></tool_call>" if tool else "a"
@@ -147,23 +147,21 @@ def _run_blocks(
     list(worker.submit(SyncJob((5, 6))))
     stream = RoundStream(worker.info, ThinkMode.NONE) if tool else None
     rng = Rng(1)
-    events = list(
-        worker.submit(
-            GenerateJob(
-                SamplingPolicy(temperature=0.0),
-                rng,
-                max_tokens,
-                transcript,
-                think_mode=ThinkMode.NONE if tool else None,
-                stream=stream,
-                control=stream.control if stream is not None else ControlSpan(stop_sequences),
-                decode_step=SpeculativeStep() if speculative else PlainStep(),
-            )
-        )
+    job = GenerateJob(
+        SamplingPolicy(temperature=0.0),
+        rng,
+        max_tokens,
+        transcript,
+        think_mode=ThinkMode.NONE if tool else None,
+        stream=stream,
+        control=stream.control if stream is not None else ControlSpan(stop_sequences),
+        decode_step=SpeculativeStep() if speculative else PlainStep(),
     )
+    events = list(worker.submit(job))
     position = worker.call(lambda e, s: s.pos()).result()
+    sampled = list(stream.sampled_tokens if stream is not None else job.sampled_tokens)
     worker.close()
-    return events, transcript.tokens, stream, position, rng.state.value
+    return events, transcript.tokens, stream, position, rng.state.value, sampled
 
 
 def test_speculative_step_matches_plain_at_stop_and_tool_boundaries() -> None:
@@ -171,8 +169,10 @@ def test_speculative_step_matches_plain_at_stop_and_tool_boundaries() -> None:
         speculative = _run_blocks(speculative=True, tool=tool)
         plain = _run_blocks(speculative=False, tool=tool)
         assert speculative[:2] == plain[:2]
-        assert speculative[2].snapshot == plain[2].snapshot if tool else True
+        if tool:
+            assert speculative[2].snapshot == plain[2].snapshot
         assert speculative[3] == plain[3]
+        assert speculative[4:] == plain[4:]
 
 
 def test_complete_speculative_block_matches_serial_rng_consumption() -> None:
@@ -181,6 +181,19 @@ def test_complete_speculative_block_matches_serial_rng_consumption() -> None:
     assert speculative[:2] == plain[:2]
     assert speculative[3] == plain[3]
     assert speculative[4] == plain[4] == 12793040940332582595
+
+
+def test_speculative_step_remaining_one_never_passes_zero_budget() -> None:
+    budgets = []
+
+    def speculative(first: int, budget: int, *args: Any) -> list[int]:
+        budgets.append(budget)
+        return [first]
+
+    events, calls = run(native_for(speculative=speculative), mtp=True, max_tokens=1)
+    assert events[-1] == Stopped("max_tokens")
+    assert budgets == [1]
+    assert len([call for call in calls if call[0] == "note_output"]) == 1
 
 
 def test_stop_first_token_never_calls_speculative_eval() -> None:
@@ -225,14 +238,17 @@ def test_speculative_step_matches_plain_at_malformed_parser_input() -> None:
     plain = _run_blocks(speculative=False, tool=True, text="<tool_call><wrong>")
     assert speculative[:2] == plain[:2]
     assert speculative[2].snapshot == plain[2].snapshot
-    assert speculative[3] == plain[3]
+    assert speculative[3:] == plain[3:]
 
 
 def test_speculative_step_matches_plain_at_stop_sequences() -> None:
-    speculative = _run_blocks(speculative=True, tool=False, text="aSTOPb", stop_sequences=(b"STOP",))
-    plain = _run_blocks(speculative=False, tool=False, text="aSTOPb", stop_sequences=(b"STOP",))
+    speculative = _run_blocks(speculative=True, tool=False, text="aSTOP", stop_sequences=(b"STOP",))
+    plain = _run_blocks(speculative=False, tool=False, text="aSTOP", stop_sequences=(b"STOP",))
     assert speculative[:2] == plain[:2]
     assert speculative[3] == plain[3]
+    # A native block can consume EOS beyond the stop string before the host
+    # truncates publication, so only the published token stream must match.
+    assert speculative[5] == plain[5]
 
 
 def test_cancellation_publishes_only_the_completed_native_block() -> None:
@@ -326,6 +342,8 @@ class RestartSession:
         self.following = following
         self.calls: list[tuple[Any, ...]] = []
         self.rng = 0
+        self.sample_calls: list[tuple[Any, ...]] = []
+        self.transcript: Transcript | None = None
 
     def pos(self) -> int:
         return len(self.native_tokens)
@@ -334,6 +352,7 @@ class RestartSession:
         return 100
 
     def sample(self, *args: Any) -> int:
+        self.sample_calls.append(args)
         return next(self.samples)
 
     def eval(self, token: int) -> None:
@@ -367,11 +386,42 @@ class RestartSession:
         self.calls.append(("sync", len(tokens)))
         return SyncStatus.DONE
 
+    def checkpoint_valid(self) -> bool:
+        return self.valid
+
     def begin_sampling(self, presence_penalty: float) -> None:
         pass
 
     def note_output(self, token: int) -> None:
         self.calls.append(("note_output", token))
+
+
+def exercise_restart(session: RestartSession) -> tuple[str, Transcript, list[Any]]:
+    native = native_for()
+    native._info = replace(native._info, family="qwen", is_qwen4=True, mtp_exact_sampling=True)
+    engine = native.open_engine(EngineConfig(Path("f"), mtp=True))
+    transcript = Transcript()
+    session.transcript = transcript
+    transcript.append([5, 6], "user")
+    stream = RoundStream(engine.info(), ThinkMode.NONE)
+    events = []
+    reason = generate(
+        engine,
+        cast("SessionHandle", session),
+        GenerateJob(
+            SamplingPolicy(temperature=0.6),
+            Rng(1),
+            100,
+            transcript,
+            think_mode=ThinkMode.NONE,
+            stream=stream,
+            control=stream.control,
+            decode_step=SpeculativeStep(),
+        ),
+        cancelled=lambda: False,
+        emit=events.append,
+    )
+    return reason, transcript, events
 
 
 @pytest.mark.parametrize("invalidate_on_rewind", [False, True])
@@ -418,10 +468,56 @@ def test_exact_sampling_restarts_at_a_reachable_greedy_boundary(invalidate_on_re
     assert [call for call in session.calls if call[0] == "note_output"] == [
         ("note_output", token) for token in (first, marker, *suffix)
     ]
+    assert session.sample_calls[1][:4] == (0.0, 0, 1.0, 0.0)
     if invalidate_on_rewind:
         sync_index = session.calls.index(("sync", 3))
         eval_index = session.calls.index(("eval", marker))
         assert sync_index < eval_index
+
+
+def make_restart_session(cls: type[RestartSession], **kwargs: Any) -> RestartSession:
+    first = tokenize_rendered("a")[0]
+    call = tokenize_rendered("<tool_call><function=read><parameter=path>x</parameter></function></tool_call>")
+    suffix = call[1:]
+    return cls(first, call[0], suffix[0], suffix=suffix, **kwargs)
+
+
+class RewindFailureSession(RestartSession):
+    @override
+    def rewind(self, position: int) -> None:
+        self.calls.append(("rewind", position))
+        raise EngineError("rewind failed")
+
+
+class InterruptedReplaySession(RestartSession):
+    @override
+    def sync(self, tokens: Any, **kwargs: Any) -> Any:
+        self.calls.append(("sync", len(tokens)))
+        return SyncStatus.INTERRUPTED
+
+
+class RestartEvalFailureSession(RestartSession):
+    @override
+    def eval(self, token: int) -> None:
+        self.calls.append(("eval", token))
+        raise EngineError("restart eval failed")
+
+
+@pytest.mark.parametrize(
+    ("cls", "message"),
+    [
+        (RewindFailureSession, "rewind failed"),
+        (InterruptedReplaySession, "restart was interrupted"),
+        (RestartEvalFailureSession, "restart eval failed"),
+    ],
+)
+def test_speculative_restart_failures_publish_no_uncertain_state(cls: type[RestartSession], message: str) -> None:
+    session = make_restart_session(cls, invalidate_on_rewind=True)
+    with pytest.raises(EngineError, match=message):
+        exercise_restart(session)
+    assert session.transcript is not None
+    assert session.transcript.tokens == (5, 6)
+    assert not any(call[0] == "note_output" for call in session.calls)
 
 
 def test_empty_speculative_block_is_a_decode_error() -> None:

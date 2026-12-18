@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
     from ds4py._native.bindings import Binding
 from ds4py._native.typemap import parse_prototype, probe_declaration
+from ds4py.errors import AbiMismatch
 
 from .pins import HEADER_FILES, KNOWN_HEADERS
 
@@ -120,10 +121,15 @@ def probe_abi(include_dir: Path, cc: str, workdir: Path) -> tuple[str, dict[str,
     """Identify the exact compiled layout generation, rejecting unknown layouts."""
     try:
         layouts = probe_layouts(include_dir, cc, workdir / ABI_PROFILE_V2)
-    except subprocess.CalledProcessError as current_error:
+    except subprocess.CalledProcessError:
         try:
             layouts = probe_layouts(include_dir, cc, workdir / ABI_PROFILE_V1, profile=ABI_PROFILE_V1)
-        except subprocess.CalledProcessError:
-            raise current_error
+        except subprocess.CalledProcessError as fallback_error:
+            raise AbiMismatch(
+                "unknown ds4 ABI layout generation; neither ds4-v1 nor ds4-v2-qwen4 matches"
+            ) from fallback_error
+        expected = {name: struct_layout(cls) for name, cls in PROFILE_STRUCTS[ABI_PROFILE_V1].items()}
+        if layouts != expected:
+            raise AbiMismatch("unknown ds4 ABI layout generation; neither ds4-v1 nor ds4-v2-qwen4 matches")
         return ABI_PROFILE_V1, layouts
     return ABI_PROFILE_V2, layouts

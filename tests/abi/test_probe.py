@@ -93,8 +93,9 @@ def test_changed_argument_type_fails_its_probe(cc: Any, tmp_path: Path) -> None:
 def test_ctypes_structs_match_the_compiled_layout(
     cc: Any, tmp_path: Path, upstream_headers: Any, fork_headers: Any
 ) -> None:
-    for inc in (upstream_headers, fork_headers):
+    for inc, expected in ((upstream_headers, ABI_PROFILE_V2), (fork_headers, ABI_PROFILE_V1)):
         profile, compiled = probe.probe_abi(inc, cc, tmp_path / inc.name)
+        assert profile == expected
         assert compiled == {name: struct_layout(cls) for name, cls in PROFILE_STRUCTS[profile].items()}
 
 
@@ -114,13 +115,12 @@ def test_header_hashes(upstream_headers: Any, fork_headers: Any) -> None:
     assert not probe.headers_known({"ds4.h": "unrecognized", "ds4_kvstore.h": "unrecognized"})
 
 
-def test_compiled_abi_profiles_select_their_exact_layouts(
-    cc: str, tmp_path: Path, upstream_headers: Path, fork_headers: Path
-) -> None:
-    for include_dir, expected in ((upstream_headers, ABI_PROFILE_V2), (fork_headers, ABI_PROFILE_V1)):
-        profile, layouts = probe.probe_abi(include_dir, cc, tmp_path / include_dir.name)
-        assert profile == expected
-        assert layouts == {name: struct_layout(cls) for name, cls in PROFILE_STRUCTS[profile].items()}
+def test_unknown_layout_is_not_mislabeled_as_v1(cc: str, tmp_path: Path) -> None:
+    from ds4py.errors import AbiMismatch
+
+    inc = doctored(tmp_path, "} ds4_sampling_options;", "} ds4_sampling_options_changed;")
+    with pytest.raises(AbiMismatch, match="unknown ds4 ABI layout generation"):
+        probe.probe_abi(inc, cc, tmp_path / "unknown")
 
 
 def test_v1_layout_probe_does_not_require_sampling_options(cc: str, tmp_path: Path, fork_headers: Path) -> None:

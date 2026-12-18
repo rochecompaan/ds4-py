@@ -604,6 +604,7 @@ def test_open_engine_forwards_the_manifest_profile(
     assert seen == [profile]
 
 
+
 def test_mellum_identity_is_optional_and_precedes_qwen(stub_engine: Any, stub_mellum_engine: Any) -> None:
     legacy, _ = stub_engine
     mellum, _ = stub_mellum_engine
