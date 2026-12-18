@@ -13,7 +13,7 @@ from pydantic_ai_pax.config.settings_store import SettingsStore
 from ds4py.abi.manifest import Manifest, manifest_path
 from ds4py.pax_launcher import _configure
 from ds4py.pax_plugin import DS4Settings
-from tests.pax_pty_support import assert_coherent_records, running_terminal
+from tests.pax_pty_support import PAX_VERSION_MARKER, assert_coherent_records, running_terminal
 
 PROMPT = (
     "Use write_file to create pax-native.txt with exactly pax-native-ok, "
@@ -156,7 +156,7 @@ def test_pax_native_commands_reload_and_persistence(live_lib: Path, tmp_path: Pa
         artifact=tmp_path / "pax-native-pty.raw",
         timeout=timeout,
     ) as terminal:
-        terminal.expect("pydantic-ai-pax 0.79.0")
+        terminal.expect(PAX_VERSION_MARKER)
         terminal.expect("Plugin ds4: 4 commands, 5 hooks")
         ready = terminal.expect("ds4:current")
         terminal.expect_idle("ready", after=ready)

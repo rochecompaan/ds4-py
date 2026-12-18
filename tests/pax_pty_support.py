@@ -13,6 +13,9 @@ import time
 from collections.abc import Generator
 from pathlib import Path
 
+# Temporary label for the pinned ConversationChanged backport; restore 0.79.0 with ds4-py#70.
+PAX_VERSION_MARKER = "pydantic-ai-pax 2e6531d27"
+
 _ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\].*?(?:\x07|\x1b\\))", re.DOTALL)
 
 

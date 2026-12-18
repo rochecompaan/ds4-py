@@ -10,7 +10,7 @@ import pytest
 
 from ds4py.pax_launcher import _configure
 from ds4py.pax_plugin import DS4Settings
-from tests.pax_pty_support import assert_coherent_records, expect_native_token, running_terminal
+from tests.pax_pty_support import PAX_VERSION_MARKER, assert_coherent_records, expect_native_token, running_terminal
 
 _FAKE_NATIVE = r"""
 import os
@@ -122,7 +122,7 @@ def test_packaged_pax_pty_streams_cancels_and_exits(tmp_path: Path) -> None:
     )
     command = [sys.executable, "-m", "ds4py.pax_entrypoint", "--minimal", "-x", "ds4", "-m", "ds4:current"]
     with running_terminal(command, cwd=project, env=env, artifact=tmp_path / "pax-pty.raw") as terminal:
-        terminal.expect("pydantic-ai-pax 0.79.0")
+        terminal.expect(PAX_VERSION_MARKER)
         terminal.expect("Trust ~/project?")
         terminal.send("y\r")
         terminal.expect("Plugin ds4: 4 commands, 5 hooks")
@@ -164,7 +164,7 @@ def test_packaged_pax_pty_streams_cancels_and_exits(tmp_path: Path) -> None:
 
         new_start = len(terminal.transcript)
         terminal.send("/new\r")
-        new_session = terminal.expect("pydantic-ai-pax 0.79.0", after=new_start)
+        new_session = terminal.expect(PAX_VERSION_MARKER, after=new_start)
         terminal.expect_idle("ready", after=new_session)
         resume_start = len(terminal.transcript)
         terminal.send(f"/resume {session_id}\r")
@@ -172,7 +172,7 @@ def test_packaged_pax_pty_streams_cancels_and_exits(tmp_path: Path) -> None:
         terminal.expect_idle("ready", after=resumed)
         clear_start = len(terminal.transcript)
         terminal.send("/clear\r")
-        cleared = terminal.expect("pydantic-ai-pax 0.79.0", after=clear_start)
+        cleared = terminal.expect(PAX_VERSION_MARKER, after=clear_start)
         terminal.expect_idle("ds4 ctx 0/", after=cleared)
         resume_again_start = len(terminal.transcript)
         terminal.send(f"/resume {session_id}\r")
@@ -224,7 +224,7 @@ def test_packaged_pax_pty_streams_cancels_and_exits(tmp_path: Path) -> None:
 
     fresh_env = env | {"DS4_PTY_ROUND_OFFSET": "8"}
     with running_terminal(command, cwd=project, env=fresh_env, artifact=tmp_path / "pax-fresh.raw") as fresh:
-        fresh.expect("pydantic-ai-pax 0.79.0")
+        fresh.expect(PAX_VERSION_MARKER)
         fresh.expect("Plugin ds4: 4 commands, 5 hooks")
         fresh_ready = fresh.expect("ds4:current")
         fresh.expect_idle("ready", after=fresh_ready)

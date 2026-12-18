@@ -255,6 +255,8 @@ class DS4Plugin(Plugin[DS4Settings]):
         await self.runtime.adopt_host_conversation(
             event.conversation_id,
             self.host.conversation.messages,
+            reason=event.reason,
+            fork_kind=event.fork_kind,
         )
 
     async def _discard_rejected_image(self, error: BaseException | None, *, cancelled: bool = False) -> None:

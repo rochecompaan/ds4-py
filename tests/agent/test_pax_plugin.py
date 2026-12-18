@@ -43,6 +43,7 @@ from test_runtime import dump, fake_engine, project_dir, scripted_rounds
 import ds4py
 from ds4py import ThinkMode
 from ds4py._native import fake_chat
+from ds4py.engine.decode import PlainStep
 from ds4py.engine.events import Synced
 from ds4py.engine.lifecycle import SessionEvent
 from ds4py.errors import EngineError, VisionUnsupported
@@ -241,6 +242,102 @@ def test_plugin_resets_native_state_when_the_pax_conversation_changes(
         second = await session.prompt("second")
         await loaded.dispatch(TurnEnd(text="second", outcome="completed", result=second))
         assert second.output == "second answer"
+        await loaded.dispatch(SessionEnd(reason="exit"))
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        for runtime in runtimes:
+            asyncio.run(runtime.close())
+        engine.close()
+
+
+def test_plugin_routes_pax_lifecycle_reasons_without_resetting_forks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Real Pax title/fork events retain native and extension state; clear/resume still reset it."""
+    project = project_dir(tmp_path)
+    settings = DS4Settings(store_root=tmp_path / "native", interactive=False)
+    engine = fake_engine(
+        script=scripted_rounds(
+            "thought</think>first answer", "thought</think>after full", "thought</think>after truncated"
+        ),
+        think=ThinkMode.LOW,
+    )
+    _install_fake_engine(monkeypatch, engine, [])
+    session, host = _session_and_host(project, settings, tmp_path)
+    runtimes: list[AgentRuntime] = []
+
+    async def scenario() -> None:
+        loaded, runtime, _ = _load_plugin(session, host)
+        runtimes.append(runtime)
+        await loaded.dispatch(SessionStart(agent=runtime.components.agent))
+        identity_hooks: list[str] = []
+        monkeypatch.setattr(runtime, "_identity_hooks_configured", True)
+        monkeypatch.setattr(runtime, "_before_identity", lambda: identity_hooks.append("before"))
+        monkeypatch.setattr(runtime, "_after_identity", lambda: identity_hooks.append("after"))
+        state = runtime.model.session.state("extension", lambda: {"retained": True})
+
+        decode_step = PlainStep()
+        runtime.model.session.set_decode_step(decode_step)
+        empty_id = session.conversation_id
+        await session.fork()
+        assert session.conversation_id != empty_id
+        assert session.messages == []
+        assert runtime.messages == []
+        assert runtime.model.session.state("extension", dict) is state
+        assert runtime.model.session._decode_step is decode_step
+        assert identity_hooks == []
+
+        decode_step = PlainStep()
+        runtime.model.session.set_decode_step(decode_step)
+        await _completed_turn(loaded, session, runtime, "first")
+        assert runtime.model.session.state("extension", dict) is state
+        assert runtime.model.session._decode_step is decode_step
+        assert identity_hooks == []
+
+        full_messages = runtime.messages
+        full_tokens = runtime.model.session.transcript.tokens
+        decode_step = PlainStep()
+        runtime.model.session.set_decode_step(decode_step)
+        full_id = session.conversation_id
+        await session.fork()
+        assert session.conversation_id != full_id
+        assert runtime.messages == full_messages
+        assert runtime.model.session.transcript.tokens == full_tokens
+        assert runtime.model.session.state("extension", dict) is state
+        assert runtime.model.session._decode_step is decode_step
+        assert identity_hooks == []
+
+        await _completed_turn(loaded, session, runtime, "after full")
+        retained = runtime.messages[:2]
+        assert len(retained) < len(runtime.messages)
+        decode_step = PlainStep()
+        runtime.model.session.set_decode_step(decode_step)
+        await session.fork(message_count=len(retained))
+        assert runtime.messages == retained
+        assert runtime.model.session.transcript.tokens == ()
+        assert runtime.model.session.state("extension", dict) is state
+        assert runtime.model.session._decode_step is decode_step
+        assert identity_hooks == []
+
+        await _completed_turn(loaded, session, runtime, "after truncated")
+        saved_id = session.conversation_id
+        saved_messages = dump(session.messages)
+        assert runtime.model.session.transcript.tokens
+
+        await session.clear()
+        assert session.messages == []
+        assert runtime.model.session.transcript.tokens == ()
+        assert runtime.model.session.state("extension", dict) is not state
+        assert identity_hooks == ["before", "after"]
+
+        await session.resume(saved_id)
+        assert dump(session.messages) == saved_messages
+        assert dump(runtime.messages) == saved_messages
+        assert runtime.model.session.transcript.tokens
+        assert runtime.model.session.state("extension", dict) is not state
+        assert identity_hooks == ["before", "after", "before", "after"]
         await loaded.dispatch(SessionEnd(reason="exit"))
 
     try:
