@@ -73,6 +73,28 @@ def test_exit_error() -> None:
         assert type(e) is EngineError and "ImportError" in str(e)
 
 
+@pytest.mark.parametrize("profile", [ABI_PROFILE_V1, ABI_PROFILE_V2])
+def test_modelcheck_child_forwards_the_manifest_profile(monkeypatch: pytest.MonkeyPatch, profile: str) -> None:
+    from types import SimpleNamespace
+
+    from ds4py._native import api, loader, modelcheck
+
+    seen = []
+
+    original = api.engine_options
+
+    def spy(config: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs["profile"])
+        return original(config, **kwargs)
+
+    lib = SimpleNamespace(manifest=SimpleNamespace(abi_profile=profile))
+    monkeypatch.setattr(loader, "load_library", lambda path: lib)
+    monkeypatch.setattr(api, "engine_options", spy)
+    lib.fn = lambda name: lambda *args: 0 if name == "ds4_engine_open" else None
+    assert modelcheck.main(["library", "model", "cpu"]) == 0
+    assert seen == [profile]
+
+
 def test_engine_options_selects_the_manifest_layout(tmp_path: Path) -> None:
     config = EngineConfig(Path("/m.gguf"))
     current = engine_options(config, profile=ABI_PROFILE_V2)
