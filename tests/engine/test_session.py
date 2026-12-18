@@ -1,3 +1,4 @@
+import io
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -153,6 +154,22 @@ def test_summary_does_not_reset_presence_and_fork_starts_one_new_round() -> None
         after_fork = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
         assert after_fork.count(("begin_sampling", 0.75)) == 2
         assert len([call for call in after_fork if call[0] == "note_output"]) == 2 * len(notes)
+
+
+def test_presence_survives_payload_restore_and_rewind() -> None:
+    native = FakeNative(script=reply(b"ok"))
+    with ds4py.open("f.gguf", native=native) as engine:
+        engine.configure_sampling(presence_penalty=0.75)
+        session = engine.session()
+        session.append_tokens([5, 6], "user")
+        assert list(session.run_round())[-1] == Stopped("stop_token")
+        saved = io.BytesIO()
+        session.save_payload(saved, header=b"test")
+        payload = saved.getvalue()
+        session.load_payload(io.BytesIO(payload[4:]), payload_bytes=len(payload) - 4)
+        session._worker.call(lambda e, s: s.rewind(2)).result()
+        calls = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
+        assert calls.count(("begin_sampling", 0.75)) == 1
 
 
 def test_malformed_dsml_raw_utf8_finishes_as_parser_error() -> None:

@@ -290,8 +290,11 @@ def test_instructions_precede_tool_schemas() -> None:
     ],
 )
 def test_qwen4_35b_reasoning_effort_matches_upstream(mode: ThinkMode, effort: str) -> None:
-    with fake_engine("qwen4-35b", think=mode) as engine:
-        assert engine._qwen_reasoning_effort(mode) == f"Reasoning effort is set to {effort}."
+    with fake_engine("qwen4-35b", think=mode, ctx=400_000) as engine:
+        expected = f"Reasoning effort is set to {effort}."
+        assert engine._qwen_reasoning_effort(mode) == expected
+        segments = PromptBuilder(engine).begin(())
+        assert expected in decode(engine, flatten(segments))
 
 
 def test_qwen_reasoning_effort_is_a_system_message() -> None:
