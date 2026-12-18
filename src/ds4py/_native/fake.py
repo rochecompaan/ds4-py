@@ -4,7 +4,8 @@ import struct
 import threading
 import zlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import asdict, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
 if TYPE_CHECKING:
@@ -12,7 +13,7 @@ if TYPE_CHECKING:
 
 from ds4py.errors import EmptyPromptError, EngineError, MissingBinding
 
-from . import fake_chat
+from . import fake_chat, structs
 from .bindings import all_bindings
 from .protocol import (
     CancelFn,
@@ -20,6 +21,7 @@ from .protocol import (
     EngineInfo,
     LibraryIdentity,
     ProgressFn,
+    SamplingOptionsInput,
     Snapshot,
     SyncStatus,
     ThinkMode,
@@ -166,9 +168,7 @@ class FakeNative:
         )
 
     def open_engine(self, config: EngineConfig) -> FakeEngine:
-        if not config.mtp:
-            self._info = replace(self._info, mtp_draft_tokens=1)
-        return FakeEngine(self)
+        return FakeEngine(self, config)
 
     def bind(self, name: str) -> Callable[..., Any]:
         if name not in {binding.name for binding in all_bindings()}:
@@ -207,17 +207,19 @@ class _Handle:
 
 
 class FakeEngine(_Handle):
-    def __init__(self, native: FakeNative) -> None:
+    def __init__(self, native: FakeNative, config: EngineConfig | None = None) -> None:
         super().__init__()
+        config = config or EngineConfig(Path("f"))
         self._native = native
+        self._info = replace(
+            native._info,
+            has_qwen4_sampling_defaults="ds4_apply_qwen4_sampling_defaults" not in native.absent,
+        )
         self._sessions: set[FakeSession] = set()
 
     def info(self) -> EngineInfo:
         self._check()
-        return replace(
-            self._native._info,
-            has_qwen4_sampling_defaults="ds4_apply_qwen4_sampling_defaults" not in self._native.absent,
-        )
+        return self._info
 
     def tokenize(self, text: str, *, rendered: bool = False) -> list[int]:
         self._check()
@@ -225,9 +227,18 @@ class FakeEngine(_Handle):
             return fake_chat.tokenize_rendered(text)
         return [byte + 1 for byte in text.encode()]
 
-    def apply_qwen4_sampling_defaults(self, mode: int, options: Any) -> None:
+    def apply_qwen4_sampling_defaults(self, mode: int, options: SamplingOptionsInput) -> SamplingOptionsInput:
         self._check()
-        self._native.bind("ds4_apply_qwen4_sampling_defaults")(self.raw, mode, options)
+        native = structs.SamplingOptions(**asdict(options))
+        self._native.bind("ds4_apply_qwen4_sampling_defaults")(self.raw, mode, native)
+        return replace(
+            options,
+            temperature=native.temperature,
+            top_p=native.top_p,
+            min_p=native.min_p,
+            top_k=native.top_k,
+            presence_penalty=native.presence_penalty,
+        )
 
     def token_text(self, token: int) -> bytes:
         self._check()
@@ -463,6 +474,12 @@ class FakeSession(_Handle):
         self._logits = None
         self.calls.append(("eval_speculative", first_token, max_tokens, tuple(tokens)))
         return tokens
+
+    def presence_penalty_supported(self) -> bool:
+        return {
+            "ds4_session_begin_sampling",
+            "ds4_session_note_output",
+        }.isdisjoint(self._native.absent)
 
     def begin_sampling(self, presence_penalty: float) -> None:
         self._check()

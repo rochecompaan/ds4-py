@@ -304,7 +304,11 @@ def test_noninteractive_extension_receives_one_typed_options_value(
     assert extension.extension_configs == [extension.config]
     assert events[0] == ("resolve", "resolved", tmp_path)
     assert models[0].session is session
-    assert models[0].kwargs == {"sampling": sampling, "max_tokens": 123}
+    assert models[0].kwargs == {
+        "sampling": sampling,
+        "max_tokens": 123,
+        "sampling_provider": None,
+    }
     runtime = runtimes[0]
     assert runtime.project_dir == tmp_path
     assert runtime.kwargs == {

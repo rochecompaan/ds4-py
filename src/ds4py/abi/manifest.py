@@ -101,7 +101,7 @@ class Validation:
 
 
 def profile_binding_required(profile: str, name: str) -> bool:
-    """Return one binding's requirement under the selected ABI profile."""
+    """Return the profile's effective requirement for one binding."""
     if profile not in PROFILE_REQUIRED_BINDINGS:
         raise AbiMismatch(f"unknown abi_profile {profile!r}." + _REBUILD)
     return name in PROFILE_REQUIRED_BINDINGS[profile]

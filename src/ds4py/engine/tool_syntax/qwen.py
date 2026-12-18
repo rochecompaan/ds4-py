@@ -64,6 +64,18 @@ class Qwen(DelimiterParser):
     _parameter_close = _PARAMETER_CLOSE
     _family = "Qwen"
 
+    def __init__(self, *, structural_greedy: bool = True) -> None:
+        super().__init__()
+        self.structural_greedy = structural_greedy
+
+    @override
+    def wants_greedy_sampling(self) -> bool:
+        return self.structural_greedy and super().wants_greedy_sampling()
+
+    @override
+    def _new_fork(self) -> Qwen:
+        return Qwen(structural_greedy=self.structural_greedy)
+
     @override
     def _parse_call(self) -> bool:
         if not self.raw.startswith(_FUNCTION, self.parse_pos):

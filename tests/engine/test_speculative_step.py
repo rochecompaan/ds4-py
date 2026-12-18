@@ -9,7 +9,7 @@ import pytest
 import ds4py
 from ds4py._native.fake import FAKE_EOS, FakeNative, reply
 from ds4py._native.fake_chat import tokenize_rendered
-from ds4py._native.protocol import EngineConfig, SessionHandle, ThinkMode
+from ds4py._native.protocol import EngineConfig, SessionHandle, SyncStatus, ThinkMode
 from ds4py.engine.decode import GenerateJob, PlainStep, SpeculativeStep, generate
 from ds4py.engine.events import ReserveReached, Stopped, Token
 from ds4py.engine.pause import ControlSpan
@@ -58,6 +58,24 @@ def test_default_off_never_calls_speculative_eval() -> None:
 
     _, calls = run(native_for(speculative=speculative), mtp=False)
     assert not any(call[0] == "eval_speculative" for call in calls)
+
+
+def test_external_mtp_default_off_and_reopen_do_not_share_fake_info() -> None:
+    native = native_for(mtp_draft_tokens=7)
+    with ds4py.open(
+        "f.gguf",
+        native=native,
+        mtp=False,
+        mtp_path="external.gguf",
+        mtp_draft_tokens=7,
+    ) as engine:
+        session = engine.session()
+        session.append_tokens([5, 6], "user")
+        list(session.run_round(max_tokens=1))
+        calls = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
+        assert not any(call[0] == "eval_speculative" for call in calls)
+    _, calls = run(native, mtp=True)
+    assert any(call[0] == "eval_speculative" for call in calls)
 
 
 def test_supported_mtp_selects_speculative_step() -> None:
@@ -291,8 +309,18 @@ def test_payload_round_trip_after_speculative_rewind() -> None:
 
 
 class RestartSession:
-    def __init__(self, first: int, marker: int, following: int, *, suffix: list[int] | None = None) -> None:
-        self.tokens = [5, 6]
+    def __init__(
+        self,
+        first: int,
+        marker: int,
+        following: int,
+        *,
+        suffix: list[int] | None = None,
+        invalidate_on_rewind: bool = False,
+    ) -> None:
+        self.native_tokens = [5, 6]
+        self.valid = True
+        self.invalidate_on_rewind = invalidate_on_rewind
         self.samples = iter((first, *(suffix if suffix is not None else [following]), FAKE_EOS))
         self.marker = marker
         self.following = following
@@ -300,7 +328,7 @@ class RestartSession:
         self.rng = 0
 
     def pos(self) -> int:
-        return len(self.tokens)
+        return len(self.native_tokens)
 
     def ctx(self) -> int:
         return 100
@@ -309,7 +337,9 @@ class RestartSession:
         return next(self.samples)
 
     def eval(self, token: int) -> None:
-        self.tokens.append(token)
+        if not self.valid:
+            raise EngineError("decode requires a synchronized checkpoint")
+        self.native_tokens.append(token)
         self.calls.append(("eval", token))
 
     def eval_speculative(self, first: int, *args: Any) -> list[int]:
@@ -317,13 +347,25 @@ class RestartSession:
         # The first native block contains a boundary marker and a later token.
         if not any(call[0] == "eval_speculative" for call in self.calls):
             block = [first, self.marker, self.following]
-        self.tokens.extend(block)
+        self.native_tokens.extend(block)
         self.calls.append(("eval_speculative", first, tuple(block)))
         return block
 
     def rewind(self, position: int) -> None:
-        del self.tokens[position:]
+        del self.native_tokens[position:]
+        self.valid = not self.invalidate_on_rewind
         self.calls.append(("rewind", position))
+
+    def tokens(self) -> list[int]:
+        return list(self.native_tokens)
+
+    def common_prefix(self, tokens: Any) -> int:
+        return len(self.native_tokens) if self.valid else 0
+
+    def sync(self, tokens: Any, **kwargs: Any) -> Any:
+        self.valid = True
+        self.calls.append(("sync", len(tokens)))
+        return SyncStatus.DONE
 
     def begin_sampling(self, presence_penalty: float) -> None:
         pass
@@ -332,7 +374,8 @@ class RestartSession:
         self.calls.append(("note_output", token))
 
 
-def test_exact_sampling_restarts_at_a_reachable_greedy_boundary() -> None:
+@pytest.mark.parametrize("invalidate_on_rewind", [False, True])
+def test_exact_sampling_restarts_at_a_reachable_greedy_boundary(invalidate_on_rewind: bool) -> None:
     native = native_for()
     native._info = replace(native._info, family="qwen", is_qwen4=True, mtp_exact_sampling=True)
     engine = native.open_engine(EngineConfig(Path("f"), mtp=True))
@@ -341,7 +384,13 @@ def test_exact_sampling_restarts_at_a_reachable_greedy_boundary() -> None:
     marker = call[0]
     suffix = call[1:]
     following = suffix[0]
-    session = RestartSession(first, marker, following, suffix=suffix)
+    session = RestartSession(
+        first,
+        marker,
+        following,
+        suffix=suffix,
+        invalidate_on_rewind=invalidate_on_rewind,
+    )
     transcript = Transcript()
     transcript.append([5, 6], "user")
     stream = RoundStream(engine.info(), ThinkMode.NONE)
@@ -369,6 +418,10 @@ def test_exact_sampling_restarts_at_a_reachable_greedy_boundary() -> None:
     assert [call for call in session.calls if call[0] == "note_output"] == [
         ("note_output", token) for token in (first, marker, *suffix)
     ]
+    if invalidate_on_rewind:
+        sync_index = session.calls.index(("sync", 3))
+        eval_index = session.calls.index(("eval", marker))
+        assert sync_index < eval_index
 
 
 def test_empty_speculative_block_is_a_decode_error() -> None:

@@ -112,7 +112,10 @@ def test_engine_options_requires_an_explicit_profile() -> None:
 
 
 def test_engine_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    o = engine_options(EngineConfig(Path("/m.gguf"), ctx=4096, backend="rocm", threads=3), profile=ABI_PROFILE_V2)
+    o = engine_options(
+        EngineConfig(Path("/m.gguf"), ctx=4096, backend="rocm", threads=3),
+        profile="ds4-v2-qwen4",
+    )
     assert (
         o.model_path,
         o.backend,
@@ -127,32 +130,32 @@ def test_engine_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
         3,
     )
     assert (o.mtp_draft_tokens, o.mtp_margin, o.inspect_only) == (1, 3.0, False)
-    assert engine_options(EngineConfig(Path("/m.gguf")), inspect_only=True, profile=ABI_PROFILE_V2).inspect_only
+    assert engine_options(EngineConfig(Path("/m.gguf")), profile="ds4-v2-qwen4", inspect_only=True).inspect_only
     monkeypatch.chdir(tmp_path)
     assert EngineConfig(Path("m.gguf")).model == Path.cwd() / "m.gguf"  # absolute on the caller's thread
     with pytest.raises(ValueError, match="vulkan"):
-        engine_options(EngineConfig(Path("/m"), backend="vulkan"), profile=ABI_PROFILE_V2)
+        engine_options(EngineConfig(Path("/m"), backend="vulkan"), profile="ds4-v2-qwen4")
 
 
 def test_engine_options_embedded_mtp_defaults_off() -> None:
     config = EngineConfig(Path("/model.gguf"))
-    assert engine_options(config).glm_mtp is False
+    assert engine_options(config, profile="ds4-v2-qwen4").glm_mtp is False
     assert engine_options(config, profile="ds4-v1").glm_mtp is False
-    assert engine_options(EngineConfig(Path("/model.gguf"), mtp=True)).glm_mtp is True
+    assert engine_options(EngineConfig(Path("/model.gguf"), mtp=True), profile="ds4-v2-qwen4").glm_mtp is True
 
 
 def test_engine_options_mtp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     config = EngineConfig(Path("model.gguf"), mtp_path=Path("drafter.gguf"))
     assert config.mtp_path == tmp_path / "drafter.gguf"  # absolute on the caller's thread
-    assert engine_options(config, profile=ABI_PROFILE_V2).mtp_path == os.fsencode(tmp_path / "drafter.gguf")
-    assert engine_options(EngineConfig(Path("model.gguf")), profile=ABI_PROFILE_V2).mtp_path is None
+    assert engine_options(config, profile="ds4-v2-qwen4").mtp_path == os.fsencode(tmp_path / "drafter.gguf")
+    assert engine_options(EngineConfig(Path("model.gguf")), profile="ds4-v2-qwen4").mtp_path is None
 
 
 @pytest.mark.parametrize("draft_tokens", [0, 1, 7])
 def test_engine_options_mtp_draft_tokens(draft_tokens: int) -> None:
     config = EngineConfig(Path("/model.gguf"), mtp_draft_tokens=draft_tokens)
-    assert engine_options(config, profile=ABI_PROFILE_V2).mtp_draft_tokens == draft_tokens
+    assert engine_options(config, profile="ds4-v2-qwen4").mtp_draft_tokens == draft_tokens
 
 
 def test_native_eval_speculative_uses_exact_native_contract(stub_engine: Any) -> None:
@@ -192,7 +195,8 @@ def test_mtp_path_lifetime(stub_engine: Any, tmp_path: Path) -> None:
 
     engine, _ = stub_engine
     options = engine_options(
-        EngineConfig(tmp_path / "model.gguf", mtp_path=tmp_path / "drafter.gguf"), profile=ABI_PROFILE_V2
+        EngineConfig(tmp_path / "model.gguf", mtp_path=tmp_path / "drafter.gguf"),
+        profile="ds4-v2-qwen4",
     )
     opened = NativeEngine(engine._lib, 0x1234, options, InstanceLock.acquire(tmp_path / "mtp.lock"))
     encoded_path = os.fsencode(tmp_path / "drafter.gguf")

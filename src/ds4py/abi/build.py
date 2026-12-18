@@ -21,7 +21,14 @@ from ds4py._native.typemap import TYPE_MAP_VERSION
 from ds4py.errors import AbiMismatch, BuildError
 
 from . import probe
-from .manifest import BindingRecord, Manifest, file_sha256, manifest_path, profile_binding_required, validate
+from .manifest import (
+    BindingRecord,
+    Manifest,
+    file_sha256,
+    manifest_path,
+    profile_binding_required,
+    validate,
+)
 from .shaders import copy_metal_sources, metal_source_env
 
 

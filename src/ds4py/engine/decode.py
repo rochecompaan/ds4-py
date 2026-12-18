@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Never, Protocol, cast
 
+from ds4py._native.protocol import SyncStatus
 from ds4py.errors import EngineError
 
 from .events import Event, Token
@@ -182,12 +183,19 @@ class DecodeContext:
         policy = self._job.sampling
         overlay = self._overlay
         stream = overlay.stream if overlay is not None else self._job.stream
-        if stream is not None and not self._engine.info().is_qwen4_35b and stream.parser.wants_greedy_sampling():
+        if stream is not None and stream.parser.wants_greedy_sampling():
             return replace(policy, temperature=0.0, top_k=0, top_p=1.0, min_p=0.0)
         return policy
 
     def cancelled(self) -> bool:
         return self._cancelled()
+
+    def eos(self) -> int:
+        return self._engine.eos()
+
+    def exact_sampling_restart_required(self, previous: SamplingPolicy) -> bool:
+        """Whether an exact-sampling suffix used an obsolete parser policy."""
+        return self._engine.info().mtp_exact_sampling and previous.temperature > 0 and self.sampling() != previous
 
     def accept(self, token: int) -> Verdict:
         if self.finalized:
@@ -372,6 +380,15 @@ class PlainStep:
                 return
 
 
+@dataclass(frozen=True)
+class _SpeculativeBlock:
+    session: SessionHandle
+    verdict: Verdict
+    start: int
+    sampling: SamplingPolicy
+    tokens: list[int]
+
+
 class SpeculativeStep:
     """Native multi-token blocks with the shared tentative publication boundary."""
 
@@ -390,61 +407,66 @@ class SpeculativeStep:
             block_start = session.pos()
             sampling = ctx.sampling()
             ctx.begin_staging()
-            tokens = session.eval_speculative(
-                token,
-                remaining,
-                self._eos(ctx),
-                sampling,
-                ctx.rng,
-            )
+            tokens = session.eval_speculative(token, remaining, ctx.eos(), sampling, ctx.rng)
             if not tokens:
                 ctx.discard()
                 if ctx.cancelled():
                     return
                 raise EngineError("decode returned no tokens")
-            kept = 0
-            restart = False
-            for index, current in enumerate(tokens):
-                current_verdict = verdict if index == 0 else ctx.accept(current)
-                if current_verdict is Verdict.STOP_BEFORE:
-                    session.rewind(block_start + kept)
-                    ctx.publish()
-                    return
-                # Native already evaluated and committed every returned token.
-                current_verdict = ctx.stage(current, current_verdict)
-                kept = index + 1
-                if current_verdict is Verdict.STOP_AFTER:
-                    if len(tokens) > kept:
-                        session.rewind(block_start + kept)
-                    ctx.publish()
-                    return
-                if (
-                    index + 1 < len(tokens)
-                    and ctx._engine.info().mtp_exact_sampling
-                    and sampling.temperature > 0
-                    and ctx.sampling() != sampling
-                ):
-                    # The suffix used the old parser distribution. Restore the
-                    # boundary logits without publishing an uncertain suffix.
-                    session.rewind(block_start + index)
-                    session.eval(current)
-                    ctx.publish()
-                    restart = True
-                    break
-            if restart:
-                continue
-            ctx.publish()
+            block = _SpeculativeBlock(session, verdict, block_start, sampling, tokens)
+            if self._run_block(ctx, block):
+                return
+
+    def _run_block(self, ctx: DecodeContext, block: _SpeculativeBlock) -> bool:
+        terminal = False
+        restart_token = None
+        boundary_index = 0
+        kept = 0
+        for index, current in enumerate(block.tokens):
+            current_verdict = block.verdict if index == 0 else ctx.accept(current)
+            if current_verdict is Verdict.STOP_BEFORE:
+                terminal = True
+                kept = index
+                break
+            # Native already evaluated and committed every returned token.
+            current_verdict = ctx.stage(current, current_verdict)
+            kept = index + 1
+            if current_verdict is Verdict.STOP_AFTER:
+                terminal = True
+                break
+            if index + 1 < len(block.tokens) and ctx.exact_sampling_restart_required(block.sampling):
+                restart_token = current
+                boundary_index = index
+                break
+
+        target = block.start + (boundary_index if restart_token is not None else kept)
+        if block.session.pos() > target:
+            block.session.rewind(target)
+        if restart_token is not None:
+            self._replay_restart(block.session, restart_token)
+        ctx.publish()
+        return terminal and restart_token is None
 
     @staticmethod
-    def _eos(ctx: DecodeContext) -> int:
-        return ctx._engine.eos()
+    def _replay_restart(session: SessionHandle, token: int) -> None:
+        prefix = session.tokens()
+        if session.common_prefix(prefix) != len(prefix) and session.sync(prefix) is not SyncStatus.DONE:
+            raise EngineError("speculative restart was interrupted during replay")
+        session.eval(token)
 
 
 def _default_decode_step(engine: EngineHandle) -> DecodeStep:
     info = engine.info()
-    if info.mtp_draft_tokens > 1 and info.has_speculative:
+    if info.embedded_mtp_enabled and info.mtp_draft_tokens > 1 and info.has_speculative:
         return SpeculativeStep()
     return PlainStep()
+
+
+def _begin_generation(session: SessionHandle, job: GenerateJob) -> None:
+    if job.sampling.presence_penalty and not session.presence_penalty_supported():
+        raise EngineError("presence penalty is not supported by this legacy libds4")
+    if not job.resume:
+        session.begin_sampling(job.sampling.presence_penalty)
 
 
 def generate(  # noqa: PLR0913 - Generation accepts the complete native round context.
@@ -461,8 +483,7 @@ def generate(  # noqa: PLR0913 - Generation accepts the complete native round co
     limit = min(job.max_tokens, max(room - job.reserve, 0))
     limit_reason = "max_tokens" if job.max_tokens <= room - job.reserve else "context_reserve"
     decode_step = _default_decode_step(engine) if step is None else step
-    if not job.resume:
-        session.begin_sampling(job.sampling.presence_penalty)
+    _begin_generation(session, job)
     if job.logits_hooks and not decode_step.hooks_every_sample:
         decode_step = PlainStep()
     ctx = DecodeContext(

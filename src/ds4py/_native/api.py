@@ -6,6 +6,7 @@ import os
 import threading
 import weakref
 from contextlib import contextmanager
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Protocol, Self, cast
 
@@ -27,6 +28,7 @@ from .protocol import (
     EngineInfo,
     LibraryIdentity,
     ProgressFn,
+    SamplingOptionsInput,
     Snapshot,
     SyncStatus,
     family_of,
@@ -299,8 +301,17 @@ class NativeEngine(_Handle):
         """Copy borrowed effort text to Python, or return None; worker only."""
         return chat.qwen_reasoning_effort(self, mode)
 
-    def apply_qwen4_sampling_defaults(self, mode: int, options: Any) -> None:
-        self._call("ds4_apply_qwen4_sampling_defaults", mode, C.byref(options))
+    def apply_qwen4_sampling_defaults(self, mode: int, options: SamplingOptionsInput) -> SamplingOptionsInput:
+        native = structs.SamplingOptions(**asdict(options))
+        self._call("ds4_apply_qwen4_sampling_defaults", mode, C.byref(native))
+        return replace(
+            options,
+            temperature=native.temperature,
+            top_p=native.top_p,
+            min_p=native.min_p,
+            top_k=native.top_k,
+            presence_penalty=native.presence_penalty,
+        )
 
     def token_text(self, token: int) -> bytes:
         length = C.c_size_t()
@@ -499,6 +510,9 @@ class NativeSession(_Handle):
         if status < 0:
             raise EngineError(error.value.decode(errors="replace"))
         return list(accepted[:status])
+
+    def presence_penalty_supported(self) -> bool:
+        return self._lib.has("ds4_session_begin_sampling") and self._lib.has("ds4_session_note_output")
 
     def begin_sampling(self, presence_penalty: float) -> None:
         if not self._lib.has("ds4_session_begin_sampling"):

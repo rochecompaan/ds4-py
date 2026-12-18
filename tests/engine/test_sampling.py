@@ -86,6 +86,13 @@ def test_qwen4_nonthinking_presence_reaches_native_begin() -> None:
         assert calls.count(("begin_sampling", 1.5)) == 1
 
 
+def test_sampling_seed_cannot_change_after_session_creation() -> None:
+    with ds4py.open("f.gguf", native=FakeNative(), seed=1) as engine:
+        engine.session()
+        with pytest.raises(EngineError, match=r"seed.*before.*session"):
+            engine.configure_sampling(seed=2)
+
+
 def test_qwen4_numeric_think_level_is_rejected() -> None:
     with pytest.raises(EngineError, match=r"numeric think levels.*DeepSeek V4.1"):
         ds4py.open("f.gguf", native=_qwen4_native(), think=THINK_LEVEL_BASE + 7)
@@ -94,6 +101,13 @@ def test_qwen4_numeric_think_level_is_rejected() -> None:
         with pytest.raises(EngineError, match=r"numeric think levels.*DeepSeek V4.1"):
             session.set_think(THINK_LEVEL_BASE + 1)
         assert engine.think == ThinkMode.HIGH
+
+
+def test_qwen4_sampling_falls_back_when_optional_native_symbol_is_absent() -> None:
+    native = _qwen4_native()
+    native.absent.add("ds4_apply_qwen4_sampling_defaults")
+    with ds4py.open("f.gguf", native=native, seed=3) as engine:
+        assert engine.sampling_defaults == SamplingPolicy(seed=3)
 
 
 def test_rng_seed() -> None:

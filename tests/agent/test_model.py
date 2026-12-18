@@ -130,7 +130,7 @@ def test_stock_model_follows_think_mode_sampling_and_preserves_presence() -> Non
         stock = DS4Model(
             session,
             sampling=engine.sampling_defaults,
-            follow_engine_sampling=True,
+            sampling_provider=lambda: engine.sampling_defaults,
         )
         session.set_think(ThinkMode.NONE)
         policy, _, _ = stock._request_config(None)

@@ -286,7 +286,7 @@ def make_parser(info: EngineInfo) -> ToolParser:
     if info.is_qwen4:
         from .qwen import Qwen  # noqa: PLC0415 - Lazy parser registration avoids family import cycles.
 
-        return Qwen()
+        return Qwen(structural_greedy=not info.is_qwen4_35b)
     if info.is_glm_dsa:
         from .glm import Glm  # noqa: PLC0415 - Lazy parser registration avoids family import cycles.
 
