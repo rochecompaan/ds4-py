@@ -41,6 +41,7 @@ from pydantic_ai_harness.step_persistence import (
 
 from ds4py.agent import QuestionAnswerer, build_agent_components
 from ds4py.async_session import await_retained, drain_operation
+from ds4py.binding_provenance import message_content_hash
 from ds4py.capabilities.context import ContextComposition, ContextStrategy
 from ds4py.capabilities.run_record import DS4RunRecord
 from ds4py.capabilities.system_notes import DS4SystemNotes
@@ -871,13 +872,30 @@ class AgentRuntime:
         """Align native identity with a host operation without inferring it from the history."""
         self._validate_host_conversation_id(conversation_id)
         self._require_open()
-        self._validate_host_operation(conversation_id, messages, reason=reason, fork_kind=fork_kind)
+        host_messages = _bindable(list(messages)) if reason == "fork" else list(messages)
+        if reason == "fork" and (len(host_messages) < len(messages) or self._status in {"interrupted", "failed"}):
+            candidates = self.model.binder.adopt(host_messages, publish=False)
+            current = self._messages[: len(candidates)]
+            if len(candidates) <= len(self._messages) and all(
+                message_content_hash(candidate) == message_content_hash(accepted)
+                for candidate, accepted in zip(candidates, current, strict=True)
+            ):
+                # Pax can add instruction bookkeeping after the interrupted
+                # snapshot. Adopt the canonical native messages for this prefix.
+                host_messages = list(current)
+                if fork_kind == "truncated" and len(candidates) == len(self._messages):
+                    # The interrupted tail was the only discarded message, so
+                    # this fork point needs no native reset.
+                    fork_kind = "full"
+            else:
+                host_messages = candidates
+        self._validate_host_operation(conversation_id, host_messages, reason=reason, fork_kind=fork_kind)
         if reason == "title":
             return
         await self._stop_active()
         activity = self._claim_activity("adopt", asyncio.current_task())
         try:
-            await self._adopt_host_conversation(conversation_id, messages, reason=reason, fork_kind=fork_kind)
+            await self._adopt_host_conversation(conversation_id, host_messages, reason=reason, fork_kind=fork_kind)
         finally:
             self._release_activity(activity)
 

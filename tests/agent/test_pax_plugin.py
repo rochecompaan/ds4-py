@@ -12,6 +12,7 @@ from pydantic_ai import Agent, AgentRunResult
 from pydantic_ai.capabilities import AgentCapability, LocalWorkspace
 from pydantic_ai.messages import (
     BinaryContent,
+    ModelRequest,
     PartDeltaEvent,
     PartStartEvent,
     TextPart,
@@ -19,6 +20,7 @@ from pydantic_ai.messages import (
     ThinkingPart,
     ThinkingPartDelta,
     ToolReturnPart,
+    UserPromptPart,
 )
 from pydantic_ai_harness import AskUser, FileSystem
 from pydantic_ai_harness.step_persistence import FileStepStore, StepPersistence
@@ -338,6 +340,75 @@ def test_plugin_routes_pax_lifecycle_reasons_without_resetting_forks(
         assert runtime.model.session.transcript.tokens
         assert runtime.model.session.state("extension", dict) is not state
         assert identity_hooks == ["before", "after", "before", "after"]
+        await loaded.dispatch(SessionEnd(reason="exit"))
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        for runtime in runtimes:
+            asyncio.run(runtime.close())
+        engine.close()
+
+
+@pytest.mark.parametrize("fork_kind", ["full", "truncated"])
+def test_plugin_forks_after_an_interrupted_turn_without_losing_native_state(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fork_kind: str
+) -> None:
+    """Pax retains an interrupted placeholder that DS4 must normalize before adopting a fork."""
+    started = threading.Event()
+
+    def slow_script(_prompt: Sequence[int], generated: Sequence[int]) -> int:
+        started.set()
+        time.sleep(0.005)
+        return ord("a") + 1 if len(generated) < 400 else 0
+
+    project = project_dir(tmp_path)
+    settings = DS4Settings(store_root=tmp_path / "native", interactive=False)
+    engine = fake_engine(script=slow_script)
+    _install_fake_engine(monkeypatch, engine, [])
+    interrupts = Interrupts(signals=False)
+    session, host = _session_and_host(project, settings, tmp_path, interrupt=interrupts.cancel)
+    runtimes: list[AgentRuntime] = []
+
+    async def scenario() -> None:
+        loaded, runtime, _ = _load_plugin(session, host)
+        runtimes.append(runtime)
+        await loaded.dispatch(SessionStart(agent=runtime.components.agent))
+        state = runtime.model.session.state("extension", lambda: {"retained": True})
+        decode_step = PlainStep()
+        runtime.model.session.set_decode_step(decode_step)
+        await loaded.dispatch(TurnStart(text="cancel"))
+
+        async def cancel_prompt() -> None:
+            await session.prompt("cancel")
+
+        operation = asyncio.create_task(interrupts.run(cancel_prompt()))
+        assert await asyncio.to_thread(started.wait, 10)
+        assert await _command(loaded, "interrupt").run([]) == "Interruption requested"
+        assert not await asyncio.wait_for(operation, timeout=5)
+        await loaded.dispatch(TurnEnd(text="cancel", outcome="cancelled", error=asyncio.CancelledError()))
+        accepted_messages = runtime.messages
+        assert len(accepted_messages) == 1
+        assert len(session.messages) == 2
+        assert not session.messages[-1].parts
+        tokens = runtime.model.session.transcript.tokens
+        original_id = session.conversation_id
+
+        if fork_kind == "full":
+            await session.fork()
+        else:
+            await session.fork(message_count=len(runtime.messages))
+
+        assert session.conversation_id != original_id
+        assert runtime.session_id == session.conversation_id
+        assert runtime.messages == accepted_messages
+        request = runtime.messages[0]
+        assert isinstance(request, ModelRequest)
+        assert isinstance(request.parts[0], UserPromptPart)
+        assert request.parts[0].content == "cancel"
+        assert runtime.model.session.transcript.tokens == tokens
+        assert runtime.model.session.state("extension", dict) is state
+        assert runtime.model.session._decode_step is decode_step
         await loaded.dispatch(SessionEnd(reason="exit"))
 
     try:
