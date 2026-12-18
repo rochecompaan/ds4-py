@@ -414,6 +414,7 @@ def test_request_limit_failure_saves_only_executed_bound_history(
             "I'll write code\n<tool_call><function=read><parameter=path>unfinished",
             50_000,
         ),
+        ("think_control_stop", "hello<think>", 50_000),
     ],
 )
 def test_response_terminal_failures_have_error_records_and_nonzero_exit(

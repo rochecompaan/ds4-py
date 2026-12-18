@@ -89,6 +89,12 @@ void ds4_tokens_free(ds4_tokens *t) { free(t->v); memset(t, 0, sizeof(*t)); }
 char *ds4_token_text(ds4_engine *e, int token, size_t *len) {
     (void)e; (void)token; char *p=malloc(3); memcpy(p,"a\0b",3); *len=3; return p;
 }
+int ds4_token_stop_class(ds4_engine *e, int token) {
+    (void)e; return token == 7 ? 3 : (token == 0 ? 1 : 0);
+}
+bool ds4_token_is_thinking_control(ds4_engine *e, int token) {
+    (void)e; return token == 23 || token == 24;
+}
 static char opened_lock[1024];
 const char *stub_opened_lock(void) { return opened_lock; }
 int ds4_engine_open(ds4_engine **out, const ds4_engine_options *opt) {

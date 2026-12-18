@@ -42,6 +42,12 @@ class TransactionEngine:
     def is_stop(self, token: int) -> bool:
         return token == 0
 
+    def stop_class(self, token: int) -> int:
+        return 0
+
+    def is_thinking_control(self, token: int) -> bool:
+        return False
+
     def is_stop_for_think_mode(self, token: int, mode: int) -> bool:
         return token == 0
 

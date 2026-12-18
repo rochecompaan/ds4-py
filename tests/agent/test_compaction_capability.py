@@ -2,6 +2,7 @@
 
 import asyncio
 from copy import deepcopy
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -50,6 +51,25 @@ def history() -> list[ModelMessage]:
         user("recent"),
         ModelResponse([TextPart("answer")]),
     ]
+
+
+def test_mellum_compaction_refuses_without_changing_live_history() -> None:
+    info = replace(FakeNative()._info, family="hermes", is_mellum=True)
+    with ds4py.open("mellum.gguf", ctx=8192, native=FakeNative(info=info, payload_support=False)) as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        messages = history()
+        binder.prepare(messages, instructions="keep coding")
+        previous_messages = deepcopy(messages)
+        before = session.transcript.tokens
+        compactor = LLMCompaction(binder, soft=0.0)
+
+        with pytest.raises(EngineError, match="Mellum does not support compaction"):
+            asyncio.run(compactor.compact_messages(messages, reason="manual"))
+        assert not compactor.should_compact()
+        room = asyncio.run(compactor.make_room(messages, ContextRequest(1, "tool_result")))
+        assert not room.made_room
+        assert messages == previous_messages and session.transcript.tokens == before
 
 
 def test_compaction_rewrites_live_history_and_continues_without_rewrite(monkeypatch: pytest.MonkeyPatch) -> None:

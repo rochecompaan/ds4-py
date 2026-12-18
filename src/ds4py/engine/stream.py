@@ -43,6 +43,9 @@ class RoundStream:
         control: ControlSpan | None = None,
     ) -> None:
         thinking = int(think_mode) in (1, 2, 3, 4) or THINK_LEVEL_BASE < int(think_mode) <= _MAX_CUSTOM_THINK_LEVEL
+        if info.is_mellum:
+            # Mellum's enabled template leaves the opening <think> to the model.
+            thinking = False
         self.parser = make_parser(info)
         self.parser.in_think = thinking
         self.decoder = Decoder(thinking=thinking)

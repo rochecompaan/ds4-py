@@ -397,7 +397,7 @@ def test_cpu_build_of_upstream(built_upstream: Any, capsys: pytest.CaptureFixtur
 
     lib, m = built_upstream
     assert lib.name == LIB_NAME and m.library_sha256 == file_sha256(lib)
-    optional = {"ds4_engine_is_mellum", "ds4_session_supports_payload"}
+    optional = {"ds4_engine_is_mellum", "ds4_token_stop_class", "ds4_session_supports_payload"}
     assert all(r.ok for name, r in m.bindings.items() if name not in optional)
     assert all(not m.bindings[name].ok for name in optional)
     assert m.headers_known and m.backend == "cpu"

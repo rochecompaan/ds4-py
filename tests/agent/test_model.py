@@ -23,8 +23,9 @@ from pydantic_ai.profiles.openai import OpenAIJsonSchemaTransformer
 
 import ds4py
 from ds4py import ThinkMode
-from ds4py._native.fake import FAKE_EOS, FakeNative
+from ds4py._native.fake import FAKE_EOS, FakeEngine, FakeNative
 from ds4py._native.fake_chat import tokenize_rendered
+from ds4py._native.protocol import StopClass
 from ds4py.binding import MessageBinder
 from ds4py.engine.sampling import SamplingPolicy
 from ds4py.engine.session import Engine
@@ -38,7 +39,8 @@ def fake_engine(*, family: str = "deepseek4", script: Any = None, think: ThinkMo
         family=family,
         is_deepseek41=family == "deepseek41",
         is_glm_dsa=family == "glm",
-        is_qwen4=family == "qwen",
+        is_qwen4=family in ("qwen", "hermes"),
+        is_mellum=family == "hermes",
     )
     native = FakeNative(info=info) if script is None else FakeNative(info=info, script=script)
     return ds4py.open("f.gguf", ctx=8192, think=think, native=native)
@@ -202,6 +204,52 @@ def test_parser_failure_rejects_malformed_response() -> None:
         with pytest.raises(ResponseTerminalError, match="parser_error") as caught:
             request(make_model(engine.session()))
         assert caught.value.reason == "parser_error"
+
+
+def test_hermes_default_thinking_direct_tool_call_and_plain_answer() -> None:
+    tool = '<tool_call>{"name":"read","arguments":{"path":"/tmp/x"}}</tool_call>'
+    with fake_engine(family="hermes", script=scripted_text(tool), think=ThinkMode.HIGH) as engine:
+        response = request(make_model(engine.session()))
+        assert [part.tool_name for part in response.parts if isinstance(part, ToolCallPart)] == ["read"]
+        assert response.finish_reason == "tool_call"
+    with fake_engine(family="hermes", script=scripted_text("Ready"), think=ThinkMode.HIGH) as engine:
+        response = request(make_model(engine.session()))
+        assert response.parts == [TextPart("Ready")]
+        assert response.finish_reason == "stop"
+
+
+def test_hermes_paired_thought_markers_preserve_thinking_parts() -> None:
+    with fake_engine(
+        family="hermes", script=scripted_text("<think>plan</think>answer"), think=ThinkMode.HIGH
+    ) as engine:
+        response = request(make_model(engine.session()))
+        assert response.parts == [ThinkingPart("plan"), TextPart("answer")]
+        assert response.finish_reason == "stop"
+
+
+def test_stray_think_marker_under_nothink_is_a_terminal_error() -> None:
+    with fake_engine(family="hermes", script=scripted_text("hello<think>"), think=ThinkMode.NONE) as engine:
+        with pytest.raises(ResponseTerminalError, match="think_control_stop") as caught:
+            request(make_model(engine.session()))
+        assert caught.value.reason == "think_control_stop"
+
+
+def test_protocol_stop_is_a_terminal_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    protocol = tokenize_rendered("<|im_start|>")[0]
+    monkeypatch.setattr(
+        FakeEngine,
+        "is_stop_for_think_mode",
+        lambda self, token, mode: token in (FAKE_EOS, protocol),
+    )
+    monkeypatch.setattr(
+        FakeEngine,
+        "stop_class",
+        lambda self, token: StopClass.PROTOCOL if token == protocol else StopClass.EOS,
+    )
+    with fake_engine(family="hermes", script=scripted_text("hello<|im_start|>"), think=ThinkMode.HIGH) as engine:
+        with pytest.raises(ResponseTerminalError, match="protocol_stop") as caught:
+            request(make_model(engine.session()))
+        assert caught.value.reason == "protocol_stop"
 
 
 def test_real_agent_renders_instructions_once_and_invalidates_changes() -> None:

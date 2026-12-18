@@ -63,6 +63,10 @@ class LLMCompaction(ContextStrategy):
         self.soft = soft
         self._attempt: asyncio.Task[object] | None = None
 
+    def _is_mellum(self) -> bool:
+        info = getattr(self.binder.session.engine, "info", None)
+        return getattr(info, "is_mellum", False) is True
+
     @override
     def reserve_messages(
         self, request_messages: list[ModelMessage], run_context: RunContext[object] | None
@@ -80,6 +84,8 @@ class LLMCompaction(ContextStrategy):
 
     def should_compact(self) -> bool:
         session = self.binder.session
+        if self._is_mellum():
+            return False
         used, size = len(session.transcript), session.engine.config.ctx
         if not used:
             return False
@@ -90,6 +96,8 @@ class LLMCompaction(ContextStrategy):
     async def compact_messages(
         self, messages: list[ModelMessage], *, reason: CompactionReason, operations: ReserveOperations | None = None
     ) -> CompactionResult:
+        if self._is_mellum():
+            raise EngineError("Mellum does not support compaction")
         if self._attempt is not None:
             raise EngineError("a compaction is already active")
         self._attempt = asyncio.current_task()
@@ -169,6 +177,8 @@ class LLMCompaction(ContextStrategy):
 
     @override
     async def make_room(self, messages: list[ModelMessage], request: ContextRequest) -> RoomResult:
+        if self._is_mellum():
+            return RoomResult(made_room=False)
         old = len(self.binder.session.transcript)
         result = await self.compact_messages(messages, reason=request.reason, operations=request.operations)
         return RoomResult(old - len(self.binder.session.transcript) >= request.needed_tokens, result.generated_tokens)

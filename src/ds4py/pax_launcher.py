@@ -66,6 +66,8 @@ def _settings_from_args(args: argparse.Namespace, home: Path) -> DS4Settings:
 
 
 def _validate_options(args: argparse.Namespace) -> None:
+    if args.ssd_streaming or args.ssd_streaming_cache_bytes is not None:
+        raise Ds4pyError("SSD streaming is not supported with --ui pax")
     if (args.prompt is not None or args.prompt_file is not None) and not args.non_interactive:
         raise Ds4pyError("--prompt and --prompt-file require --non-interactive with --ui pax")
     for name, option in (

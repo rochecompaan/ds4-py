@@ -4,6 +4,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum, auto
 from typing import TYPE_CHECKING, Never, Protocol, cast
 
+from ds4py._native.protocol import StopClass
 from ds4py.errors import EngineError
 
 from .events import Event, Token
@@ -169,6 +170,14 @@ class DecodeContext:
             return self._engine.is_stop(token)
         return self._engine.is_stop_for_think_mode(token, self._job.think_mode)
 
+    def stop_reason(self, token: int) -> str:
+        stop_class = self._engine.stop_class(token)
+        if stop_class == StopClass.PROTOCOL:
+            return "protocol_stop"
+        if self._engine.is_thinking_control(token):
+            return "think_control_stop"
+        return "stop_token"
+
     def sample(self, session: SessionHandle) -> int:
         policy = self.sampling()
         return session.sample(policy.temperature, policy.top_k, policy.top_p, policy.min_p, self.rng)
@@ -188,7 +197,8 @@ class DecodeContext:
         if self.finalized:
             return Verdict.STOP_AFTER
         if self.is_stop(token):
-            self.finish("stop_token")
+            reason = self.stop_reason(token)
+            self.finish(reason, finish_parser=reason == "stop_token")
             self._verdict = Verdict.STOP_BEFORE
             return self._verdict
         self._accepted += 1

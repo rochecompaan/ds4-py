@@ -18,8 +18,31 @@ class ThinkMode(IntEnum):
     MEDIUM = 4
 
 
+class StopClass(IntEnum):
+    NONE = 0
+    EOS = 1
+    EOS_ALT = 2
+    PROTOCOL = 3
+    MARKER = 4
+
+
 THINK_LEVEL_BASE = 1000
 BACKENDS = {"metal": 0, "cuda": 1, "rocm": 1, "cpu": 2}
+
+
+def validate_ssd_streaming(enabled: object, cache_bytes: object) -> None:
+    if not isinstance(enabled, bool):
+        raise TypeError("SSD streaming must be a bool")
+    if cache_bytes is None:
+        if enabled:
+            raise ValueError("SSD streaming requires a cache byte budget (--ssd-streaming-cache-bytes)")
+        return
+    if not enabled:
+        raise ValueError("a cache byte budget requires SSD streaming (--ssd-streaming)")
+    if type(cache_bytes) is not int:
+        raise TypeError("SSD streaming cache bytes must be a positive uint64")
+    if not 0 < cache_bytes < 1 << 64:
+        raise ValueError("SSD streaming cache bytes must be a positive uint64")
 
 
 @dataclass(frozen=True)
@@ -30,8 +53,11 @@ class EngineConfig:
     threads: int = 0
     mtp_path: Path | None = None
     mtp_draft_tokens: int = 1
+    ssd_streaming: bool = False
+    ssd_streaming_cache_bytes: int | None = None
 
     def __post_init__(self) -> None:
+        validate_ssd_streaming(self.ssd_streaming, self.ssd_streaming_cache_bytes)
         object.__setattr__(self, "model", Path(self.model).absolute())
         if self.mtp_path is not None:
             object.__setattr__(self, "mtp_path", Path(self.mtp_path).absolute())
@@ -138,7 +164,9 @@ class EngineHandle(Protocol):
     def qwen_reasoning_effort(self, mode: int) -> str | None: ...
     def token_text(self, token: int) -> bytes: ...
     def eos(self) -> int: ...
+    def stop_class(self, token: int) -> StopClass: ...
     def is_stop(self, token: int) -> bool: ...
+    def is_thinking_control(self, token: int) -> bool: ...
     def is_stop_for_think_mode(self, token: int, mode: int) -> bool: ...
     def create_session(self, ctx: int) -> SessionHandle: ...
     def close(self) -> None: ...

@@ -307,3 +307,20 @@ def test_think_mode_none_stops_at_think_opener() -> None:
         assert not engine.is_stop(token)
     finally:
         engine.close()
+
+
+def test_fake_reports_stop_class_and_thinking_control() -> None:
+    from ds4py._native.fake_chat import SPECIAL_TOKENS
+    from ds4py._native.protocol import StopClass
+
+    native = FakeNative()
+    engine = native.open_engine(EngineConfig(Path("f")))
+    try:
+        assert engine.stop_class(FAKE_EOS) == StopClass.EOS
+        assert engine.stop_class(7) == StopClass.NONE
+        think_open = SPECIAL_TOKENS["<think>"]
+        think_close = SPECIAL_TOKENS["</think>"]
+        assert engine.is_thinking_control(think_open) and engine.is_thinking_control(think_close)
+        assert not engine.is_thinking_control(FAKE_EOS)
+    finally:
+        engine.close()
