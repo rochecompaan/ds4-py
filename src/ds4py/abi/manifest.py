@@ -67,6 +67,10 @@ class Manifest:
         data = json.loads(path.read_text())
         if isinstance(data, dict) and "abi_profile" not in data:
             raise ValueError("manifest abi_profile is missing; rebuild with `ds4py build`")
+        if isinstance(data, dict) and (
+            not isinstance(data["abi_profile"], str) or data["abi_profile"] not in PROFILE_STRUCTS
+        ):
+            raise ValueError(f"unknown manifest abi_profile {data['abi_profile']!r}")
         data["bindings"] = {name: BindingRecord(**record) for name, record in data["bindings"].items()}
         data["layouts"] = {name: StructLayout(**layout) for name, layout in data["layouts"].items()}
         return cls(**data)
