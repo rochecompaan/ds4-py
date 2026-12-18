@@ -380,11 +380,14 @@ class Session:
             self._lifecycle.set_id(new)
             return new
 
+    def _reject_paused_round(self, operation: str) -> None:
+        if self._history.paused_stream is not None or self._history.paused_control is not None:
+            raise EngineError(f"cannot change {operation} during a paused round")
+
     def set_think(self, mode: int) -> None:
         """Set think mode and re-resolve only defaults not explicitly overridden."""
         with self._history.edit():
-            if self._history.paused_stream is not None or self._history.paused_control is not None:
-                raise EngineError("cannot change think mode during a paused round")
+            self._reject_paused_round("think mode")
             _reject_numeric_qwen4(mode, self._engine.info)
             normalized = self._worker.call(
                 lambda e, s: self._engine.native.think_mode_for_context(
@@ -398,8 +401,7 @@ class Session:
     def set_decode_step(self, step: DecodeStep | None) -> None:
         """Install the decode step between rounds; ``None`` restores the default."""
         with self._history.edit():
-            if self._history.paused_stream is not None or self._history.paused_control is not None:
-                raise EngineError("cannot change decode step during a paused round")
+            self._reject_paused_round("decode step")
             self._decode_step = step
 
     def close(self) -> None:
