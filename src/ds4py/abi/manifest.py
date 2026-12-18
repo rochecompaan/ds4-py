@@ -65,12 +65,26 @@ class Manifest:
     @classmethod
     def read(cls, path: Path) -> Manifest:
         data = json.loads(path.read_text())
-        if isinstance(data, dict) and "abi_profile" not in data:
+        if not isinstance(data, dict):
+            raise TypeError("manifest must be a JSON object")
+        if "abi_profile" not in data:
             raise ValueError("manifest abi_profile is missing; rebuild with `ds4py build`")
-        if isinstance(data, dict) and (
-            not isinstance(data["abi_profile"], str) or data["abi_profile"] not in PROFILE_STRUCTS
-        ):
+        if not isinstance(data["abi_profile"], str) or data["abi_profile"] not in PROFILE_STRUCTS:
             raise ValueError(f"unknown manifest abi_profile {data['abi_profile']!r}")
+        for section in ("headers", "bindings", "layouts", "live_checks", "metal_sources"):
+            if not isinstance(data.get(section, {}), dict):
+                raise TypeError(f"manifest {section} must be an object")
+        for name, layout in data["layouts"].items():
+            if not isinstance(layout, dict) or not isinstance(layout.get("fields"), dict):
+                raise TypeError(f"manifest layout fields must be an object for {name}")
+        for name, record in data["live_checks"].items():
+            if (
+                not isinstance(record, dict)
+                or "ok" not in record
+                or (record["ok"] is not None and type(record["ok"]) is not bool)
+                or ("message" in record and not isinstance(record["message"], str))
+            ):
+                raise TypeError(f"manifest live check {name} requires boolean ok and string message")
         data["bindings"] = {name: BindingRecord(**record) for name, record in data["bindings"].items()}
         data["layouts"] = {name: StructLayout(**layout) for name, layout in data["layouts"].items()}
         return cls(**data)

@@ -132,4 +132,7 @@ def probe_abi(include_dir: Path, cc: str, workdir: Path) -> tuple[str, dict[str,
         if layouts != expected:
             raise AbiMismatch("unknown ds4 ABI layout generation; neither ds4-v1 nor ds4-v2-qwen4 matches")
         return ABI_PROFILE_V1, layouts
+    expected = {name: struct_layout(cls) for name, cls in PROFILE_STRUCTS[ABI_PROFILE_V2].items()}
+    if layouts != expected:
+        raise AbiMismatch("unknown ds4 ABI layout generation; ds4-v2-qwen4 does not match")
     return ABI_PROFILE_V2, layouts

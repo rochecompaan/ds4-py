@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Never
@@ -84,13 +85,15 @@ def test_changed_prototype_is_refused(make_manifest: Any, tmp_path: Path, upstre
     assert "ds4py build" in msg
 
 
-def test_moved_field_is_refused(make_manifest: Any, tmp_path: Path) -> None:
-    inc = doctored(
-        tmp_path,
-        "    int n_threads;\n    int context_size;",
-        "    int context_size;\n    int n_threads;",
-    )
-    lib, m = make_manifest(tmp_path, inc)
+def test_moved_field_is_refused(make_manifest: Any, tmp_path: Path, upstream_headers: Any) -> None:
+    from ds4py._native.structs import StructLayout
+
+    lib, m = make_manifest(tmp_path, upstream_headers)
+    layout = m.layouts["ds4_engine_options"]
+    fields = dict(layout.fields)
+    fields["n_threads"], fields["context_size"] = fields["context_size"], fields["n_threads"]
+    m.layouts = dict(m.layouts)
+    m.layouts["ds4_engine_options"] = StructLayout(layout.size, fields)
     with pytest.raises(AbiMismatch, match=r"ds4_engine_options\.(n_threads|context_size)"):
         manifest.validate(
             m,
@@ -181,6 +184,37 @@ def test_manifest_round_trips(make_manifest: Any, tmp_path: Path, upstream_heade
     _lib, m = make_manifest(tmp_path, upstream_headers)
     m.write(tmp_path / "m.json")
     assert manifest.Manifest.read(tmp_path / "m.json") == m
+
+
+@pytest.mark.parametrize(
+    ("section", "value"),
+    [
+        ("headers", []),
+        ("live_checks", {"sync_plans": {}}),
+    ],
+)
+def test_malformed_manifest_sections_are_refused(
+    make_manifest: Any, tmp_path: Path, upstream_headers: Any, section: str, value: Any
+) -> None:
+    _lib, m = make_manifest(tmp_path, upstream_headers)
+    path = tmp_path / "m.json"
+    m.write(path)
+    data = json.loads(path.read_text())
+    data[section] = value
+    path.write_text(json.dumps(data))
+    with pytest.raises(TypeError, match="manifest"):
+        manifest.Manifest.read(path)
+
+
+def test_manifest_layout_fields_must_be_a_mapping(make_manifest: Any, tmp_path: Path, upstream_headers: Any) -> None:
+    _lib, m = make_manifest(tmp_path, upstream_headers)
+    path = tmp_path / "m.json"
+    m.write(path)
+    data = json.loads(path.read_text())
+    data["layouts"]["ds4_engine_options"]["fields"] = None
+    path.write_text(json.dumps(data))
+    with pytest.raises(TypeError, match="manifest layout fields"):
+        manifest.Manifest.read(path)
 
 
 @pytest.mark.parametrize(

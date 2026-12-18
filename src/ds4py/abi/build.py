@@ -256,6 +256,8 @@ def build_library(  # noqa: PLR0913 - Build options mirror the public CLI.
                     log,
                     metal_sources,
                 )
+            except AbiMismatch as exc:
+                raise BuildError(str(exc)) from exc
             except subprocess.CalledProcessError as exc:
                 raise BuildError(f"layout probe failed: {exc.stderr}") from exc
             return install(farm / LIB_NAME, manifest, out_dir, metal_root=metal_root)

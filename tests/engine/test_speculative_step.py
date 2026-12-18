@@ -1,5 +1,6 @@
 import io
 import threading
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast, override
@@ -17,7 +18,7 @@ from ds4py.engine.sampling import Rng, SamplingPolicy
 from ds4py.engine.stream import RoundStream
 from ds4py.engine.transcript import Transcript
 from ds4py.engine.worker import EngineWorker, SyncJob
-from ds4py.errors import EngineError
+from ds4py.errors import EngineError, WorkerPoisonedError
 
 
 def native_for(
@@ -141,6 +142,8 @@ def _run_blocks(
         return block
 
     native = native_for(script=script, speculative=eval_speculative)
+    if tool:
+        native._info = replace(native._info, family="qwen", is_qwen4=True)
     worker = EngineWorker(native, EngineConfig(Path("f"), ctx=100, mtp=speculative))
     transcript = Transcript()
     transcript.append([5, 6], "user")
@@ -170,6 +173,7 @@ def test_speculative_step_matches_plain_at_stop_and_tool_boundaries() -> None:
         plain = _run_blocks(speculative=False, tool=tool)
         assert speculative[:2] == plain[:2]
         if tool:
+            assert speculative[0][-1] == Stopped("tool_call_complete")
             assert speculative[2].snapshot == plain[2].snapshot
         assert speculative[3] == plain[3]
         assert speculative[4:] == plain[4:]
@@ -229,14 +233,15 @@ def test_native_speculative_error_publishes_no_uncertain_tokens() -> None:
         with pytest.raises(EngineError, match="native speculative failure"):
             list(session.run_round())
         assert session.transcript.tokens == (5, 6)
-        calls = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
-        assert not any(call[0] == "note_output" for call in calls)
+        with pytest.raises(WorkerPoisonedError):
+            list(session.run_round())
 
 
 def test_speculative_step_matches_plain_at_malformed_parser_input() -> None:
     speculative = _run_blocks(speculative=True, tool=True, text="<tool_call><wrong>")
     plain = _run_blocks(speculative=False, tool=True, text="<tool_call><wrong>")
     assert speculative[:2] == plain[:2]
+    assert speculative[0][-1] == Stopped("parser_error")
     assert speculative[2].snapshot == plain[2].snapshot
     assert speculative[3:] == plain[3:]
 
@@ -333,11 +338,14 @@ class RestartSession:
         *,
         suffix: list[int] | None = None,
         invalidate_on_rewind: bool = False,
+        greedy_exit: bool = False,
     ) -> None:
         self.native_tokens = [5, 6]
         self.valid = True
         self.invalidate_on_rewind = invalidate_on_rewind
-        self.samples = iter((first, *(suffix if suffix is not None else [following]), FAKE_EOS))
+        self.greedy_exit = greedy_exit
+        self.suffix = list(suffix) if suffix is not None else [following]
+        self.sample_tokens = [first, marker, *self.suffix]
         self.marker = marker
         self.following = following
         self.calls: list[tuple[Any, ...]] = []
@@ -353,7 +361,8 @@ class RestartSession:
 
     def sample(self, *args: Any) -> int:
         self.sample_calls.append(args)
-        return next(self.samples)
+        index = len(self.native_tokens) - 2
+        return self.sample_tokens[index] if index < len(self.sample_tokens) else FAKE_EOS
 
     def eval(self, token: int) -> None:
         if not self.valid:
@@ -366,6 +375,8 @@ class RestartSession:
         # The first native block contains a boundary marker and a later token.
         if not any(call[0] == "eval_speculative" for call in self.calls):
             block = [first, self.marker, self.following]
+        elif self.greedy_exit and len([call for call in self.calls if call[0] == "eval_speculative"]) == 1:
+            block = [first, *self.suffix[1:]]
         self.native_tokens.extend(block)
         self.calls.append(("eval_speculative", first, tuple(block)))
         return block
@@ -396,7 +407,11 @@ class RestartSession:
         self.calls.append(("note_output", token))
 
 
-def exercise_restart(session: RestartSession) -> tuple[str, Transcript, list[Any]]:
+def exercise_restart(
+    session: RestartSession,
+    poisoned: list[BaseException] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+) -> tuple[str, Transcript, list[Any]]:
     native = native_for()
     native._info = replace(native._info, family="qwen", is_qwen4=True, mtp_exact_sampling=True)
     engine = native.open_engine(EngineConfig(Path("f"), mtp=True))
@@ -418,8 +433,10 @@ def exercise_restart(session: RestartSession) -> tuple[str, Transcript, list[Any
             control=stream.control,
             decode_step=SpeculativeStep(),
         ),
-        cancelled=lambda: False,
+        cancelled=(lambda: False) if cancelled is None else cancelled,
         emit=events.append,
+        step=SpeculativeStep(),
+        poison=None if poisoned is None else poisoned.append,
     )
     return reason, transcript, events
 
@@ -459,6 +476,7 @@ def test_exact_sampling_restarts_at_a_reachable_greedy_boundary(invalidate_on_re
         ),
         cancelled=lambda: False,
         emit=lambda event: None,
+        step=SpeculativeStep(),
     )
     block_start = 2
     assert reason == "tool_call_complete", (session.calls, transcript.tokens, stream.snapshot)
@@ -475,7 +493,39 @@ def test_exact_sampling_restarts_at_a_reachable_greedy_boundary(invalidate_on_re
         assert sync_index < eval_index
 
 
-def make_restart_session(cls: type[RestartSession], **kwargs: Any) -> RestartSession:
+def test_exact_sampling_restarts_when_a_post_restart_block_leaves_greedy() -> None:
+    session = make_restart_session(RestartSession, greedy_exit=True)
+    reason, transcript, events = exercise_restart(session)
+    assert reason == "tool_call_complete", (session.calls, transcript.tokens, events)
+    first = tokenize_rendered("a")[0]
+    call = tokenize_rendered("<tool_call><function=read><parameter=path>x</parameter></function></tool_call>")
+    assert transcript.tokens == (5, 6, first, *call)
+    rewinds = [call for call in session.calls if call[0] == "rewind"]
+    assert len(rewinds) == 2
+
+
+class CancelledReplaySession(RestartSession):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.cancel_event = threading.Event()
+
+    @override
+    def sync(self, tokens: Any, **kwargs: Any) -> Any:
+        self.calls.append(("sync", len(tokens)))
+        self.cancel_event.set()
+        return SyncStatus.INTERRUPTED
+
+
+def test_cancelled_restart_replay_is_recoverable_and_not_poisoned() -> None:
+    session = make_restart_session(CancelledReplaySession, invalidate_on_rewind=True)
+    poisoned: list[BaseException] = []
+    reason, transcript, _ = exercise_restart(session, poisoned, session.cancel_event.is_set)
+    assert reason == "interrupted"
+    assert transcript.tokens == (5, 6)
+    assert poisoned == []
+
+
+def make_restart_session[T: RestartSession](cls: type[T], **kwargs: Any) -> T:
     first = tokenize_rendered("a")[0]
     call = tokenize_rendered("<tool_call><function=read><parameter=path>x</parameter></function></tool_call>")
     suffix = call[1:]
@@ -513,8 +563,11 @@ class RestartEvalFailureSession(RestartSession):
 )
 def test_speculative_restart_failures_publish_no_uncertain_state(cls: type[RestartSession], message: str) -> None:
     session = make_restart_session(cls, invalidate_on_rewind=True)
+    poisoned: list[BaseException] = []
     with pytest.raises(EngineError, match=message):
-        exercise_restart(session)
+        exercise_restart(session, poisoned)
+    assert len(poisoned) == 1
+    assert message in str(poisoned[0])
     assert session.transcript is not None
     assert session.transcript.tokens == (5, 6)
     assert not any(call[0] == "note_output" for call in session.calls)
@@ -525,7 +578,8 @@ def test_empty_speculative_block_is_a_decode_error() -> None:
         run(native_for(speculative=lambda *args: []), mtp=True)
 
 
-def test_empty_speculative_block_after_cancellation_is_interrupted() -> None:
+@pytest.mark.parametrize("max_tokens", [1, 2])
+def test_empty_speculative_block_after_cancellation_is_interrupted(max_tokens: int) -> None:
     cancelled = threading.Event()
 
     def speculative(*args: Any) -> list[int]:
@@ -535,5 +589,5 @@ def test_empty_speculative_block_after_cancellation_is_interrupted() -> None:
     with ds4py.open("f.gguf", native=native_for(speculative=speculative), mtp=True, cancel=cancelled) as engine:
         session = engine.session()
         session.append_tokens([5, 6], "user")
-        events = list(session.run_round(max_tokens=2))
+        events = list(session.run_round(max_tokens=max_tokens))
     assert events[-1] == Stopped("interrupted")

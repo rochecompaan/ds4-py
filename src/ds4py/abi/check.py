@@ -82,10 +82,10 @@ def format_report(r: CheckReport) -> str:
         lines.append("optional: none")
     if "sync_plans" in m.live_checks:
         sync = m.live_checks["sync_plans"]
-        lines.append(f"sync:     {'ok' if bool(sync['ok']) else 'failed'} ({sync['message']})")
+        lines.append(f"sync:     {'ok' if bool(sync['ok']) else 'failed'} ({sync.get('message', '')})")
     if "restore" in m.live_checks:
         restore = m.live_checks["restore"]
-        lines.append(f"restore:  {'ok' if bool(restore['ok']) else 'disabled'} ({restore['message']})")
+        lines.append(f"restore:  {'ok' if bool(restore['ok']) else 'disabled'} ({restore.get('message', '')})")
     else:
         lines.append("restore:  not verified (run `ds4py check --live --model PATH`)")
     return "\n".join(lines)

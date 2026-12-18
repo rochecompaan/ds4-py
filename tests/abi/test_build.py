@@ -92,6 +92,19 @@ def test_changed_argument_type_fails_before_make(cc: Any, tmp_path: Path, monkey
     assert not (tmp_path / "out" / LIB_NAME).exists()
 
 
+def test_unknown_layout_is_a_build_error(cc: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    tree = doctored(
+        tmp_path,
+        "    int n_threads;\n    int context_size;",
+        "    int context_size;\n    int n_threads;",
+    )
+    (tree / "Makefile").write_text("")
+    (tree / "ds4.c").write_text("")
+    monkeypatch.setattr(build, "_run_make", lambda *a: None)
+    with pytest.raises(BuildError, match="unknown ds4 ABI layout generation"):
+        build_library(tree, backend="cpu", out_dir=tmp_path / "out", cc=cc)
+
+
 def test_one_build_per_out_dir(cc: Any, tmp_path: Path, fake_tree: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     out = tmp_path / "out"
     out.mkdir()

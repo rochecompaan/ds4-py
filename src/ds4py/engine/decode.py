@@ -195,7 +195,11 @@ class DecodeContext:
 
     def exact_sampling_restart_required(self, previous: SamplingPolicy) -> bool:
         """Whether an exact-sampling suffix used an obsolete parser policy."""
-        return self._engine.info().mtp_exact_sampling and previous.temperature > 0 and self.sampling() != previous
+        return (
+            self._engine.info().mtp_exact_sampling
+            and self._job.sampling.temperature > 0
+            and self.sampling() != previous
+        )
 
     def accept(self, token: int) -> Verdict:
         if self.finalized:
@@ -401,13 +405,17 @@ class SpeculativeStep:
             if token < 0:
                 raise EngineError("cannot sample: the session state is not valid; sync first")
             remaining = ctx.remaining
+            ctx.begin_staging()
             verdict = ctx.accept(token)
             if verdict is Verdict.STOP_BEFORE:
+                ctx.publish()
                 return
             block_start = session.pos()
             sampling = ctx.sampling()
-            ctx.begin_staging()
-            tokens = session.eval_speculative(token, remaining, ctx.eos(), sampling, ctx.rng)
+            try:
+                tokens = session.eval_speculative(token, remaining, ctx.eos(), sampling, ctx.rng)
+            except BaseException as error:  # noqa: BLE001 - Any native exit leaves the speculative block uncertain.
+                ctx.poison(error)
             if not tokens:
                 ctx.discard()
                 if ctx.cancelled():
@@ -440,19 +448,28 @@ class SpeculativeStep:
                 break
 
         target = block.start + (boundary_index if restart_token is not None else kept)
-        if block.session.pos() > target:
-            block.session.rewind(target)
-        if restart_token is not None:
-            self._replay_restart(block.session, restart_token)
+        try:
+            if block.session.pos() > target:
+                block.session.rewind(target)
+            if restart_token is not None and not self._replay_restart(block.session, restart_token, ctx.cancelled):
+                ctx.discard()
+                return False
+        except BaseException as error:  # noqa: BLE001 - Rewind/replay failures leave the native prefix uncertain.
+            ctx.poison(error)
         ctx.publish()
         return terminal and restart_token is None
 
     @staticmethod
-    def _replay_restart(session: SessionHandle, token: int) -> None:
+    def _replay_restart(session: SessionHandle, token: int, cancelled: Callable[[], bool]) -> bool:
         prefix = session.tokens()
-        if session.common_prefix(prefix) != len(prefix) and session.sync(prefix) is not SyncStatus.DONE:
-            raise EngineError("speculative restart was interrupted during replay")
+        if session.common_prefix(prefix) != len(prefix):
+            status = session.sync(prefix, cancel=cancelled)
+            if status is not SyncStatus.DONE:
+                if cancelled():
+                    return False
+                raise EngineError("speculative restart was interrupted during replay")
         session.eval(token)
+        return True
 
 
 def _default_decode_step(engine: EngineHandle) -> DecodeStep:
