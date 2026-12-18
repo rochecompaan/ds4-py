@@ -598,10 +598,10 @@ class Session:
         chat_ops.append_prefix(self, turns)
 
     def append_tool_results(self, results: Iterable[str]) -> Segment:
-        """Append results joined by two newlines as one tool message in initialized chat.
+        """Append results as the family-native tool message in initialized chat.
 
         Between rounds only; closes a paused assistant before appending. Worker
-        rendering escapes the matching tool-result closing delimiter.
+        rendering uses the family's grouping, delimiter escaping, and newlines.
         """
         self._require_idle_before_chat()
         return chat_ops.append_tool_results(self, results)
