@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import importlib
+import json
+import os
 import sqlite3
 from pathlib import Path
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING, cast, override
 
 from pydantic import BaseModel, ConfigDict
 from pydantic_ai import UserError
@@ -23,7 +26,7 @@ from pydantic_ai_pax.plugins import (
 
 from ds4py import ThinkMode
 from ds4py.agent_composition import EngineOpenOptions, ToolProfile, compose_runtime
-from ds4py.errors import VisionUnsupported
+from ds4py.errors import Ds4pyError, VisionUnsupported
 from ds4py.pax_commands import native_commands
 from ds4py.pax_status import DS4Status
 from ds4py.store import SessionStore
@@ -36,6 +39,7 @@ if TYPE_CHECKING:
     from pydantic_ai_pax.plugins import Command
     from pydantic_ai_pax.ui.rendering.status import StatusSegment
 
+    from ds4py.agent_composition import AgentExtension
     from ds4py.runtime import AgentRuntime
 
 
@@ -73,8 +77,54 @@ class _StaticInstructions(AbstractCapability[None]):
         return self._text
 
 
-def _open_runtime(settings: DS4Settings, project_dir: Path) -> tuple[AgentRuntime, Callable[[], None]]:
+_EXTENSION_FACTORY_ENV = "DS4_PAX_EXTENSION_FACTORY"
+_EXTENSION_ARGV_ENV = "DS4_PAX_EXTENSION_ARGV"
+
+
+def _extension_argv() -> list[str]:
+    raw = os.environ.get(_EXTENSION_ARGV_ENV)
+    if raw is None:
+        raise Ds4pyError(f"{_EXTENSION_ARGV_ENV} is required when {_EXTENSION_FACTORY_ENV} is set")
+    try:
+        items = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise Ds4pyError(f"{_EXTENSION_ARGV_ENV} must be a JSON list of strings") from error
+    if not isinstance(items, list):
+        raise Ds4pyError(f"{_EXTENSION_ARGV_ENV} must be a JSON list of strings")
+    argv: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            raise Ds4pyError(f"{_EXTENSION_ARGV_ENV} must contain only strings")
+        argv.append(item)
+    return argv
+
+
+def _downstream_extension(project_dir: Path) -> tuple[AgentExtension | None, object]:
+    """Reconstruct and configure the extension the launcher handed to this child."""
+    factory = os.environ.get(_EXTENSION_FACTORY_ENV)
+    if factory is None:
+        return None, None
+    argv = _extension_argv()
+    module_name, separator, class_name = factory.partition(":")
+    if not separator or not module_name or not class_name:
+        raise Ds4pyError(f"{_EXTENSION_FACTORY_ENV} must name a module:Class, not {factory!r}")
+    try:
+        cls = getattr(importlib.import_module(module_name), class_name)
+    except (ImportError, AttributeError) as error:
+        raise Ds4pyError(f"cannot import the {_EXTENSION_FACTORY_ENV} class {factory}") from error
+    # The launcher proved the class importable; a wrong class fails visibly at its first hook.
+    extension = cast("AgentExtension", cls())
+    from ds4py.agent_cli import parser  # noqa: PLC0415 - Keep the CLI out of the plugin's import path.
+
+    args = parser(extension).parse_args(argv)
+    return extension, extension.resolve_extension_config(args, project_dir)
+
+
+def _open_runtime(
+    settings: DS4Settings, project_dir: Path
+) -> tuple[AgentRuntime, Callable[[], None], AgentExtension | None]:
     """Compose the native runtime and return its separate engine cleanup."""
+    extension, extension_config = _downstream_extension(project_dir)
     options = EngineOpenOptions(
         model=settings.model,
         ctx=settings.ctx,
@@ -91,14 +141,19 @@ def _open_runtime(settings: DS4Settings, project_dir: Path) -> tuple[AgentRuntim
         min_p=settings.min_p,
         tool_profile=settings.tool_profile,
     )
-    return compose_runtime(
+    runtime, close = compose_runtime(
         options,
         project_dir,
         read_only=settings.read_only,
         system=settings.system,
         store=SessionStore(settings.store_root),
         request_limit=settings.request_limit,
+        extension=extension,
+        extension_config=extension_config,
+        before_identity_change=extension.before_identity_change if extension is not None else None,
+        after_identity_change=extension.after_identity_change if extension is not None else None,
     )
+    return runtime, close, extension
 
 
 class DS4Plugin(Plugin[DS4Settings]):
@@ -106,7 +161,7 @@ class DS4Plugin(Plugin[DS4Settings]):
 
     def __init__(self, host: PluginHost, settings: DS4Settings) -> None:
         super().__init__(host, settings)
-        self.runtime, self._close_engine = _open_runtime(settings, Path(self.host.workspace))
+        self.runtime, self._close_engine, self.extension = _open_runtime(settings, Path(self.host.workspace))
         self._turn_messages: list[ModelMessage] | None = None
         self.status = DS4Status(self.runtime)
 
