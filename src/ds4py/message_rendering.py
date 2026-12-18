@@ -177,10 +177,7 @@ class MessageRenderer:
                             _retry_text(cast("LegacyRetryPromptPart | RetryFeedbackPart | ToolReturnPart", current))
                         )
                     index += 1
-                if self.engine.info.family == "hermes" or self.engine.info.is_qwen4_35b:
-                    append_results(results)
-                else:
-                    append("tool", "\n\n".join(results))
+                append_results(results)
         return segments
 
     def _dsml_calls(self, parts: Sequence[ToolCallPart], sampled: bool) -> str:
