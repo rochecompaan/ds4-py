@@ -87,6 +87,8 @@ class _PayloadWrite(TypedDict, total=False):
 
 
 type _ActivityKind = Literal["run", "compact", "adopt", "close"]
+type HostConversationReason = Literal["title", "new", "resume", "fork"]
+type HostForkKind = Literal["full", "truncated"]
 
 _CLOSED_MESSAGE = "the runtime is closed"
 
@@ -858,24 +860,92 @@ class AgentRuntime:
                 if self._hosted_invocation is invocation:
                     self._hosted_invocation = None
 
-    async def adopt_host_conversation(self, conversation_id: str, messages: Sequence[ModelMessage]) -> None:
-        """Align native identity with a host's new or resumed conversation.
-
-        A matching ds4 save restores native KV. Otherwise the next request renders
-        the host history fresh; an empty host history starts with empty native state.
-        """
+    async def adopt_host_conversation(
+        self,
+        conversation_id: str,
+        messages: Sequence[ModelMessage],
+        *,
+        reason: HostConversationReason = "resume",
+        fork_kind: HostForkKind | None = None,
+    ) -> None:
+        """Align native identity with a host operation without inferring it from the history."""
         self._validate_host_conversation_id(conversation_id)
         self._require_open()
+        self._validate_host_operation(conversation_id, messages, reason=reason, fork_kind=fork_kind)
+        if reason == "title":
+            return
         await self._stop_active()
         activity = self._claim_activity("adopt", asyncio.current_task())
         try:
-            await self._adopt_host_conversation(conversation_id, messages)
+            await self._adopt_host_conversation(conversation_id, messages, reason=reason, fork_kind=fork_kind)
         finally:
             self._release_activity(activity)
 
-    async def _adopt_host_conversation(self, conversation_id: str, messages: Sequence[ModelMessage]) -> None:
+    def _validate_host_operation(
+        self,
+        conversation_id: str,
+        messages: Sequence[ModelMessage],
+        *,
+        reason: HostConversationReason,
+        fork_kind: HostForkKind | None,
+    ) -> None:
+        if reason == "title":
+            if fork_kind is not None or conversation_id != self._session.id:
+                raise EngineError("a hosted title change requires the current conversation and no fork kind")
+            return
+        if reason in ("new", "resume"):
+            if fork_kind is not None:
+                raise EngineError(f"a hosted {reason} does not accept a fork kind")
+            return
+        if fork_kind == "full":
+            if list(messages) != self._messages:
+                raise EngineError("a full hosted fork requires exactly the current messages")
+            return
+        if fork_kind == "truncated":
+            prefix = list(messages)
+            if len(prefix) >= len(self._messages) or self._messages[: len(prefix)] != prefix:
+                raise EngineError("a truncated hosted fork requires a proper prefix of the current messages")
+            return
+        raise EngineError("a hosted fork requires fork_kind='full' or 'truncated'")
+
+    def _fork_host_conversation(
+        self,
+        conversation_id: str,
+        host_messages: list[ModelMessage],
+        *,
+        fork_kind: HostForkKind | None,
+    ) -> None:
+        """Adopt the host's fork ID while retaining session-scoped state."""
+        session_dir = self.store.session_dir(conversation_id)
+
+        def reset() -> dict[str, str]:
+            self._session._reset()
+            self.model.binder.forget()
+            self._context_owner.restore_state(host_messages)
+            if self._notes is not None:
+                self._notes.sync_from_segments(())
+            return {"restore_path": "fresh"}
+
+        self._session.fork(conversation_id, restore=reset if fork_kind == "truncated" else None)
+        self._messages = host_messages
+        self._created_at = self._timestamp()
+        self._holder().relocate(self._step_store(conversation_id))
+        if self._record is not None:
+            self._record.relocate(session_dir / "events.jsonl")
+
+    async def _adopt_host_conversation(
+        self,
+        conversation_id: str,
+        messages: Sequence[ModelMessage],
+        *,
+        reason: HostConversationReason,
+        fork_kind: HostForkKind | None,
+    ) -> None:
         """Select and commit a host head while adoption owns the lifecycle slot."""
         host_messages = list(messages)
+        if reason == "fork":
+            self._fork_host_conversation(conversation_id, host_messages, fork_kind=fork_kind)
+            return
         if conversation_id == self._session.id and self._messages == host_messages:
             return
         if conversation_id != self._session.id and host_messages:

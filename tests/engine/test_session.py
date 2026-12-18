@@ -9,6 +9,7 @@ import ds4py
 from ds4py import ThinkMode, open
 from ds4py._native.fake import FakeNative, FakeSession, reply
 from ds4py._native.protocol import EngineConfig
+from ds4py.engine.decode import PlainStep
 from ds4py.engine.events import (
     Checkpointed,
     Interrupted,
@@ -475,3 +476,30 @@ def test_context_reserve_passes_through() -> None:
         s.append_tokens([5, 6], "user")
         assert list(s.run_round())[-1] == Stopped("context_reserve")
         assert s.ctx_used == len(s.transcript) == 3
+
+
+def test_targeted_fork_retains_state_and_can_restore_without_closing_it() -> None:
+    with fake_engine(script=reply(b"ok")) as engine:
+        session = engine.session()
+        session.append_tokens(engine.tokenize("hi"), "user")
+        list(session.run_round(max_tokens=10))
+        session.set_decode_step(PlainStep())
+        state = session.state("extension", lambda: {"retained": True})
+        decode_step = session._decode_step
+        tokens = session.transcript.tokens
+        assert decode_step is not None
+
+        assert session.fork("pax-full") == "pax-full"
+        assert session.id == "pax-full"
+        assert session.transcript.tokens == tokens
+        assert session._decode_step is decode_step
+        assert session.state("extension", dict) is state
+
+        def restore() -> None:
+            session._reset()
+
+        assert session.fork("pax-truncated", restore=restore) == "pax-truncated"
+        assert session.id == "pax-truncated"
+        assert session.transcript.tokens == ()
+        assert session._decode_step is decode_step
+        assert session.state("extension", dict) is state

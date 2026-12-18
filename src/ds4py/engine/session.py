@@ -301,12 +301,18 @@ class Session:
             )
             return new_id
 
-    def fork(self) -> str:
-        """Change only identity; transcript, KV, checkpoints, and state survive."""
+    def fork(
+        self,
+        new_id: str | None = None,
+        *,
+        restore: Callable[[], Mapping[str, object] | None] | None = None,
+    ) -> str:
+        """Change identity without closing state, optionally restoring native history first."""
         with self._history.edit():
             old = self.id
-            new = uuid4().hex
-            self._lifecycle.emit("forked", old=old, new=new)
+            new = new_id or uuid4().hex
+            restored = restore() if restore is not None else None
+            self._lifecycle.emit("forked", old=old, new=new, **(restored or {}))
             self._lifecycle.set_id(new)
             return new
 
