@@ -140,6 +140,8 @@ class PromptBuilder:
             return rendered[: -len(closing)] + self.engine.tokenize(escaped) + closing
         if self.family == "hermes":
             return self._hermes_tool_results([text])
+        if self.family == "qwen" and self.engine.info.is_qwen4_35b:
+            return self.engine._render_message(prefix, "tool", text)
         if self.family == "qwen":
             escaped = escape_tool_text(text, "</tool_response>")
             return (
@@ -197,7 +199,8 @@ class PromptBuilder:
         """Render all results in the family's native tool-message form."""
         if self.family == "hermes":
             return self._hermes_tool_results(results)
-        return self._tool_message(prefix, "\n\n".join(results))
+        separator = "\n" if self.engine.info.is_qwen4_35b else "\n\n"
+        return self._tool_message(prefix, separator.join(results))
 
     def append_assistant_end(self) -> list[int]:
         """Return the family EOS delta (empty for GLM) through the worker."""

@@ -66,6 +66,7 @@ class DS4Settings(BaseModel):
     top_k: int | None = None
     top_p: float | None = None
     min_p: float | None = None
+    presence_penalty: float | None = None
     tool_profile: ToolProfile = "auto"
     read_only: bool = False
     interactive: bool = True
@@ -145,6 +146,7 @@ def _open_runtime(
         top_k=settings.top_k,
         top_p=settings.top_p,
         min_p=settings.min_p,
+        presence_penalty=settings.presence_penalty,
         tool_profile=settings.tool_profile,
     )
     runtime, close = compose_runtime(

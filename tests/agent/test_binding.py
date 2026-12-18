@@ -37,10 +37,11 @@ from ds4py.errors import EngineError
 def fake_engine(family: Any = "deepseek4", **fake: Any) -> Engine:
     info = replace(
         FakeNative()._info,
-        family=family,
+        family="qwen" if family == "qwen4-35b" else family,
         is_deepseek41=family == "deepseek41",
         is_glm_dsa=family == "glm",
-        is_qwen4=family == "qwen",
+        is_qwen4=family in ("qwen", "qwen4-35b"),
+        is_qwen4_35b=family == "qwen4-35b",
     )
     return ds4py.open(
         "f.gguf",
@@ -297,6 +298,30 @@ def test_user_text_is_plain_and_tool_markup_is_not_rendered() -> None:
         tokens = list(session.transcript.tokens[segment.start : segment.end])
         plain = engine.tokenize(payload)
         assert any(tokens[index : index + len(plain)] == plain for index in range(len(tokens) - len(plain) + 1))
+
+
+def test_qwen4_35b_tool_results_use_one_native_tool_message() -> None:
+    with fake_engine("qwen4-35b") as engine:
+        session = engine.session()
+        MessageBinder(session).prepare(
+            [
+                ModelRequest(
+                    [
+                        ToolReturnPart("read_file", "result 1"),
+                        ToolReturnPart("edit_file", "result 2"),
+                    ]
+                )
+            ]
+        )
+        tool_segments = [s for s in session.transcript.segments if s.kind == "tool"]
+        assert len(tool_segments) == 1
+        text = decode(
+            engine,
+            session.transcript.tokens[tool_segments[0].start : tool_segments[0].end],
+        )
+        assert text == (
+            "<|im_start|>tool\nTool result 1 (read_file):\nresult 1\nTool result 2 (edit_file):\nresult 2\n<|im_end|>\n"
+        )
 
 
 def test_tool_results_join_in_history_order_as_one_tool_message() -> None:

@@ -65,6 +65,12 @@ class TransactionSession:
         del self.tokens[position:]
         self.calls.append(("rewind", position))
 
+    def begin_sampling(self, presence_penalty: float) -> None:
+        pass
+
+    def note_output(self, token: int) -> None:
+        pass
+
 
 def make_context(
     chat: bool,

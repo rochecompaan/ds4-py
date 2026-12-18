@@ -177,7 +177,7 @@ class DecodeContext:
         policy = self._job.sampling
         overlay = self._overlay
         stream = overlay.stream if overlay is not None else self._job.stream
-        if stream is not None and stream.parser.wants_greedy_sampling():
+        if stream is not None and not self._engine.info().is_qwen4_35b and stream.parser.wants_greedy_sampling():
             return replace(policy, temperature=0.0, top_k=0, top_p=1.0, min_p=0.0)
         return policy
 
@@ -242,6 +242,10 @@ class DecodeContext:
                 self._job.transcript.append(tokens, "assistant")
             self._committed = True
 
+    def _note_retained(self, token: int) -> None:
+        if self._session is not None:
+            self._session.note_output(token)
+
     def commit(self, token: int, verdict: Verdict | None = None) -> Verdict:
         """Publish an evaluated token, then observe its streaming state."""
         self._reject_staging()
@@ -249,6 +253,7 @@ class DecodeContext:
             return Verdict.STOP_AFTER
         verdict = self._verdict if verdict is None else verdict
         self._append_transcript([token])
+        self._note_retained(token)
         return self._observe_token(
             token,
             verdict,
@@ -274,6 +279,8 @@ class DecodeContext:
     def publish(self) -> None:
         overlay = self._require_staging()
         self._append_transcript(overlay.token_ids)
+        for token in overlay.token_ids:
+            self._note_retained(token)
         if self._job.stream is not None:
             if overlay.stream is None:
                 raise AssertionError("chat staging requires a stream overlay")
@@ -374,6 +381,8 @@ def generate(  # noqa: PLR0913 - Generation accepts the complete native round co
     limit = min(job.max_tokens, max(room - job.reserve, 0))
     limit_reason = "max_tokens" if job.max_tokens <= room - job.reserve else "context_reserve"
     decode_step = step or PlainStep()
+    if not job.resume:
+        session.begin_sampling(job.sampling.presence_penalty)
     if job.logits_hooks and not decode_step.hooks_every_sample:
         decode_step = PlainStep()
     ctx = DecodeContext(

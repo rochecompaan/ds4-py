@@ -14,10 +14,11 @@ if TYPE_CHECKING:
     from pathlib import Path
     from types import FrameType
 
+    from ds4py.engine.sampling import SamplingPolicy
+
 from ds4py import Engine
 from ds4py import open as open_engine
 from ds4py.engine.events import Interrupted, Stopped, Token
-from ds4py.engine.sampling import SamplingPolicy
 from ds4py.errors import EngineError
 
 _ASCII_SPACE = 32
@@ -147,11 +148,12 @@ def command(args: argparse.Namespace) -> int:
         threads=args.threads,
         lib=args.lib,
     ) as engine:
-        sampling = SamplingPolicy.for_engine(
-            engine.info,
+        sampling = engine.configure_sampling(
             temperature=args.temp,
             top_p=args.top_p,
+            top_k=args.top_k,
             min_p=args.min_p,
+            presence_penalty=args.presence_penalty,
             seed=args.seed,
         )
         with Trace(args.trace) if args.trace is not None else nullcontext() as trace:

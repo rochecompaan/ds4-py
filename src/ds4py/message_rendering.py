@@ -177,7 +177,7 @@ class MessageRenderer:
                             _retry_text(cast("LegacyRetryPromptPart | RetryFeedbackPart | ToolReturnPart", current))
                         )
                     index += 1
-                if self.engine.info.family == "hermes":
+                if self.engine.info.family == "hermes" or self.engine.info.is_qwen4_35b:
                     append_results(results)
                 else:
                     append("tool", "\n\n".join(results))

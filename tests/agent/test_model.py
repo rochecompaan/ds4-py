@@ -118,6 +118,35 @@ def test_request_prepares_settings_and_uses_concrete_sampling_policy() -> None:
         assert samples[0] == (0.25, 7, 0.8, 0.05)
 
 
+def test_stock_model_follows_think_mode_sampling_and_preserves_presence() -> None:
+    info = replace(
+        FakeNative()._info,
+        family="qwen",
+        is_qwen4=True,
+        is_qwen4_35b=True,
+    )
+    with ds4py.open("f.gguf", native=FakeNative(info=info), think=ThinkMode.HIGH) as engine:
+        session = engine.session()
+        stock = DS4Model(
+            session,
+            sampling=engine.sampling_defaults,
+            follow_engine_sampling=True,
+        )
+        session.set_think(ThinkMode.NONE)
+        policy, _, _ = stock._request_config(None)
+        assert policy.temperature == pytest.approx(0.7)
+        assert policy.top_p == pytest.approx(0.8)
+        assert policy.presence_penalty == 1.5
+        overridden, _, _ = stock._request_config({"presence_penalty": 0.25})
+        assert overridden.presence_penalty == 0.25
+
+        fixed = DS4Model(session, sampling=SamplingPolicy(temperature=0.2, presence_penalty=0.4))
+        session.set_think(ThinkMode.HIGH)
+        fixed_policy, _, _ = fixed._request_config(None)
+        assert fixed_policy.temperature == 0.2
+        assert fixed_policy.presence_penalty == 0.4
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [

@@ -56,6 +56,7 @@ def _settings_from_args(args: argparse.Namespace, home: Path) -> DS4Settings:
         top_k=args.top_k,
         top_p=args.top_p,
         min_p=args.min_p,
+        presence_penalty=args.presence_penalty,
         tool_profile=args.tool_profile,
         read_only=args.read_only,
         interactive=not args.non_interactive,

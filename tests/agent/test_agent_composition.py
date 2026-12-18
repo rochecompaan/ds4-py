@@ -72,6 +72,10 @@ def test_default_open_runtime_maps_top_k(
         def session(self) -> object:
             return object()
 
+        def configure_sampling(self, **kwargs: Any) -> SamplingPolicy:
+            self.sampling_defaults = SamplingPolicy.for_engine(cast("Any", self.info), **kwargs)
+            return self.sampling_defaults
+
     class Runtime:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             pass
@@ -87,11 +91,12 @@ def test_default_open_runtime_maps_top_k(
     monkeypatch.setattr(model_module, "DS4Model", make_model)
     monkeypatch.setattr(runtime_module, "AgentRuntime", Runtime)
 
-    args = agent_cli.parser().parse_args(argv)
+    args = agent_cli.parser().parse_args([*argv, "--presence-penalty", "1.25"])
     with agent_cli.open_runtime(args, tmp_path):
         pass
 
     assert [policy.top_k for policy in captured] == [expected]
+    assert [policy.presence_penalty for policy in captured] == [1.25]
 
 
 def test_configured_session_exit_closes_wrapper() -> None:
@@ -469,6 +474,9 @@ def test_default_open_session_closes_engine_when_sampling_setup_fails(
 
         def session(self) -> object:
             return object()
+
+        def configure_sampling(self, **kwargs: Any) -> SamplingPolicy:
+            return SamplingPolicy.for_engine(cast("Any", self.info), **kwargs)
 
     def fail_sampling(*args: Any, **kwargs: Any) -> Any:
         raise failure

@@ -1,7 +1,7 @@
 import threading
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Never, override
+from typing import Any, Never, cast, override
 
 import pytest
 
@@ -129,6 +129,30 @@ def test_a_round_syncs_generates_and_extends_the_transcript() -> None:
         assert s.ctx_used == 4 and s.plan() == Plan("extend", 4, 0, True, None)
         with pytest.raises(EngineError, match="one session"):
             e.session()
+
+
+def test_summary_does_not_reset_presence_and_fork_starts_one_new_round() -> None:
+    native = FakeNative(script=reply(b"ok"))
+    with ds4py.open("f.gguf", native=native) as engine:
+        engine.configure_sampling(presence_penalty=0.75)
+        session = engine.session()
+        session.append_tokens([5, 6], "user")
+        assert list(session.run_round())[-1] == Stopped("stop_token")
+        before = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
+        assert before.count(("begin_sampling", 0.75)) == 1
+        notes = [call for call in before if call[0] == "note_output"]
+
+        assert session.prepare_summary(0).summary == "ok"
+        after_summary = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
+        assert after_summary.count(("begin_sampling", 0.75)) == 1
+        assert [call for call in after_summary if call[0] == "note_output"] == notes
+
+        session.fork()
+        session.append_tokens([7], "user")
+        assert list(session.run_round())[-1] == Stopped("stop_token")
+        after_fork = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
+        assert after_fork.count(("begin_sampling", 0.75)) == 2
+        assert len([call for call in after_fork if call[0] == "note_output"]) == 2 * len(notes)
 
 
 def test_malformed_dsml_raw_utf8_finishes_as_parser_error() -> None:

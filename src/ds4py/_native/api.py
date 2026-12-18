@@ -297,6 +297,9 @@ class NativeEngine(_Handle):
         """Copy borrowed effort text to Python, or return None; worker only."""
         return chat.qwen_reasoning_effort(self, mode)
 
+    def apply_qwen4_sampling_defaults(self, mode: int, options: Any) -> None:
+        self._call("ds4_apply_qwen4_sampling_defaults", mode, C.byref(options))
+
     def token_text(self, token: int) -> bytes:
         length = C.c_size_t()
         ptr = self._call("ds4_token_text", token, C.byref(length))
@@ -465,6 +468,17 @@ class NativeSession(_Handle):
 
     def eval(self, token: int) -> None:
         self._error_call("ds4_session_eval", token)
+
+    def begin_sampling(self, presence_penalty: float) -> None:
+        if not self._lib.has("ds4_session_begin_sampling"):
+            if presence_penalty:
+                raise EngineError("presence penalty is not supported by this legacy libds4")
+            return
+        self._call("ds4_session_begin_sampling", presence_penalty)
+
+    def note_output(self, token: int) -> None:
+        if self._lib.has("ds4_session_note_output"):
+            self._call("ds4_session_note_output", token)
 
     def rewind(self, pos: int) -> None:
         self._call("ds4_session_rewind", pos)

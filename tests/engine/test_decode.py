@@ -49,6 +49,47 @@ def test_stop_token_is_neither_kept_nor_evaluated() -> None:
     assert ("eval", FAKE_EOS) not in calls and pos == 4
 
 
+def test_presence_penalty_counts_only_committed_tokens() -> None:
+    w, transcript = worker(reply(b"hi")), Transcript()
+    list(w.submit(SyncJob((5, 6))))
+    events = list(
+        w.submit(
+            GenerateJob(
+                SamplingPolicy(presence_penalty=1.5),
+                Rng(1),
+                10,
+                transcript,
+            )
+        )
+    )
+    assert events[-1] == Stopped("stop_token")
+    calls = w.call(lambda e, s: list(s.calls)).result()
+    assert calls.count(("begin_sampling", 1.5)) == 1
+    assert [call for call in calls if call[0] == "note_output"] == [
+        ("note_output", tok("h").id),
+        ("note_output", tok("i").id),
+    ]
+    assert ("note_output", FAKE_EOS) not in calls
+
+
+def test_legacy_library_rejects_nonzero_presence_without_missing_symbol_calls() -> None:
+    native = FakeNative(
+        absent={
+            "ds4_apply_qwen4_sampling_defaults",
+            "ds4_session_begin_sampling",
+            "ds4_session_note_output",
+        }
+    )
+    w = EngineWorker(native, EngineConfig(Path("f"), ctx=64))
+    _workers.append(w)
+    list(w.submit(SyncJob((5, 6))))
+    with pytest.raises(EngineError, match=r"presence penalty.*not supported"):
+        list(w.submit(GenerateJob(SamplingPolicy(presence_penalty=1.0), Rng(1), 2, Transcript())))
+    assert not w.call(lambda e, s: any(c[0] == "begin_sampling" for c in cast("Any", s).calls)).result()
+    events = list(w.submit(GenerateJob(SamplingPolicy(presence_penalty=0.0), Rng(1), 1, Transcript())))
+    assert events[-1] == Stopped("max_tokens")
+
+
 def test_max_tokens_keeps_the_last_token() -> None:
     w = worker(reply(b"hello"))
     assert gen(w, [5, 6], max_tokens=2) == [tok("h"), tok("e"), Stopped("max_tokens")]
@@ -108,6 +149,12 @@ class StubSession:  # just what PlainStep and generate use
         if token == self.fail_eval:
             raise EngineError("eval failed")
         self.seen.append(("eval", token))
+
+    def begin_sampling(self, presence_penalty: float) -> None:
+        pass
+
+    def note_output(self, token: int) -> None:
+        pass
 
 
 def test_plain_step_follows_the_contract() -> None:

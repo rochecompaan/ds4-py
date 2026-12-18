@@ -502,6 +502,22 @@ missing v2 symbol, or with a shifted structure fails with `AbiMismatch` before
 `dlopen`. Do not reuse an old manifest with a newly built library. Run
 `ds4py build` for the selected source, then `ds4py check`.
 
+### Qwen4 sampling and presence penalty
+
+Qwen4-35B resolves native defaults on the engine worker. Thinking uses
+`1.0/0.95/20/0/0` and non-thinking uses `0.7/0.8/20/0/1.5` for
+temperature/top-p/top-k/min-p/presence-penalty. Explicit CLI values, including
+`--top-k 0`, always win. Raw mode intentionally uses the same Qwen4 defaults as
+the stock agent and Pax; this differs from the old raw generic defaults.
+Set `--presence-penalty` to override the mode default. `Session.set_think`
+re-resolves unset fields and preserves explicit overrides.
+
+A new generation round calls `ds4_session_begin_sampling` once; reserve or
+stop-sequence resume does not reset native presence bias. Only retained,
+non-stop output tokens call `ds4_session_note_output`. Legacy v1 libraries skip
+these calls only for zero presence and reject an explicit nonzero penalty.
+Internal summaries never begin or record response presence sampling.
+
 ### Apply the Metal language-version patch
 
 On macOS with `BACKEND=metal`, apply the patch that matches the selected source pin.

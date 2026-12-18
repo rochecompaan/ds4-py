@@ -98,6 +98,21 @@ class FakeClock:
 _DEFAULT_REPLY = reply(b"ok")
 
 
+def _apply_qwen4_sampling_defaults(_engine: int, mode: int, options: Any) -> None:
+    # FakeEngine passes the structure directly; NativeEngine supplies byref at C.
+    thinking = mode != ThinkMode.NONE
+    if not options.temperature_set:
+        options.temperature = 1.0 if thinking else 0.7
+    if not options.top_p_set:
+        options.top_p = 0.95 if thinking else 0.8
+    if not options.top_k_set:
+        options.top_k = 20
+    if not options.min_p_set:
+        options.min_p = 0.0
+    if not options.presence_penalty_set:
+        options.presence_penalty = 0.0 if thinking else 1.5
+
+
 class FakeNative:
     backend = "cpu"
 
@@ -121,6 +136,7 @@ class FakeNative:
         self.clock = clock if clock is not None else FakeClock()
         self.chunk_seconds = chunk_seconds
         self.bindings, self.absent = dict(bindings), set(absent)
+        self.bindings.setdefault("ds4_apply_qwen4_sampling_defaults", _apply_qwen4_sampling_defaults)
         self.restore_enabled = restore_enabled
         self.library_identity = (
             library_identity
@@ -201,6 +217,10 @@ class FakeEngine(_Handle):
             return fake_chat.tokenize_rendered(text)
         return [byte + 1 for byte in text.encode()]
 
+    def apply_qwen4_sampling_defaults(self, mode: int, options: Any) -> None:
+        self._check()
+        self._native.bind("ds4_apply_qwen4_sampling_defaults")(self.raw, mode, options)
+
     def token_text(self, token: int) -> bytes:
         self._check()
         if token == FAKE_EOS:
@@ -226,7 +246,7 @@ class FakeEngine(_Handle):
 
     def qwen_reasoning_effort(self, mode: int) -> str | None:
         self._check()
-        return fake_chat.qwen_reasoning_effort(mode)
+        return fake_chat.qwen_reasoning_effort(self, mode)
 
     def eos(self) -> int:
         self._check()
@@ -408,6 +428,19 @@ class FakeSession(_Handle):
         self._tokens.append(token)
         self._logits = None
         self.calls.append(("eval", token))
+
+    def begin_sampling(self, presence_penalty: float) -> None:
+        self._check()
+        if "ds4_session_begin_sampling" in self._native.absent:
+            if presence_penalty:
+                raise EngineError("presence penalty is not supported by this legacy libds4")
+            return
+        self.calls.append(("begin_sampling", presence_penalty))
+
+    def note_output(self, token: int) -> None:
+        self._check()
+        if "ds4_session_note_output" not in self._native.absent:
+            self.calls.append(("note_output", token))
 
     def rewind(self, pos: int) -> None:
         self._check()
