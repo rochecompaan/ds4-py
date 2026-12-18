@@ -186,6 +186,16 @@ def test_manifest_round_trips(make_manifest: Any, tmp_path: Path, upstream_heade
     assert manifest.Manifest.read(tmp_path / "m.json") == m
 
 
+def test_manifest_allows_missing_optional_sections(make_manifest: Any, tmp_path: Path, upstream_headers: Any) -> None:
+    _lib, m = make_manifest(tmp_path, upstream_headers)
+    path = tmp_path / "m.json"
+    m.write(path)
+    data = json.loads(path.read_text())
+    del data["live_checks"], data["metal_sources"]
+    path.write_text(json.dumps(data))
+    assert manifest.Manifest.read(path) == m
+
+
 @pytest.mark.parametrize(
     ("section", "value"),
     [

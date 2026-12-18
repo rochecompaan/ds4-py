@@ -77,7 +77,7 @@ class Manifest:
         for name, layout in data["layouts"].items():
             if not isinstance(layout, dict) or not isinstance(layout.get("fields"), dict):
                 raise TypeError(f"manifest layout fields must be an object for {name}")
-        for name, record in data["live_checks"].items():
+        for name, record in data.get("live_checks", {}).items():
             if (
                 not isinstance(record, dict)
                 or "ok" not in record
