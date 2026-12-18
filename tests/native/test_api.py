@@ -483,12 +483,51 @@ def test_open_rechecks_shader_files_after_library_load(
     InstanceLock.acquire(tmp_path / "native.lock").close()
 
 
+def test_qwen4_info_capabilities_are_read_when_symbols_exist(stub_qwen4_engine: Any) -> None:
+    engine, _ = stub_qwen4_engine
+    info = engine.info()
+    assert info.is_qwen4_35b is True
+    assert info.mtp_exact_sampling is True
+    assert info.has_speculative is True
+
+
 def test_legacy_info_does_not_claim_qwen4_or_speculative_capabilities(stub_engine: Any) -> None:
     legacy, _ = stub_engine
     info = legacy.info()
     assert info.is_qwen4_35b is False
     assert info.mtp_exact_sampling is False
     assert info.has_speculative is False
+
+
+@pytest.mark.parametrize("profile", [ABI_PROFILE_V1, ABI_PROFILE_V2])
+def test_open_engine_forwards_the_manifest_profile(
+    stub_engine: Any, monkeypatch: pytest.MonkeyPatch, profile: str
+) -> None:
+    from types import SimpleNamespace
+
+    from ds4py._native import api
+
+    engine, _ = stub_engine
+    engine._lib.manifest = SimpleNamespace(
+        abi_profile=profile,
+        backend="cpu",
+        live_checks={},
+        source_commit="test",
+        library_sha256="0" * 64,
+        metal_sources={},
+    )
+    monkeypatch.setattr(api, "inspect_model", lambda *args: None)
+    original = api.engine_options
+    seen = []
+
+    def spy(config: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs["profile"])
+        return original(config, **kwargs)
+
+    monkeypatch.setattr(api, "engine_options", spy)
+    native = LibNative(engine._lib)
+    native.open_engine(EngineConfig(Path("model"), backend="cpu")).close()
+    assert seen == [profile]
 
 
 def test_mellum_identity_is_optional_and_precedes_qwen(stub_engine: Any, stub_mellum_engine: Any) -> None:
