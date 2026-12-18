@@ -110,7 +110,7 @@ def _open_environment(second: Path, sources: dict[str, str]) -> Generator[None]:
 
 
 def engine_options(
-    config: EngineConfig, *, inspect_only: bool = False, profile: str = structs.ABI_PROFILE_V2
+    config: EngineConfig, *, inspect_only: bool = False, profile: str
 ) -> structs.EngineOptions | structs.LegacyEngineOptions:
     if config.backend not in BACKENDS:
         raise ValueError(f"unknown backend: {config.backend}")

@@ -19,6 +19,7 @@ from ds4py._native.api import (
 from ds4py._native.loader import load_library
 from ds4py._native.modelcheck import NATIVE_REFUSED, PYTHON_ERROR, exit_error
 from ds4py._native.protocol import EngineConfig, ThinkMode, family_of
+from ds4py._native.structs import ABI_PROFILE_V1, ABI_PROFILE_V2, EngineOptions, LegacyEngineOptions
 from ds4py.errors import (
     AbiMismatch,
     EmptyPromptError,
@@ -73,8 +74,6 @@ def test_exit_error() -> None:
 
 
 def test_engine_options_selects_the_manifest_layout(tmp_path: Path) -> None:
-    from ds4py._native.structs import ABI_PROFILE_V1, ABI_PROFILE_V2, EngineOptions, LegacyEngineOptions
-
     config = EngineConfig(Path("/m.gguf"))
     current = engine_options(config, profile=ABI_PROFILE_V2)
     legacy = engine_options(config, profile=ABI_PROFILE_V1)
@@ -82,8 +81,13 @@ def test_engine_options_selects_the_manifest_layout(tmp_path: Path) -> None:
     assert type(legacy) is LegacyEngineOptions and not hasattr(legacy, "ngrams_in_ram")
 
 
+def test_engine_options_requires_an_explicit_profile() -> None:
+    with pytest.raises(TypeError, match="profile"):
+        engine_options(EngineConfig(Path("/m.gguf")))  # ty: ignore[missing-argument]  # Pin the runtime requirement.
+
+
 def test_engine_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    o = engine_options(EngineConfig(Path("/m.gguf"), ctx=4096, backend="rocm", threads=3))
+    o = engine_options(EngineConfig(Path("/m.gguf"), ctx=4096, backend="rocm", threads=3), profile=ABI_PROFILE_V2)
     assert (
         o.model_path,
         o.backend,
@@ -98,25 +102,25 @@ def test_engine_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
         3,
     )
     assert (o.mtp_draft_tokens, o.mtp_margin, o.inspect_only) == (1, 3.0, False)
-    assert engine_options(EngineConfig(Path("/m.gguf")), inspect_only=True).inspect_only
+    assert engine_options(EngineConfig(Path("/m.gguf")), inspect_only=True, profile=ABI_PROFILE_V2).inspect_only
     monkeypatch.chdir(tmp_path)
     assert EngineConfig(Path("m.gguf")).model == Path.cwd() / "m.gguf"  # absolute on the caller's thread
     with pytest.raises(ValueError, match="vulkan"):
-        engine_options(EngineConfig(Path("/m"), backend="vulkan"))
+        engine_options(EngineConfig(Path("/m"), backend="vulkan"), profile=ABI_PROFILE_V2)
 
 
 def test_engine_options_mtp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     config = EngineConfig(Path("model.gguf"), mtp_path=Path("drafter.gguf"))
     assert config.mtp_path == tmp_path / "drafter.gguf"  # absolute on the caller's thread
-    assert engine_options(config).mtp_path == os.fsencode(tmp_path / "drafter.gguf")
-    assert engine_options(EngineConfig(Path("model.gguf"))).mtp_path is None
+    assert engine_options(config, profile=ABI_PROFILE_V2).mtp_path == os.fsencode(tmp_path / "drafter.gguf")
+    assert engine_options(EngineConfig(Path("model.gguf")), profile=ABI_PROFILE_V2).mtp_path is None
 
 
 @pytest.mark.parametrize("draft_tokens", [0, 1, 7])
 def test_engine_options_mtp_draft_tokens(draft_tokens: int) -> None:
     config = EngineConfig(Path("/model.gguf"), mtp_draft_tokens=draft_tokens)
-    assert engine_options(config).mtp_draft_tokens == draft_tokens
+    assert engine_options(config, profile=ABI_PROFILE_V2).mtp_draft_tokens == draft_tokens
 
 
 def test_mtp_path_lifetime(stub_engine: Any, tmp_path: Path) -> None:
@@ -125,7 +129,9 @@ def test_mtp_path_lifetime(stub_engine: Any, tmp_path: Path) -> None:
     from ds4py._native.api import NativeEngine
 
     engine, _ = stub_engine
-    options = engine_options(EngineConfig(tmp_path / "model.gguf", mtp_path=tmp_path / "drafter.gguf"))
+    options = engine_options(
+        EngineConfig(tmp_path / "model.gguf", mtp_path=tmp_path / "drafter.gguf"), profile=ABI_PROFILE_V2
+    )
     opened = NativeEngine(engine._lib, 0x1234, options, InstanceLock.acquire(tmp_path / "mtp.lock"))
     encoded_path = os.fsencode(tmp_path / "drafter.gguf")
     try:
