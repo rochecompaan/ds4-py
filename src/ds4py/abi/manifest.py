@@ -13,7 +13,12 @@ if TYPE_CHECKING:
 
     from ds4py._json import JsonValue
     from ds4py._native.bindings import Binding
-from ds4py._native.structs import StructLayout
+from ds4py._native.structs import (
+    PROFILE_REQUIRED_BINDINGS,
+    PROFILE_STRUCTS,
+    StructLayout,
+    struct_layout,
+)
 from ds4py._native.typemap import TYPE_MAP_VERSION
 from ds4py.errors import AbiMismatch
 
@@ -44,6 +49,7 @@ class BindingRecord:
 @dataclass
 class Manifest:
     type_map_version: int
+    abi_profile: str
     library_file: str
     library_sha256: str
     source_path: str
@@ -59,6 +65,12 @@ class Manifest:
     @classmethod
     def read(cls, path: Path) -> Manifest:
         data = json.loads(path.read_text())
+        if isinstance(data, dict) and "abi_profile" not in data:
+            raise ValueError("manifest abi_profile is missing; rebuild with `ds4py build`")
+        if isinstance(data, dict) and (
+            not isinstance(data["abi_profile"], str) or data["abi_profile"] not in PROFILE_STRUCTS
+        ):
+            raise ValueError(f"unknown manifest abi_profile {data['abi_profile']!r}")
         data["bindings"] = {name: BindingRecord(**record) for name, record in data["bindings"].items()}
         data["layouts"] = {name: StructLayout(**layout) for name, layout in data["layouts"].items()}
         return cls(**data)
@@ -88,13 +100,60 @@ class Validation:
     warnings: tuple[str, ...]
 
 
-def validate(  # noqa: PLR0912 - ABI validation checks independent manifest contracts.
+def profile_binding_required(profile: str, name: str) -> bool:
+    """Return one binding's requirement under the selected ABI profile."""
+    if profile not in PROFILE_REQUIRED_BINDINGS:
+        raise AbiMismatch(f"unknown abi_profile {profile!r}." + _REBUILD)
+    return name in PROFILE_REQUIRED_BINDINGS[profile]
+
+
+def binding_required(m: Manifest, name: str) -> bool:
+    """Return effective requiredness, including requirements added by a profile."""
+    return m.bindings[name].required or profile_binding_required(m.abi_profile, name)
+
+
+def _expected_layouts(m: Manifest) -> dict[str, StructLayout]:
+    if m.abi_profile not in PROFILE_STRUCTS:
+        raise AbiMismatch(f"unknown abi_profile {m.abi_profile!r}." + _REBUILD)
+    return {name: struct_layout(cls) for name, cls in PROFILE_STRUCTS[m.abi_profile].items()}
+
+
+def _validate_binding(m: Manifest, binding: Binding, effective_required: frozenset[str]) -> bool:
+    record = m.bindings.get(binding.name)
+    if record is None:
+        raise AbiMismatch(f"{binding.name}: no probe result recorded." + _REBUILD)
+    if record.prototype != binding.normalized:
+        raise AbiMismatch(
+            f"{binding.name}: the library was probed with\n  {record.prototype}"
+            f"\nbut ds4py declares\n  {binding.normalized}" + _REBUILD
+        )
+    if type(record.ok) is not bool:
+        raise AbiMismatch(f"{binding.name}: probe result must be a boolean." + _REBUILD)
+    if not record.ok and (binding.required or binding.name in effective_required):
+        raise AbiMismatch(f"{binding.name}: required signature probe failed: {record.message}" + _REBUILD)
+    return record.ok
+
+
+def _validate_layout(m: Manifest, name: str, expected: StructLayout) -> None:
+    actual = m.layouts.get(name)
+    if actual is None:
+        raise AbiMismatch(f"{name}: no layout recorded." + _REBUILD)
+    if actual.size != expected.size:
+        raise AbiMismatch(f"{name}: size {actual.size} differs from {expected.size}." + _REBUILD)
+    for field_name, offset in expected.fields.items():
+        recorded = actual.fields.get(field_name)
+        if recorded != offset:
+            raise AbiMismatch(f"{name}.{field_name}: offset {recorded} differs from {offset}." + _REBUILD)
+
+
+def validate(
     m: Manifest,
     *,
     lib_sha256: str,
     bindings: Sequence[Binding],
-    layouts: dict[str, StructLayout],
 ) -> Validation:
+    expected_layouts = _expected_layouts(m)
+    effective_required = PROFILE_REQUIRED_BINDINGS[m.abi_profile]
     if m.backend == "metal" and (not isinstance(m.metal_sources, dict) or not m.metal_sources):
         raise AbiMismatch("Metal shader records are missing or invalid." + _REBUILD)
     if m.type_map_version != TYPE_MAP_VERSION:
@@ -103,29 +162,10 @@ def validate(  # noqa: PLR0912 - ABI validation checks independent manifest cont
         raise AbiMismatch("library SHA-256 differs from its manifest." + _REBUILD)
     available, absent = set(), set()
     for binding in bindings:
-        record = m.bindings.get(binding.name)
-        if record is None:
-            raise AbiMismatch(f"{binding.name}: no probe result recorded." + _REBUILD)
-        if record.prototype != binding.normalized:
-            raise AbiMismatch(
-                f"{binding.name}: the library was probed with\n  {record.prototype}"
-                f"\nbut ds4py declares\n  {binding.normalized}" + _REBUILD
-            )
-        if type(record.ok) is not bool:
-            raise AbiMismatch(f"{binding.name}: probe result must be a boolean." + _REBUILD)
-        if not record.ok and binding.required:
-            raise AbiMismatch(f"{binding.name}: required signature probe failed: {record.message}" + _REBUILD)
-        (available if record.ok else absent).add(binding.name)
-    for name, expected in layouts.items():
-        actual = m.layouts.get(name)
-        if actual is None:
-            raise AbiMismatch(f"{name}: no layout recorded." + _REBUILD)
-        if actual.size != expected.size:
-            raise AbiMismatch(f"{name}: size {actual.size} differs from {expected.size}." + _REBUILD)
-        for field_name, offset in expected.fields.items():
-            recorded = actual.fields.get(field_name)
-            if recorded != offset:
-                raise AbiMismatch(f"{name}.{field_name}: offset {recorded} differs from {offset}." + _REBUILD)
+        ok = _validate_binding(m, binding, effective_required)
+        (available if ok else absent).add(binding.name)
+    for name, expected in expected_layouts.items():
+        _validate_layout(m, name, expected)
     warnings = tuple(
         f"unknown header {name}: {digest[:12]}"
         for name, digest in m.headers.items()

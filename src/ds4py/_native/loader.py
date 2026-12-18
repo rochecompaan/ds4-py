@@ -26,7 +26,6 @@ from ds4py.errors import (
 )
 
 from .bindings import Binding, all_bindings
-from .structs import STRUCTS, struct_layout
 from .typemap import ctypes_signature, parse_prototype
 
 LIB_NAME = "libds4.dylib" if sys.platform == "darwin" else "libds4.so"
@@ -74,6 +73,9 @@ class Library:
             except AttributeError as exc:
                 raise AbiMismatch(f"{binding.name}: symbol missing from {path}." + _REBUILD) from exc
             fn.restype, fn.argtypes = ctypes_signature(parse_prototype(binding.prototype))
+            if binding.name == "ds4_engine_open":
+                # The manifest profile owns the concrete options allocation.
+                fn.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
             self._functions[binding.name] = fn
         try:
             self._free = handle.free
@@ -116,12 +118,10 @@ def load_library(lib: str | Path | None = None) -> Library:
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             raise AbiMismatch(f"cannot read {manifest_file}: {exc}." + _REBUILD) from exc
         bindings = all_bindings()
-        layouts = STRUCTS
         validation = validate(
             manifest,
             lib_sha256=file_sha256(real),
             bindings=bindings,
-            layouts={name: struct_layout(cls) for name, cls in layouts.items()},
         )
         if manifest.backend == "metal":
             metal_source_env(real.parent, manifest.metal_sources, os.environ)

@@ -17,12 +17,11 @@ if TYPE_CHECKING:
 
 from ds4py._native.bindings import Binding, all_bindings
 from ds4py._native.loader import LIB_NAME
-from ds4py._native.structs import STRUCTS, struct_layout
 from ds4py._native.typemap import TYPE_MAP_VERSION
 from ds4py.errors import AbiMismatch, BuildError
 
 from . import probe
-from .manifest import BindingRecord, Manifest, file_sha256, manifest_path, validate
+from .manifest import BindingRecord, Manifest, file_sha256, manifest_path, profile_binding_required, validate
 from .shaders import copy_metal_sources, metal_source_env
 
 
@@ -130,7 +129,6 @@ def install(
                 Manifest.read(manifest_path(staged)),
                 lib_sha256=file_sha256(staged),
                 bindings=all_bindings(),
-                layouts={name: struct_layout(cls) for name, cls in STRUCTS.items()},
             )
         except AbiMismatch as exc:
             raise BuildError(str(exc)) from exc
@@ -163,7 +161,7 @@ def _build_manifest(  # noqa: PLR0913, PLR0917 - Manifest construction mirrors t
     log: TextIO,
     metal_sources: dict[str, str],
 ) -> Manifest:
-    layouts = probe.probe_layouts(src, cc, work / "layouts")
+    abi_profile, layouts = probe.probe_abi(src, cc, work / "layouts")
     hashes = probe.header_hashes(src)
     known = probe.headers_known(hashes)
     if not known:
@@ -182,6 +180,7 @@ def _build_manifest(  # noqa: PLR0913, PLR0917 - Manifest construction mirrors t
         commit = None
     return Manifest(
         type_map_version=TYPE_MAP_VERSION,
+        abi_profile=abi_profile,
         library_file=LIB_NAME,
         library_sha256=file_sha256(lib),
         source_path=str(src),
@@ -192,7 +191,7 @@ def _build_manifest(  # noqa: PLR0913, PLR0917 - Manifest construction mirrors t
         bindings={
             b.name: BindingRecord(
                 b.normalized,
-                b.required,
+                b.required or profile_binding_required(abi_profile, b.name),
                 b.source,
                 signatures[b.name].ok,
                 signatures[b.name].message,

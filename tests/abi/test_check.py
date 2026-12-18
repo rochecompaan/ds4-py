@@ -10,6 +10,7 @@ import pytest
 from ds4py import cli
 from ds4py._native.bindings import CORE_BINDINGS
 from ds4py._native.loader import LIB_NAME
+from ds4py._native.structs import ABI_PROFILE_V2, PROFILE_REQUIRED_BINDINGS
 from ds4py._native.typemap import TYPE_MAP_VERSION
 from ds4py.abi.check import CheckReport, check_library, format_report
 from ds4py.abi.manifest import BindingRecord, Manifest, Validation
@@ -47,6 +48,7 @@ def report_with(
         headers["ds4.h"] = FORK_HASH
     manifest = Manifest(
         TYPE_MAP_VERSION,
+        ABI_PROFILE_V2,
         LIB_NAME,
         "",
         "/src/ds4",
@@ -66,10 +68,10 @@ def report_with(
 def test_report_known_headers_and_optional_core_binding() -> None:
     assert format_report(report_with()).splitlines() == [
         f"library:  /lib/{LIB_NAME} (cpu)",
-        "ds4 tree: /src/ds4 at 5379c1c9ac31",
+        "ds4 tree: /src/ds4 at f9d70f7b2b96",
         "headers:  known",
         "layouts:  ok",
-        f"bindings: {sum(b.required for b in CORE_BINDINGS)} required ok",
+        f"bindings: {sum(b.required or b.name in PROFILE_REQUIRED_BINDINGS[ABI_PROFILE_V2] for b in CORE_BINDINGS)} required ok",
         "optional: ds4_engine_is_mellum  present  (core)",
         "optional: ds4_session_supports_payload  present  (core)",
         "restore:  not verified (run `ds4py check --live --model PATH`)",

@@ -6,26 +6,66 @@ import pytest
 from test_probe import doctored
 
 from ds4py._native.bindings import CORE_BINDINGS, all_bindings
-from ds4py._native.structs import STRUCTS, struct_layout
+from ds4py._native.structs import ABI_PROFILE_V2, PROFILE_REQUIRED_BINDINGS
 from ds4py._native.typemap import TYPE_MAP_VERSION
 from ds4py.abi import manifest
 from ds4py.errors import AbiMismatch
 
-LAYOUTS = {name: struct_layout(cls) for name, cls in STRUCTS.items()}
+
+def test_unknown_abi_profile_is_refused(make_manifest: Any, tmp_path: Path, upstream_headers: Any) -> None:
+    lib, m = make_manifest(tmp_path, upstream_headers)
+    m.abi_profile = "unknown"
+    with pytest.raises(AbiMismatch, match=r"abi_profile.*ds4py build"):
+        manifest.validate(m, lib_sha256=manifest.file_sha256(lib), bindings=CORE_BINDINGS)
+
+
+@pytest.mark.parametrize("name", sorted(PROFILE_REQUIRED_BINDINGS[ABI_PROFILE_V2]))
+def test_v2_requires_each_new_qwen4_symbol(
+    make_manifest: Any, tmp_path: Path, upstream_headers: Any, name: str
+) -> None:
+    lib, m = make_manifest(tmp_path, upstream_headers)
+    m.bindings[name].ok = False
+    with pytest.raises(AbiMismatch, match=rf"{name}.*required.*ds4py build"):
+        manifest.validate(m, lib_sha256=manifest.file_sha256(lib), bindings=CORE_BINDINGS)
+
+
+def test_manifest_preserves_core_binding_requirements(
+    make_manifest: Any, tmp_path: Path, upstream_headers: Any
+) -> None:
+    _lib, m = make_manifest(tmp_path, upstream_headers)
+    assert m.bindings["ds4_engine_open"].required is True
+    assert m.bindings["ds4_session_eval_speculative"].required is True
 
 
 def test_matching_manifest_is_accepted(make_manifest: Any, tmp_path: Path, upstream_headers: Any) -> None:
     lib, m = make_manifest(tmp_path, upstream_headers)
-    v = manifest.validate(m, lib_sha256=manifest.file_sha256(lib), bindings=CORE_BINDINGS, layouts=LAYOUTS)
-    assert v.available == {b.name for b in CORE_BINDINGS if b.required}
+    v = manifest.validate(m, lib_sha256=manifest.file_sha256(lib), bindings=CORE_BINDINGS)
+    assert v.available == {
+        b.name for b in CORE_BINDINGS if b.name not in {"ds4_engine_is_mellum", "ds4_session_supports_payload"}
+    }
     assert v.absent == {"ds4_engine_is_mellum", "ds4_session_supports_payload"}
     assert v.warnings == ()
+
+
+def test_rebuilt_v1_manifest_accepts_absent_qwen4_symbols(
+    make_manifest: Any, tmp_path: Path, fork_headers: Any
+) -> None:
+    lib, m = make_manifest(tmp_path, fork_headers)
+    validation = manifest.validate(m, lib_sha256=manifest.file_sha256(lib), bindings=CORE_BINDINGS)
+    assert m.abi_profile == "ds4-v1"
+    assert {
+        "ds4_engine_is_qwen4_35b",
+        "ds4_apply_qwen4_sampling_defaults",
+        "ds4_session_begin_sampling",
+        "ds4_session_note_output",
+    } <= validation.absent
+    assert {"ds4_session_eval_speculative", "ds4_engine_mtp_exact_sampling"} <= validation.available
 
 
 def test_unknown_headers_only_warn(make_manifest: Any, tmp_path: Path, fork_headers: Any) -> None:
     lib, m = make_manifest(tmp_path, fork_headers)
     m.headers["ds4.h"] = "0" * 64
-    v = manifest.validate(m, lib_sha256=manifest.file_sha256(lib), bindings=CORE_BINDINGS, layouts=LAYOUTS)
+    v = manifest.validate(m, lib_sha256=manifest.file_sha256(lib), bindings=CORE_BINDINGS)
     assert "unknown header ds4.h: 000000000000" in v.warnings
 
 
@@ -37,7 +77,6 @@ def test_changed_prototype_is_refused(make_manifest: Any, tmp_path: Path, upstre
             m,
             lib_sha256=manifest.file_sha256(lib),
             bindings=CORE_BINDINGS,
-            layouts=LAYOUTS,
         )
     msg = str(e.value)
     assert "ds4_session_eval(ds4_session *, long, char *, size_t)" in msg
@@ -57,7 +96,6 @@ def test_moved_field_is_refused(make_manifest: Any, tmp_path: Path) -> None:
             m,
             lib_sha256=manifest.file_sha256(lib),
             bindings=CORE_BINDINGS,
-            layouts=LAYOUTS,
         )
 
 
@@ -74,7 +112,6 @@ def test_failed_required_probe_is_refused(make_manifest: Any, tmp_path: Path) ->
             m,
             lib_sha256=manifest.file_sha256(lib),
             bindings=CORE_BINDINGS,
-            layouts=LAYOUTS,
         )
 
 
@@ -86,7 +123,6 @@ def test_library_hash_mismatch_is_refused(make_manifest: Any, tmp_path: Path, up
             m,
             lib_sha256=manifest.file_sha256(lib),
             bindings=CORE_BINDINGS,
-            layouts=LAYOUTS,
         )
 
 
@@ -98,7 +134,6 @@ def test_type_map_version_mismatch_is_refused(make_manifest: Any, tmp_path: Path
             m,
             lib_sha256=manifest.file_sha256(lib),
             bindings=CORE_BINDINGS,
-            layouts=LAYOUTS,
         )
 
 
@@ -111,7 +146,6 @@ def test_unprobed_extension_binding_is_refused(
             m,
             lib_sha256=manifest.file_sha256(lib),
             bindings=all_bindings(),
-            layouts=LAYOUTS,
         )
 
 
@@ -123,7 +157,6 @@ def test_absent_optional_binding_is_listed(
         m,
         lib_sha256=manifest.file_sha256(lib),
         bindings=all_bindings(),
-        layouts=LAYOUTS,
     )
     assert v.absent == {"ds4_engine_is_mellum", "ds4_engine_sampling_defaults", "ds4_session_supports_payload"}
     assert "ds4_engine_layer_count" in v.available
@@ -141,7 +174,6 @@ def test_metal_manifest_requires_shader_records(
             m,
             lib_sha256=manifest.file_sha256(lib),
             bindings=CORE_BINDINGS,
-            layouts=LAYOUTS,
         )
 
 
@@ -180,7 +212,6 @@ def test_incomplete_or_wrong_layout_is_refused(
             m,
             lib_sha256=manifest.file_sha256(lib),
             bindings=CORE_BINDINGS,
-            layouts=LAYOUTS,
         )
 
 
@@ -216,7 +247,7 @@ def test_non_boolean_probe_result_is_refused(
     binding = replace(CORE_BINDINGS[0], required=required)
     m.bindings[binding.name].ok = ok
     with pytest.raises(AbiMismatch, match=rf"{binding.name}.*boolean.*ds4py build"):
-        manifest.validate(m, lib_sha256=manifest.file_sha256(lib), bindings=[binding], layouts=LAYOUTS)
+        manifest.validate(m, lib_sha256=manifest.file_sha256(lib), bindings=[binding])
 
 
 @pytest.mark.parametrize(("ok", "required"), [(True, True), (False, True), (True, False), (False, False)])
@@ -239,9 +270,8 @@ def test_boolean_probe_results_preserve_required_and_optional_semantics(
                 m,
                 lib_sha256=manifest.file_sha256(lib),
                 bindings=[binding],
-                layouts=LAYOUTS,
             )
     else:
-        v = manifest.validate(m, lib_sha256=manifest.file_sha256(lib), bindings=[binding], layouts=LAYOUTS)
+        v = manifest.validate(m, lib_sha256=manifest.file_sha256(lib), bindings=[binding])
         assert v.available == ({binding.name} if ok else set())
         assert v.absent == (set() if ok else {binding.name})

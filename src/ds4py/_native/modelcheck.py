@@ -58,7 +58,11 @@ def main(argv: list[str]) -> int:
         from .loader import load_library  # noqa: PLC0415 - Keep child-only imports out of the parent.
 
         lib = load_library(Path(argv[0]))
-        options = engine_options(EngineConfig(Path(argv[1]), backend=argv[2]), inspect_only=True)
+        options = engine_options(
+            EngineConfig(Path(argv[1]), backend=argv[2]),
+            inspect_only=True,
+            profile=lib.manifest.abi_profile,
+        )
         raw = ctypes.c_void_p()
         if lib.fn("ds4_engine_open")(ctypes.byref(raw), ctypes.byref(options)):
             return NATIVE_REFUSED

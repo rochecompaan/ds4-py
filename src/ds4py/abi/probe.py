@@ -6,7 +6,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ds4py._native.structs import STRUCTS, StructLayout, struct_layout
+from ds4py._native.structs import (
+    ABI_PROFILE_V1,
+    ABI_PROFILE_V2,
+    PROFILE_STRUCTS,
+    StructLayout,
+    struct_layout,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -67,8 +73,10 @@ def probe_signatures(
         return dict(executor.map(compile_binding, bindings))
 
 
-def probe_layouts(include_dir: Path, cc: str, workdir: Path) -> dict[str, StructLayout]:
-    """Build and run a program reporting sizeof and nested offsetof values."""
+def probe_layouts(
+    include_dir: Path, cc: str, workdir: Path, *, profile: str = ABI_PROFILE_V2
+) -> dict[str, StructLayout]:
+    """Build and run a program reporting one profile's sizeof/offsetof values."""
     workdir.mkdir(parents=True, exist_ok=True)
     lines = [
         '#include "ds4.h"',
@@ -77,7 +85,7 @@ def probe_layouts(include_dir: Path, cc: str, workdir: Path) -> dict[str, Struct
         "#include <stdio.h>",
         "int main(void) {",
     ]
-    for name, cls in STRUCTS.items():
+    for name, cls in PROFILE_STRUCTS[profile].items():
         lines.append(f'printf("{name} size %zu\\n", sizeof({name}));')
         for field in struct_layout(cls).fields:
             lines.append(f'printf("{name} field {field} %zu\\n", offsetof({name}, {field}));')
@@ -106,3 +114,16 @@ def probe_layouts(include_dir: Path, cc: str, workdir: Path) -> dict[str, Struct
             field, offset = values
             layouts[name].fields[field] = int(offset)
     return layouts
+
+
+def probe_abi(include_dir: Path, cc: str, workdir: Path) -> tuple[str, dict[str, StructLayout]]:
+    """Identify the exact compiled layout generation, rejecting unknown layouts."""
+    try:
+        layouts = probe_layouts(include_dir, cc, workdir / ABI_PROFILE_V2)
+    except subprocess.CalledProcessError as current_error:
+        try:
+            layouts = probe_layouts(include_dir, cc, workdir / ABI_PROFILE_V1, profile=ABI_PROFILE_V1)
+        except subprocess.CalledProcessError:
+            raise current_error
+        return ABI_PROFILE_V1, layouts
+    return ABI_PROFILE_V2, layouts
