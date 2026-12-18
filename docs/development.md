@@ -520,9 +520,9 @@ Internal summaries never begin or record response presence sampling.
 
 `--embedded-mtp` enables upstream's embedded MTP through `glm_mtp`; it defaults
 to off and is distinct from Satyrn's tri-state `--mtp`. The programmatic option
-is `ds4py.open(..., mtp=False)`. Speculative decode is selected only when the
-native engine reports draft capacity above one and the speculative symbol is
-available. Logits hooks retain `PlainStep`. These configuration facts alone do
+is `ds4py.open(..., mtp=False)`. Speculative decode is selected only when MTP
+is explicitly enabled, the native engine reports draft capacity above one, and
+the speculative symbol is available. Logits hooks retain `PlainStep`. These configuration facts alone do
 not prove that a native call returned multiple tokens; use the live acceptance
 evidence for that claim.
 
