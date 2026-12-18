@@ -383,6 +383,8 @@ class Session:
     def set_think(self, mode: int) -> None:
         """Set think mode and re-resolve only defaults not explicitly overridden."""
         with self._history.edit():
+            if self._history.paused_stream is not None or self._history.paused_control is not None:
+                raise EngineError("cannot change think mode during a paused round")
             _reject_numeric_qwen4(mode, self._engine.info)
             normalized = self._worker.call(
                 lambda e, s: self._engine.native.think_mode_for_context(

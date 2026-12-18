@@ -87,6 +87,8 @@ def test_paused_round_rejects_step_changes(chat: bool) -> None:
         assert list(session.run_round(stop_sequences=[b"stop"]))[-1] == Stopped("stop_sequence")
         with pytest.raises(EngineError, match="paused round"):
             session.set_decode_step(None)
+        with pytest.raises(EngineError, match="paused round"):
+            session.set_think(ThinkMode.HIGH)
 
 
 def test_raw_stop_sequence_resume_uses_the_same_step() -> None:
