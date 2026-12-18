@@ -61,6 +61,7 @@ class EngineInfo:
     is_qwen4_35b: bool = False
     mtp_exact_sampling: bool = False
     has_speculative: bool = False
+    has_qwen4_sampling_defaults: bool = False
 
 
 def family_of(*, deepseek41: bool, glm: bool, qwen: bool, mellum: bool = False) -> str:

@@ -4,6 +4,7 @@ import struct
 import threading
 import zlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
 if TYPE_CHECKING:
@@ -209,7 +210,10 @@ class FakeEngine(_Handle):
 
     def info(self) -> EngineInfo:
         self._check()
-        return self._native._info
+        return replace(
+            self._native._info,
+            has_qwen4_sampling_defaults="ds4_apply_qwen4_sampling_defaults" not in self._native.absent,
+        )
 
     def tokenize(self, text: str, *, rendered: bool = False) -> list[int]:
         self._check()

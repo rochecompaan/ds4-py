@@ -141,7 +141,7 @@ class Engine:
 
     def _resolve_sampling(self) -> SamplingPolicy:
         overrides = self._sampling_overrides
-        if not self.info.is_qwen4_35b:
+        if not self.info.is_qwen4_35b or not self.info.has_qwen4_sampling_defaults:
             return SamplingPolicy.for_engine(
                 self.info,
                 temperature=overrides.temperature,

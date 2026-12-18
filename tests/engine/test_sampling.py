@@ -68,6 +68,14 @@ def test_qwen4_set_think_recomputes_only_unset_defaults() -> None:
         )
 
 
+def test_qwen4_sampling_falls_back_when_native_defaults_symbol_is_absent() -> None:
+    native = _qwen4_native()
+    native.absent.add("ds4_apply_qwen4_sampling_defaults")
+    with ds4py.open("f.gguf", native=native, think=ThinkMode.HIGH) as engine:
+        assert engine.info.has_qwen4_sampling_defaults is False
+        assert engine.sampling_defaults == SamplingPolicy.for_engine(engine.info)
+
+
 def test_qwen4_numeric_think_level_is_rejected() -> None:
     with pytest.raises(EngineError, match=r"numeric think levels.*DeepSeek V4.1"):
         ds4py.open("f.gguf", native=_qwen4_native(), think=THINK_LEVEL_BASE + 7)

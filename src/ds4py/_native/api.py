@@ -256,6 +256,7 @@ class NativeEngine(_Handle):
             is_qwen4_35b=get("is_qwen4_35b") if self._lib.has("ds4_engine_is_qwen4_35b") else False,
             mtp_exact_sampling=(get("mtp_exact_sampling") if self._lib.has("ds4_engine_mtp_exact_sampling") else False),
             has_speculative=self._lib.has("ds4_session_eval_speculative"),
+            has_qwen4_sampling_defaults=self._lib.has("ds4_apply_qwen4_sampling_defaults"),
         )
 
     def tokenize(self, text: str, *, rendered: bool = False) -> list[int]:
