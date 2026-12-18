@@ -452,6 +452,8 @@ class SpeculativeStep:
             if block.session.pos() > target:
                 block.session.rewind(target)
             if restart_token is not None and not self._replay_restart(block.session, restart_token, ctx.cancelled):
+                if block.session.pos() > block.start:
+                    block.session.rewind(block.start)
                 ctx.discard()
                 return False
         except BaseException as error:  # noqa: BLE001 - Rewind/replay failures leave the native prefix uncertain.

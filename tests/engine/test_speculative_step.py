@@ -522,6 +522,7 @@ def test_cancelled_restart_replay_is_recoverable_and_not_poisoned() -> None:
     reason, transcript, _ = exercise_restart(session, poisoned, session.cancel_event.is_set)
     assert reason == "interrupted"
     assert transcript.tokens == (5, 6)
+    assert session.pos() == 2
     assert poisoned == []
 
 
