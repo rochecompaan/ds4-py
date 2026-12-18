@@ -199,8 +199,12 @@ class PromptBuilder:
         """Render all results in the family's native tool-message form."""
         if self.family == "hermes":
             return self._hermes_tool_results(results)
-        separator = "\n" if self.engine.info.is_qwen4_35b else "\n\n"
-        return self._tool_message(prefix, separator.join(results))
+        if self.engine.info.is_qwen4_35b:
+            # The C agent adds a newline only to a body that lacks one; the
+            # native tool template then contributes its own final newline.
+            text = "".join(result if result.endswith("\n") else result + "\n" for result in results)
+            return self._tool_message(prefix, text)
+        return self._tool_message(prefix, "\n\n".join(results))
 
     def append_assistant_end(self) -> list[int]:
         """Return the family EOS delta (empty for GLM) through the worker."""

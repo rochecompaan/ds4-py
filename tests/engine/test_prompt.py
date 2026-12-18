@@ -58,10 +58,16 @@ def test_qwen4_35b_tool_result_uses_native_tool_role() -> None:
             ["Tool result 1 (read):\nfirst", "Tool result 2 (bash):\nsecond\nline"],
         )
         assert decode(engine, tokens) == (
-            "<|im_start|>tool\nTool result 1 (read):\nfirst\nTool result 2 (bash):\nsecond\nline\n<|im_end|>\n"
+            "<|im_start|>tool\nTool result 1 (read):\nfirst\nTool result 2 (bash):\nsecond\nline\n\n<|im_end|>\n"
         )
         assert SPECIAL_TOKENS["<tool_response>"] not in tokens
         assert SPECIAL_TOKENS["</tool_response>"] not in tokens
+
+
+def test_qwen4_35b_tool_result_preserves_existing_body_newline() -> None:
+    with fake_engine("qwen4-35b") as engine:
+        tokens = PromptBuilder(engine).tool_results([], ["first\n", "second"])
+        assert decode(engine, tokens) == "<|im_start|>tool\nfirst\nsecond\n\n<|im_end|>\n"
 
 
 def test_qwen4_35b_tool_payload_markers_stay_plain() -> None:
@@ -70,7 +76,7 @@ def test_qwen4_35b_tool_payload_markers_stay_plain() -> None:
         tokens = PromptBuilder(engine).tool_results([], [payload])
         assert contains(tokens, engine.tokenize(payload))
         assert tokens.count(SPECIAL_TOKENS["<|im_end|>"]) == 1
-        assert decode(engine, tokens) == f"<|im_start|>tool\n{payload}\n<|im_end|>\n"
+        assert decode(engine, tokens) == f"<|im_start|>tool\n{payload}\n\n<|im_end|>\n"
 
 
 @pytest.mark.parametrize(
