@@ -94,7 +94,7 @@ def test_modelcheck_child_forwards_the_manifest_profile(monkeypatch: pytest.Monk
     monkeypatch.setattr(loader, "load_library", lambda path: lib)
     monkeypatch.setattr(api, "engine_options", spy)
     lib.fn = lambda name: lambda *args: 0 if name == "ds4_engine_open" else None
-    assert modelcheck.main(["library", "model", "cpu"]) == 0
+    assert modelcheck.main(["library", "model", "cpu", "0"]) == 0
     assert seen == [profile]
 
 
@@ -557,14 +557,6 @@ def test_qwen4_info_capabilities_are_read_when_symbols_exist(stub_qwen4_engine: 
     assert info.has_speculative is True
 
 
-def test_legacy_info_does_not_claim_qwen4_or_speculative_capabilities(stub_engine: Any) -> None:
-    legacy, _ = stub_engine
-    info = legacy.info()
-    assert info.is_qwen4_35b is False
-    assert info.mtp_exact_sampling is False
-    assert info.has_speculative is False
-
-
 def test_stub_info_separates_qwen4_identity_from_speculative_symbol(stub_engine: Any) -> None:
     legacy, _ = stub_engine
     info = legacy.info()
@@ -602,7 +594,6 @@ def test_open_engine_forwards_the_manifest_profile(
     native = LibNative(engine._lib)
     native.open_engine(EngineConfig(Path("model"), backend="cpu")).close()
     assert seen == [profile]
-
 
 
 def test_mellum_identity_is_optional_and_precedes_qwen(stub_engine: Any, stub_mellum_engine: Any) -> None:

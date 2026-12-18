@@ -137,14 +137,6 @@ bool ds4_engine_is_mellum(ds4_engine *e) { (void)e; return true; }
 #ifdef STUB_QWEN4
 bool ds4_engine_is_qwen4_35b(ds4_engine *e) { (void)e; return true; }
 bool ds4_engine_mtp_exact_sampling(ds4_engine *e) { (void)e; return true; }
-int ds4_session_eval_speculative(ds4_session *s, int first_token, int max_tokens, int eos_token,
-                                 float temperature, int top_k, float top_p, float min_p,
-                                 uint64_t *rng, int *accepted, int accepted_cap, char *err, size_t errlen) {
-    (void)s; (void)first_token; (void)max_tokens; (void)eos_token; (void)temperature;
-    (void)top_k; (void)top_p; (void)min_p; (void)rng; (void)accepted; (void)accepted_cap;
-    (void)err; (void)errlen;
-    return 0;
-}
 #endif
 bool ds4_engine_has_vision(ds4_engine *e) { (void)e; return false; }
 int ds4_engine_routed_quant_bits(ds4_engine *e) { (void)e; return 4; }
