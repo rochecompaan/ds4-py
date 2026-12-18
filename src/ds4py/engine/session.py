@@ -311,7 +311,14 @@ class Session:
         with self._history.edit():
             old = self.id
             new = new_id or uuid4().hex
-            restored = restore() if restore is not None else None
+            try:
+                restored = restore() if restore is not None else None
+            except BaseException as error:
+                # The host has already committed its fork. Adopt the same
+                # identity and balance the lifecycle before surfacing the error.
+                self._lifecycle.set_id(new)
+                self._lifecycle.emit("forked", old=old, new=new, status="error", error=str(error))
+                raise
             self._lifecycle.emit("forked", old=old, new=new, **(restored or {}))
             self._lifecycle.set_id(new)
             return new

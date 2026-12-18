@@ -217,6 +217,43 @@ def test_invalid_hosted_fork_leaves_identity_records_and_native_state_unchanged(
             asyncio.run(runtime.close())
 
 
+def test_failed_truncated_hosted_fork_adopts_identity_and_relocates_stores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with fake_engine(script=scripted_rounds("first answer", "second answer")) as engine:
+        model = make_model(engine)
+        store = SessionStore(tmp_path / "home")
+        runtime = AgentRuntime(model, project_dir(tmp_path), store=store)
+
+        async def scenario() -> None:
+            await runtime.run("first")
+            await runtime.run("second")
+            messages = runtime.messages
+            prefix = messages[:2]
+            state = model.session.state("extension", lambda: {"retained": True})
+            original_step_store = runtime._holder().current
+
+            def reject_restore(_messages: Any) -> None:
+                raise RuntimeError("restore failed")
+
+            monkeypatch.setattr(runtime._context_owner, "restore_state", reject_restore)
+            with pytest.raises(RuntimeError, match="restore failed"):
+                await runtime.adopt_host_conversation("pax-truncated", prefix, reason="fork", fork_kind="truncated")
+
+            assert runtime.session_id == "pax-truncated"
+            assert runtime.messages == prefix
+            assert runtime._holder().current is not original_step_store
+            assert cast("Any", runtime._record).path == store.session_dir("pax-truncated") / "events.jsonl"
+            assert model.session.transcript.tokens == ()
+            assert model.binder.records() == ()
+            assert model.session.state("extension", dict) is state
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
 def test_two_prompts_and_a_tool_round_persist_exact_snapshots(tmp_path: Path) -> None:
     project = project_dir(tmp_path)
     store = SessionStore(tmp_path / "home")

@@ -503,3 +503,29 @@ def test_targeted_fork_retains_state_and_can_restore_without_closing_it() -> Non
         assert session.transcript.tokens == ()
         assert session._decode_step is decode_step
         assert session.state("extension", dict) is state
+
+
+def test_targeted_fork_restore_failure_adopts_identity_and_emits_an_error() -> None:
+    with fake_engine(script=reply(b"ok")) as engine:
+        session = engine.session()
+        session.append_tokens(engine.tokenize("hi"), "user")
+        state = session.state("extension", lambda: {"retained": True})
+        events: list[Any] = []
+        session.on_event(events.append, kinds={"forked"})
+        original_id = session.id
+
+        def reject_restore() -> None:
+            raise RuntimeError("restore failed")
+
+        with pytest.raises(RuntimeError, match="restore failed"):
+            session.fork("pax-truncated", restore=reject_restore)
+
+        assert session.id == "pax-truncated"
+        assert session.state("extension", dict) is state
+        assert len(events) == 1
+        assert events[0].payload == {
+            "old": original_id,
+            "new": "pax-truncated",
+            "status": "error",
+            "error": "restore failed",
+        }

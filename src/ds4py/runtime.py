@@ -944,12 +944,17 @@ class AgentRuntime:
                 self._notes.sync_from_segments(())
             return {"restore_path": "fresh"}
 
-        self._session.fork(conversation_id, restore=reset if fork_kind == "truncated" else None)
-        self._messages = host_messages
-        self._created_at = self._timestamp()
-        self._holder().relocate(self._step_store(conversation_id))
-        if self._record is not None:
-            self._record.relocate(session_dir / "events.jsonl")
+        try:
+            self._session.fork(conversation_id, restore=reset if fork_kind == "truncated" else None)
+        finally:
+            if self._session.id == conversation_id:
+                # A restore failure still adopts the host's committed identity.
+                # Keep native records and later steps under that same identity.
+                self._messages = host_messages
+                self._created_at = self._timestamp()
+                self._holder().relocate(self._step_store(conversation_id))
+                if self._record is not None:
+                    self._record.relocate(session_dir / "events.jsonl")
 
     async def _adopt_host_conversation(
         self,
