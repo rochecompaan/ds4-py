@@ -191,7 +191,7 @@ def _build_manifest(  # noqa: PLR0913, PLR0917 - Manifest construction mirrors t
         bindings={
             b.name: BindingRecord(
                 b.normalized,
-                profile_binding_required(abi_profile, b.name),
+                b.required or profile_binding_required(abi_profile, b.name),
                 b.source,
                 signatures[b.name].ok,
                 signatures[b.name].message,

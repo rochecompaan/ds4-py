@@ -29,6 +29,14 @@ def test_v2_requires_each_new_qwen4_symbol(
         manifest.validate(m, lib_sha256=manifest.file_sha256(lib), bindings=CORE_BINDINGS)
 
 
+def test_manifest_preserves_core_binding_requirements(
+    make_manifest: Any, tmp_path: Path, upstream_headers: Any
+) -> None:
+    _lib, m = make_manifest(tmp_path, upstream_headers)
+    assert m.bindings["ds4_engine_open"].required is True
+    assert m.bindings["ds4_session_eval_speculative"].required is True
+
+
 def test_matching_manifest_is_accepted(make_manifest: Any, tmp_path: Path, upstream_headers: Any) -> None:
     lib, m = make_manifest(tmp_path, upstream_headers)
     v = manifest.validate(m, lib_sha256=manifest.file_sha256(lib), bindings=CORE_BINDINGS)
