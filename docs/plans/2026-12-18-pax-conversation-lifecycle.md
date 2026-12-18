@@ -48,25 +48,25 @@
 - Produces: `ConversationChanged.reason: ConversationChangeReason` and `ConversationChanged.fork_kind: ConversationForkKind | None`.
 - Produces: upstream PR URL and a temporary-backport commit SHA for Task 3.
 
-- [ ] **Step 1: Create the fork and isolated upstream/backport worktrees**
+- [x] **Step 1: Create the fork and isolated upstream/backport worktrees**
 
 Fork as `rochecompaan/pydantic-ai`, clone it under `/home/roche/projects/satyrn/pydantic-ai`, and add the upstream remote. Create `feat/pax-conversation-lifecycle` from `upstream/main` in a sibling worktree. Create `pax-0.79-conversation-lifecycle` from upstream tag `v2.79.0` in a second sibling worktree. Run `make install` in the PR worktree and read `AGENTS.md`, `agent_docs/index.md`, `tests/AGENTS.md`, and `src/pydantic_ai_pax/AGENTS.md` in full.
 
-- [ ] **Step 2: Add failing operation-event tests**
+- [x] **Step 2: Add failing operation-event tests**
 
 In `tests/pax/test_sessions.py`, add `test_conversation_change_events_describe_operations`. Drive a real saved `Session` through first-save/title, empty full fork, non-empty truncated fork, clear, resume, and rename. Assert exact `(reason, fork_kind)` values, including `("fork", "full")` for an empty full fork and `("new", None)` for empty clear. Add `test_explicit_resume_with_unchanged_identity_still_publishes_resume` to prove that an explicit same-ID resume emits `reason="resume"` even when the ID/title tuple is unchanged. Extend the existing full/truncated fork assertions with the new fields.
 
-- [ ] **Step 3: Run the new tests and confirm RED**
+- [x] **Step 3: Run the new tests and confirm RED**
 
 Run: `uv run pytest tests/pax/test_sessions.py -q`
 
 Expected: failures because `ConversationChanged` has no `reason`/`fork_kind`, and same-identity resume is suppressed.
 
-- [ ] **Step 4: Implement typed metadata and explicit publication**
+- [x] **Step 4: Implement typed metadata and explicit publication**
 
 Add the two exported Literal aliases and event fields in `plugins/__init__.py`. Change `Session._publish()` to require keyword-only `reason` and optional `fork_kind`, populate all five call sites, and pass `fork_kind="full"` only when `message_count` retains the complete history. Suppress repeated title publication by ID/title, but always publish explicit new/resume/fork operations, including unchanged-identity operations. Update existing event-equality expectations and the plugin documentation.
 
-- [ ] **Step 5: Run focused upstream checks**
+- [x] **Step 5: Run focused upstream checks**
 
 Run:
 ```bash
@@ -78,19 +78,19 @@ PYRIGHT_PYTHON_IGNORE_WARNINGS=1 uv run pyright \
 
 Expected: tests and focused Pyright pass. Let pre-commit run its configured lint/format/complexity hooks on commit; fix only relevant failures.
 
-- [ ] **Step 6: Commit the clean upstream change**
+- [x] **Step 6: Commit the clean upstream change**
 
 Commit only the event, session, tests, and plugin documentation with `fix(pax): describe conversation change operations`.
 
-- [ ] **Step 7: Push the PR branch and open the upstream PR**
+- [x] **Step 7: Push the PR branch and open the upstream PR**
 
 Read and follow `.agents/skills/pushing-commits-to-the-repo/SKILL.md`, including its branch-context requirements. Push `feat/pax-conversation-lifecycle` to the fork. Open the PR against `pydantic/pydantic-ai:main` with title ``Add operation metadata to `ConversationChanged` ``, `Closes #18627`, a concise downstream explanation, and the exact focused checks. Check CI and address code/test failures; report separately if maintainer approval is required to start CI.
 
-- [ ] **Step 8: Backport the fix and pin compatible package metadata**
+- [x] **Step 8: Backport the fix and pin compatible package metadata**
 
 Cherry-pick the clean upstream commit onto `pax-0.79-conversation-lifecycle` and run `make install` in that worktree. In a separate backport-only commit, adjust only the dynamic-version settings in `src/pydantic_ai_pax/pyproject.toml` so distance from `v2.79.0` does not bump or suffix the Pax, Harness, or core versions. Build the Pax wheel and inspect `METADATA`: it must be `Version: 0.79.0`, require `pydantic-ai-harness==0.79.0` with its existing extras, and require `pydantic-ai-slim==2.79.0` with its existing extras. Re-run the two focused Pax test files. Do not cherry-pick this packaging commit into the PR branch.
 
-- [ ] **Step 9: Push the backport and record its immutable SHA**
+- [x] **Step 9: Push the backport and record its immutable SHA**
 
 Push `pax-0.79-conversation-lifecycle` to the fork. Record `git rev-parse HEAD` as `<pax-backport-sha>` for Task 3 and verify that `git ls-remote origin` returns the same SHA.
 
@@ -108,31 +108,31 @@ Push `pax-0.79-conversation-lifecycle` to the fork. Record `git rev-parse HEAD` 
 - Produces: `Session.fork(new_id: str | None = None, *, restore: Callable[[], Mapping[str, object] | None] | None = None) -> str`.
 - Produces: `AgentRuntime.adopt_host_conversation(conversation_id: str, messages: Sequence[ModelMessage], *, reason: HostConversationReason = "resume", fork_kind: HostForkKind | None = None) -> None`.
 
-- [ ] **Step 1: Establish the ds4-py baseline**
+- [x] **Step 1: Establish the ds4-py baseline**
 
 In `/home/roche/projects/satyrn/ds4-py/.worktrees/pax-conversation-lifecycle`, run `devenv shell`, then `uv sync --frozen --extra agent` and `uv run --frozen --extra agent pytest tests/engine/test_session.py tests/agent/test_runtime.py -q`. Record the clean baseline before edits.
 
-- [ ] **Step 2: Write failing native lifecycle tests**
+- [x] **Step 2: Write failing native lifecycle tests**
 
 Add engine coverage proving that a targeted fork retains transcript, decode step, and a value from `Session.state()`, and that an optional restore callback can replace native history without closing that state. Add runtime tests proving that `reason="title"` is a no-op, full fork retains native/session state and skips identity hooks, and truncated fork keeps only the supplied prefix while retaining session state. Add invalid full/equal-truncated/non-prefix cases asserting that identity, messages, record path, and state remain unchanged.
 
-- [ ] **Step 3: Run the focused tests and confirm RED**
+- [x] **Step 3: Run the focused tests and confirm RED**
 
 Run: `uv run --frozen --extra agent pytest tests/engine/test_session.py tests/agent/test_runtime.py -q`
 
 Expected: failures for the new signature and unimplemented retention behavior.
 
-- [ ] **Step 4: Implement targeted full/truncated native forks**
+- [x] **Step 4: Implement targeted full/truncated native forks**
 
 Extend `Session.fork()` without changing its no-argument behavior. Keep its existing event semantics and close no session-scoped state. In `AgentRuntime`, validate reason/fork-kind combinations before mutation. Title requires the current ID and performs no adoption activity. Full fork requires exact message equality. Truncated fork requires a proper prefix. Reuse the existing adoption activity slot and store relocation conventions, but never run reset-oriented identity hooks for title or fork. Reset native transcript/binder/context only for truncated fork.
 
-- [ ] **Step 5: Run the focused tests and confirm GREEN**
+- [x] **Step 5: Run the focused tests and confirm GREEN**
 
 Run: `uv run --frozen --extra agent pytest tests/engine/test_session.py tests/agent/test_runtime.py -q`
 
 Expected: all focused tests pass, including existing identity-hook coverage.
 
-- [ ] **Step 6: Commit the native primitive**
+- [x] **Step 6: Commit the native primitive**
 
 Commit the four files with `fix(agent): preserve state across hosted forks`.
 
@@ -149,31 +149,31 @@ Commit the four files with `fix(agent): preserve state across hosted forks`.
 - Consumes: Task 2's `reason` and `fork_kind` arguments.
 - Produces: a ds4-py commit SHA that Satyrn can pin after the branch is pushed.
 
-- [ ] **Step 1: Pin the exact backport and verify resolution**
+- [x] **Step 1: Pin the exact backport and verify resolution**
 
 Replace `pydantic-ai-pax==0.79.0` with a Git direct reference to `rochecompaan/pydantic-ai@<pax-backport-sha>` and `#subdirectory=src/pydantic_ai_pax`. Add a short comment naming the upstream PR and ds4-py#70. Run `uv lock`, then verify the lock selects the Git Pax source while Harness remains 0.79.0. Import `ConversationChanged` and assert its new fields at runtime.
 
-- [ ] **Step 2: Add a failing real-plugin retention test**
+- [x] **Step 2: Add a failing real-plugin retention test**
 
 In `test_pax_plugin.py`, drive the real `Session` and `DS4Plugin` through startup, first-save/title, empty full fork, non-empty full fork, truncated fork, clear, and resume. Seed a native `Session.state()` marker and decode policy before title/fork. Assert retention and identity-hook behavior for title/forks, retained-prefix messages for truncated fork, and reset/restore behavior for clear/resume. Assert empty full fork remains distinguishable from clear.
 
-- [ ] **Step 3: Run the real-plugin test and confirm RED**
+- [x] **Step 3: Run the real-plugin test and confirm RED**
 
 Run: `uv run --frozen --extra agent pytest tests/agent/test_pax_plugin.py -q`
 
 Expected: the new retention assertions fail because the plugin still sends every event through reset-oriented adoption.
 
-- [ ] **Step 4: Route the typed event reasons**
+- [x] **Step 4: Route the typed event reasons**
 
 In `DS4Plugin.on_conversation_changed()`, pass `event.reason` and `event.fork_kind` to `adopt_host_conversation()`. Keep `SessionStart` on its existing explicit resume/default adoption path. Use exhaustive typed handling for malformed reason/fork-kind combinations; do not add ID/message inference.
 
-- [ ] **Step 5: Run focused plugin/runtime checks**
+- [x] **Step 5: Run focused plugin/runtime checks**
 
 Run: `uv run --frozen --extra agent pytest tests/agent/test_pax_plugin.py tests/agent/test_pax_hosted.py tests/agent/test_runtime.py -q`
 
 Expected: all pass, including existing hosted new/resume/fork history behavior.
 
-- [ ] **Step 6: Run ds4-py's required gates and build**
+- [x] **Step 6: Run ds4-py's required gates and build**
 
 Run:
 ```bash
@@ -185,7 +185,7 @@ unzip -l dist/*.whl | grep -q 'ds4py/abi/Makefile.lib'
 
 Expected: static gate, portable suite, and package check pass. Do not interpret this as live native or PTY evidence.
 
-- [ ] **Step 7: Commit the ds4-py integration**
+- [x] **Step 7: Commit the ds4-py integration**
 
 Commit the source pin, lockfile, plugin routing, and tests with `fix(pax): honor conversation lifecycle reasons`.
 
@@ -202,7 +202,7 @@ Commit the source pin, lockfile, plugin routing, and tests with `fix(pax): honor
 - Consumes: Task 2's explicit title/full-fork arguments.
 - Produces: a verified Satyrn `feat/pax-ui` head ready for whole-branch review.
 
-- [ ] **Step 1: Add Satyrn's real-child regression before changing its dependency**
+- [x] **Step 1: Add Satyrn's real-child regression before changing its dependency**
 
 Extend `_PAX_SITE_CUSTOMIZE` so an opt-in lifecycle scenario runs the real contributed `/dflash`, `/mtp`, and `/think-budget` commands before `TurnStart`, seeds acceptance metrics, and records controller state. After the real turn ends, call the host conversation's actual `fork()` and record final state. Assert first title and full fork retain all controls and metrics. Leave `draft_tokens=7`, `builtin_mtp_draft_tokens=4`, `mtp_p_min=0.2`, `top_k=40`, `top_p=0.9`, and `min_p=0.2` as TOML-only values in the mixed project/CLI case. Add a minimal child case asserting DFlash `auto`, `draft_tokens=5`, think budget `5000/2.0`, MTP `auto`, `builtin_mtp_draft_tokens=3`, `mtp_p_min=1.0`, and unmerged sampling fields as `None`. Run the lifecycle scenario against the current dependency and confirm it fails; the configuration cases characterize existing resolution and may pass.
 
