@@ -128,6 +128,7 @@ def test_pax_ui_launches_installed_plugin_with_safe_isolated_settings(
             "0.1",
             "--presence-penalty",
             "1.25",
+            "--embedded-mtp",
         ]
     )
 
@@ -175,6 +176,7 @@ def test_pax_ui_launches_installed_plugin_with_safe_isolated_settings(
         "top_p": 0.8,
         "min_p": 0.1,
         "presence_penalty": 1.25,
+        "mtp": True,
         "tool_profile": "native",
         "read_only": True,
         "interactive": True,

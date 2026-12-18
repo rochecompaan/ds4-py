@@ -41,6 +41,7 @@ def inspect_model(lib: Path, config: EngineConfig, lock_file: Path) -> None:
             str(lib),
             str(config.model),
             config.backend,
+            str(int(config.mtp)),
         ],
         env={**os.environ, "DS4_LOCK_FILE": str(lock_file)},
         capture_output=True,
@@ -59,7 +60,7 @@ def main(argv: list[str]) -> int:
 
         lib = load_library(Path(argv[0]))
         options = engine_options(
-            EngineConfig(Path(argv[1]), backend=argv[2]),
+            EngineConfig(Path(argv[1]), backend=argv[2], mtp=argv[3] == "1"),
             inspect_only=True,
             profile=lib.manifest.abi_profile,
         )

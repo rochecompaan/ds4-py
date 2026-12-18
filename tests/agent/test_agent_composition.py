@@ -59,6 +59,7 @@ def test_default_open_runtime_maps_top_k(
     from ds4py import agent_cli
 
     captured = []
+    opened = []
 
     class Engine:
         info = SimpleNamespace(is_glm_dsa=False)
@@ -87,16 +88,37 @@ def test_default_open_runtime_maps_top_k(
         captured.append(sampling)
         return SimpleNamespace(session=session)
 
-    monkeypatch.setattr(ds4py, "open", lambda *args, **kwargs: Engine())
+    def open_fake(*args: Any, **kwargs: Any) -> Any:
+        opened.append(kwargs)
+        return Engine()
+
+    monkeypatch.setattr(ds4py, "open", open_fake)
     monkeypatch.setattr(model_module, "DS4Model", make_model)
     monkeypatch.setattr(runtime_module, "AgentRuntime", Runtime)
 
-    args = agent_cli.parser().parse_args([*argv, "--presence-penalty", "1.25"])
+    args = agent_cli.parser().parse_args([*argv, "--presence-penalty", "1.25", "--embedded-mtp"])
     with agent_cli.open_runtime(args, tmp_path):
         pass
 
     assert [policy.top_k for policy in captured] == [expected]
     assert [policy.presence_penalty for policy in captured] == [1.25]
+    assert [item["mtp"] for item in opened] == [True]
+
+
+def test_embedded_mtp_does_not_conflict_with_satyrn_mtp() -> None:
+    from ds4py import agent_cli
+    from ds4py.agent_composition import DefaultAgentExtension
+
+    class SatyrnOptions(DefaultAgentExtension):
+        program = "satyrn-agent"
+
+        @override
+        def configure_parser(self, parser: argparse.ArgumentParser) -> None:
+            parser.add_argument("--mtp", choices=("auto", "on", "off"))
+
+    args = agent_cli.parser(SatyrnOptions()).parse_args(["--embedded-mtp", "--mtp", "on"])
+    assert args.embedded_mtp is True
+    assert args.mtp == "on"
 
 
 def test_configured_session_exit_closes_wrapper() -> None:
@@ -282,7 +304,11 @@ def test_noninteractive_extension_receives_one_typed_options_value(
     assert extension.extension_configs == [extension.config]
     assert events[0] == ("resolve", "resolved", tmp_path)
     assert models[0].session is session
-    assert models[0].kwargs == {"sampling": sampling, "max_tokens": 123}
+    assert models[0].kwargs == {
+        "sampling": sampling,
+        "max_tokens": 123,
+        "sampling_provider": None,
+    }
     runtime = runtimes[0]
     assert runtime.project_dir == tmp_path
     assert runtime.kwargs == {

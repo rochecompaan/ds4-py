@@ -185,9 +185,10 @@ the native message renderer for compact assistant thinking and the native
 
 All results from one assistant tool-call block remain one grouped `tool`
 message. `MessageRenderer` routes Qwen4-35B through `PromptBuilder.tool_results`;
-each body starts `Tool result N (name):\n`, results join with one newline, and
-the native renderer supplies the final newline. Payload text and boundaries
-match the reviewed upstream C template. The old `"\n\n".join(results)`
+each body starts `Tool result N (name):\n`. The C agent adds one newline only
+to a body that lacks one, and the native renderer adds its own final newline.
+Payload text and boundaries match that exact sequence, including a body that
+already ends in a newline. The old `"\n\n".join(results)`
 boundary remains only on legacy paths. Literal role markers,
 `</think><|im_end|>`, newlines, and multiple results have exact token fixtures.
 Qwen3.8 keeps its `user + <tool_response>` token IDs; Hermes, GLM, and DSML

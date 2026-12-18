@@ -13,10 +13,16 @@ if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 from uuid import uuid4
 
-from ds4py._native import structs
 from ds4py._native.api import LibNative
 from ds4py._native.loader import load_library
-from ds4py._native.protocol import THINK_LEVEL_BASE, EngineConfig, EngineInfo, Native, ThinkMode
+from ds4py._native.protocol import (
+    THINK_LEVEL_BASE,
+    EngineConfig,
+    EngineInfo,
+    Native,
+    SamplingOptionsInput,
+    ThinkMode,
+)
 from ds4py.errors import EngineError
 from ds4py.store import SessionStore
 
@@ -72,6 +78,7 @@ def open(  # noqa: PLR0913 - Engine construction mirrors the public CLI options.
     threads: int = 0,
     mtp_path: str | Path | None = None,
     mtp_draft_tokens: int = 1,
+    mtp: bool = False,
     lib: str | Path | None = None,
     native: Native | None = None,
     cancel: threading.Event | None = None,
@@ -103,6 +110,7 @@ def open(  # noqa: PLR0913 - Engine construction mirrors the public CLI options.
         threads=threads,
         mtp_path=Path(mtp_path) if mtp_path is not None else None,
         mtp_draft_tokens=mtp_draft_tokens,
+        mtp=mtp,
     )
     worker = EngineWorker(native, config, cancel=cancel)
     try:
@@ -113,9 +121,8 @@ def open(  # noqa: PLR0913 - Engine construction mirrors the public CLI options.
             worker,
             config,
             think,
-            SamplingPolicy.for_engine(worker.info, seed=seed),
+            SamplingOverrides(seed=seed),
         )
-        engine.configure_sampling(seed=seed)
     except BaseException:
         worker.close()
         raise
@@ -130,16 +137,17 @@ class Engine:
         worker: EngineWorker,
         config: EngineConfig,
         think: int,
-        sampling_defaults: SamplingPolicy,
+        sampling_overrides: SamplingOverrides,
     ) -> None:
         self.native, self._worker = native, worker
         self.info, self.config, self.think = worker.info, config, think
-        self.sampling_defaults = sampling_defaults
-        self._sampling_overrides = SamplingOverrides(seed=sampling_defaults.seed)
+        self.sampling_defaults = SamplingPolicy(seed=sampling_overrides.seed)
+        self._sampling_overrides = sampling_overrides
         self._session: Session | None = None
         self._session_lock = threading.Lock()
+        self._refresh_sampling()
 
-    def _resolve_sampling(self) -> SamplingPolicy:
+    def _resolve_sampling(self, *, think: int | None = None) -> SamplingPolicy:
         overrides = self._sampling_overrides
         if not self.info.is_qwen4_35b or not self.info.has_qwen4_sampling_defaults:
             return SamplingPolicy.for_engine(
@@ -151,7 +159,7 @@ class Engine:
                 seed=overrides.seed,
                 presence_penalty=overrides.presence_penalty,
             )
-        options = structs.SamplingOptions(
+        options = SamplingOptionsInput(
             temperature=overrides.temperature or 0.0,
             top_p=overrides.top_p or 0.0,
             min_p=overrides.min_p or 0.0,
@@ -163,7 +171,9 @@ class Engine:
             top_k_set=overrides.top_k is not None,
             presence_penalty_set=overrides.presence_penalty is not None,
         )
-        self._worker.call(lambda e, s: e.apply_qwen4_sampling_defaults(self.think, options)).result()
+        options = self._worker.call(
+            lambda e, s: e.apply_qwen4_sampling_defaults(self.think if think is None else think, options)
+        ).result()
         return SamplingPolicy(
             temperature=options.temperature,
             top_p=options.top_p,
@@ -187,7 +197,9 @@ class Engine:
         presence_penalty: float | None = None,
         seed: int | None = None,
     ) -> SamplingPolicy:
-        """Resolve explicit overrides against the current native think mode."""
+        """Replace sampling overrides; a seed change requires an unopened session."""
+        if seed is not None and seed != self._sampling_overrides.seed and self._session is not None:
+            raise EngineError("seed must be configured before creating the session")
         self._sampling_overrides = SamplingOverrides(
             temperature=temperature,
             top_p=top_p,
@@ -395,8 +407,9 @@ class Session:
                     self._engine.config.ctx,
                 )
             ).result()
+            resolved = self._engine._resolve_sampling(think=normalized)
             self._engine.think = normalized
-            self._engine._refresh_sampling()
+            self._engine.sampling_defaults = resolved
 
     def set_decode_step(self, step: DecodeStep | None) -> None:
         """Install the decode step between rounds; ``None`` restores the default."""
@@ -600,10 +613,11 @@ class Session:
         chat_ops.append_prefix(self, turns)
 
     def append_tool_results(self, results: Iterable[str]) -> Segment:
-        """Append results as the family-native tool message in initialized chat.
+        """Append one grouped tool message using the active family's native template.
 
-        Between rounds only; closes a paused assistant before appending. Worker
-        rendering uses the family's grouping, delimiter escaping, and newlines.
+        Between rounds only; closes a paused assistant before appending. Legacy
+        paths retain their escaping and separators. Qwen4-35B uses the native
+        tool role with C-compatible body and final newlines.
         """
         self._require_idle_before_chat()
         return chat_ops.append_tool_results(self, results)

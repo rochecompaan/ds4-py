@@ -67,6 +67,7 @@ class EngineOpenOptions:
     min_p: float | None
     tool_profile: ToolProfile = "auto"
     presence_penalty: float | None = None
+    mtp: bool = False
 
 
 @dataclass(frozen=True)
@@ -76,6 +77,7 @@ class ConfiguredSession:
     session: Session
     sampling: SamplingPolicy
     close: Callable[[], None]
+    sampling_provider: Callable[[], SamplingPolicy] | None = None
 
     def __enter__(self) -> Self:
         return self
@@ -140,9 +142,9 @@ class DefaultAgentExtension:
                     seed=options.seed,
                     threads=options.threads,
                     lib=options.lib,
+                    mtp=options.mtp,
                 )
             )
-            session = engine.session()
             sampling = engine.configure_sampling(
                 temperature=options.temperature,
                 top_k=options.top_k,
@@ -151,7 +153,13 @@ class DefaultAgentExtension:
                 presence_penalty=options.presence_penalty,
                 seed=options.seed,
             )
-            return ConfiguredSession(session=session, sampling=sampling, close=stack.pop_all().close)
+            session = engine.session()
+            return ConfiguredSession(
+                session=session,
+                sampling=sampling,
+                close=stack.pop_all().close,
+                sampling_provider=lambda: engine.sampling_defaults,
+            )
 
     def configure_commands(
         self,
@@ -213,15 +221,12 @@ def compose_runtime(  # noqa: PLR0913 - Runtime composition mirrors the public r
     stack = ExitStack()
     try:
         configured = stack.enter_context(extension.open_session(options, Path(project_dir), extension_config))
-        if isinstance(extension, DefaultAgentExtension):
-            model = DS4Model(
-                configured.session,
-                sampling=configured.sampling,
-                max_tokens=options.tokens,
-                follow_engine_sampling=True,
-            )
-        else:
-            model = DS4Model(configured.session, sampling=configured.sampling, max_tokens=options.tokens)
+        model = DS4Model(
+            configured.session,
+            sampling=configured.sampling,
+            max_tokens=options.tokens,
+            sampling_provider=configured.sampling_provider,
+        )
         runtime = AgentRuntime(
             model,
             project_dir,

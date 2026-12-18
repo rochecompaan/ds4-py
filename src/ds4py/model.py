@@ -63,7 +63,7 @@ from ds4py.message_metadata import DS4_KEY, DS4_REQUEST_SYNC_COUNT, DS4_SOURCE
 from ds4py.reserve_settlement import ReserveSettlement
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Sequence
+    from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Sequence
 
     from pydantic_ai.messages import (
         FinishReason,
@@ -142,13 +142,13 @@ class DS4Model(Model):
         max_tokens: int = 50_000,
         stop_sequences: Sequence[bytes] = (),
         note_provider: DS4SystemNotes | None = None,
-        follow_engine_sampling: bool = False,
+        sampling_provider: Callable[[], SamplingPolicy] | None = None,
     ) -> None:
         super().__init__()
         self.session = session
         self.binder = binder or MessageBinder(session)
         self.sampling = sampling
-        self._follow_engine_sampling = follow_engine_sampling
+        self._sampling_provider = sampling_provider
         self.max_tokens = max_tokens
         self.stop_sequences = stop_sequences
         if note_provider is not None:
@@ -202,7 +202,7 @@ class DS4Model(Model):
         settings: ModelSettings | None,
     ) -> tuple[SamplingPolicy, int, tuple[bytes, ...]]:
         settings = settings or {}
-        base = self.session.engine.sampling_defaults if self._follow_engine_sampling else self.sampling
+        base = self._sampling_provider() if self._sampling_provider is not None else self.sampling
         policy = SamplingPolicy(
             temperature=_finite(settings.get("temperature", base.temperature), "temperature"),
             top_p=_finite(settings.get("top_p", base.top_p), "top_p"),

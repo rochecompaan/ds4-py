@@ -14,6 +14,7 @@ class Binding:
     prototype: str
     required: bool = True
     source: str = "core"
+    opaque_options: bool = False
 
     def __post_init__(self) -> None:
         parsed = parse_prototype(self.prototype)
@@ -31,6 +32,7 @@ CORE_BINDINGS: tuple[Binding, ...] = (
     Binding(
         "ds4_engine_open",
         "int ds4_engine_open(ds4_engine **out, const ds4_engine_options *opt)",
+        opaque_options=True,
     ),
     Binding("ds4_engine_close", "void ds4_engine_close(ds4_engine *e)"),
     Binding("ds4_engine_model_name", "const char *ds4_engine_model_name(ds4_engine *e)"),

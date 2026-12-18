@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, cast, override
+from typing import TYPE_CHECKING, Any, cast, override
 
 import pytest
 from fake_steps import FakeMultiTokenStep
@@ -113,6 +113,13 @@ def make_context(
     session.eval(7)
     assert ctx.commit(7) is Verdict.CONTINUE
     return ctx, session, job, events, seen
+
+
+def test_remaining_budget_is_public_and_read_only() -> None:
+    ctx, _, _, _, _ = make_context(False, limit=3)
+    assert ctx.remaining == 2
+    with pytest.raises(AttributeError):
+        cast("Any", ctx).remaining = 1
 
 
 @pytest.mark.parametrize("chat", [False, True], ids=["raw", "chat"])

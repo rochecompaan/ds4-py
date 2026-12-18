@@ -21,7 +21,14 @@ from ds4py._native.typemap import TYPE_MAP_VERSION
 from ds4py.errors import AbiMismatch, BuildError
 
 from . import probe
-from .manifest import BindingRecord, Manifest, file_sha256, manifest_path, profile_binding_required, validate
+from .manifest import (
+    BindingRecord,
+    Manifest,
+    file_sha256,
+    manifest_path,
+    profile_binding_required,
+    validate,
+)
 from .shaders import copy_metal_sources, metal_source_env
 
 
@@ -249,6 +256,8 @@ def build_library(  # noqa: PLR0913 - Build options mirror the public CLI.
                     log,
                     metal_sources,
                 )
+            except AbiMismatch as exc:
+                raise BuildError(str(exc)) from exc
             except subprocess.CalledProcessError as exc:
                 raise BuildError(f"layout probe failed: {exc.stderr}") from exc
             return install(farm / LIB_NAME, manifest, out_dir, metal_root=metal_root)

@@ -73,7 +73,7 @@ class Library:
             except AttributeError as exc:
                 raise AbiMismatch(f"{binding.name}: symbol missing from {path}." + _REBUILD) from exc
             fn.restype, fn.argtypes = ctypes_signature(parse_prototype(binding.prototype))
-            if binding.name == "ds4_engine_open":
+            if binding.opaque_options:
                 # The manifest profile owns the concrete options allocation.
                 fn.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
             self._functions[binding.name] = fn

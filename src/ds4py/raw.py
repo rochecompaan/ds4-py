@@ -147,6 +147,7 @@ def command(args: argparse.Namespace) -> int:
         seed=args.seed,
         threads=args.threads,
         lib=args.lib,
+        mtp=args.embedded_mtp,
     ) as engine:
         sampling = engine.configure_sampling(
             temperature=args.temp,

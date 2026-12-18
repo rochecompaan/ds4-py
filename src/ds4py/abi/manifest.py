@@ -6,7 +6,7 @@ import os
 import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -46,6 +46,21 @@ class BindingRecord:
     message: str = ""
 
 
+def _validate_live_checks(records: object) -> None:
+    if not isinstance(records, dict):
+        raise TypeError("manifest live_checks must be an object")
+    for name, record in records.items():
+        if not isinstance(record, dict):
+            raise TypeError(f"manifest live check {name} requires boolean ok and string message")
+        checked = cast("dict[str, object]", record)
+        if (
+            "ok" not in checked
+            or type(checked["ok"]) is not bool
+            or ("message" in checked and not isinstance(checked["message"], str))
+        ):
+            raise TypeError(f"manifest live check {name} requires boolean ok and string message")
+
+
 @dataclass
 class Manifest:
     type_map_version: int
@@ -65,12 +80,25 @@ class Manifest:
     @classmethod
     def read(cls, path: Path) -> Manifest:
         data = json.loads(path.read_text())
-        if isinstance(data, dict) and "abi_profile" not in data:
+        if not isinstance(data, dict):
+            raise TypeError("manifest must be a JSON object")
+        if "abi_profile" not in data:
             raise ValueError("manifest abi_profile is missing; rebuild with `ds4py build`")
-        if isinstance(data, dict) and (
-            not isinstance(data["abi_profile"], str) or data["abi_profile"] not in PROFILE_STRUCTS
-        ):
+        if not isinstance(data["abi_profile"], str) or data["abi_profile"] not in PROFILE_STRUCTS:
             raise ValueError(f"unknown manifest abi_profile {data['abi_profile']!r}")
+        for section in ("headers", "bindings", "layouts", "metal_sources"):
+            if not isinstance(data.get(section, {}), dict):
+                raise TypeError(f"manifest {section} must be an object")
+        for section in ("headers", "metal_sources"):
+            for name, value in data.get(section, {}).items():
+                if not isinstance(name, str) or not isinstance(value, str):
+                    raise TypeError(f"manifest {section} entries must map strings to strings")
+        if data.get("source_commit") is not None and not isinstance(data["source_commit"], str):
+            raise TypeError("manifest source_commit must be a string or null")
+        for name, layout in data["layouts"].items():
+            if not isinstance(layout, dict) or not isinstance(layout.get("fields"), dict):
+                raise TypeError(f"manifest layout fields must be an object for {name}")
+        _validate_live_checks(data.get("live_checks", {}))
         data["bindings"] = {name: BindingRecord(**record) for name, record in data["bindings"].items()}
         data["layouts"] = {name: StructLayout(**layout) for name, layout in data["layouts"].items()}
         return cls(**data)
@@ -101,7 +129,7 @@ class Validation:
 
 
 def profile_binding_required(profile: str, name: str) -> bool:
-    """Return one binding's requirement under the selected ABI profile."""
+    """Return the profile's effective requirement for one binding."""
     if profile not in PROFILE_REQUIRED_BINDINGS:
         raise AbiMismatch(f"unknown abi_profile {profile!r}." + _REBUILD)
     return name in PROFILE_REQUIRED_BINDINGS[profile]

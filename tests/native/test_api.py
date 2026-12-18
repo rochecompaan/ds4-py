@@ -1,9 +1,11 @@
+import ctypes
 import fcntl
 import hashlib
 import os
 import re
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Never, cast
 
 import pytest
@@ -20,6 +22,7 @@ from ds4py._native.loader import load_library
 from ds4py._native.modelcheck import NATIVE_REFUSED, PYTHON_ERROR, exit_error
 from ds4py._native.protocol import EngineConfig, ThinkMode, family_of
 from ds4py._native.structs import ABI_PROFILE_V1, ABI_PROFILE_V2, EngineOptions, LegacyEngineOptions
+from ds4py.engine.sampling import SamplingPolicy
 from ds4py.errors import (
     AbiMismatch,
     EmptyPromptError,
@@ -91,7 +94,7 @@ def test_modelcheck_child_forwards_the_manifest_profile(monkeypatch: pytest.Monk
     monkeypatch.setattr(loader, "load_library", lambda path: lib)
     monkeypatch.setattr(api, "engine_options", spy)
     lib.fn = lambda name: lambda *args: 0 if name == "ds4_engine_open" else None
-    assert modelcheck.main(["library", "model", "cpu"]) == 0
+    assert modelcheck.main(["library", "model", "cpu", "0"]) == 0
     assert seen == [profile]
 
 
@@ -109,7 +112,10 @@ def test_engine_options_requires_an_explicit_profile() -> None:
 
 
 def test_engine_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    o = engine_options(EngineConfig(Path("/m.gguf"), ctx=4096, backend="rocm", threads=3), profile=ABI_PROFILE_V2)
+    o = engine_options(
+        EngineConfig(Path("/m.gguf"), ctx=4096, backend="rocm", threads=3),
+        profile="ds4-v2-qwen4",
+    )
     assert (
         o.model_path,
         o.backend,
@@ -124,25 +130,62 @@ def test_engine_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
         3,
     )
     assert (o.mtp_draft_tokens, o.mtp_margin, o.inspect_only) == (1, 3.0, False)
-    assert engine_options(EngineConfig(Path("/m.gguf")), inspect_only=True, profile=ABI_PROFILE_V2).inspect_only
+    assert engine_options(EngineConfig(Path("/m.gguf")), profile="ds4-v2-qwen4", inspect_only=True).inspect_only
     monkeypatch.chdir(tmp_path)
     assert EngineConfig(Path("m.gguf")).model == Path.cwd() / "m.gguf"  # absolute on the caller's thread
     with pytest.raises(ValueError, match="vulkan"):
-        engine_options(EngineConfig(Path("/m"), backend="vulkan"), profile=ABI_PROFILE_V2)
+        engine_options(EngineConfig(Path("/m"), backend="vulkan"), profile="ds4-v2-qwen4")
+
+
+def test_engine_options_embedded_mtp_defaults_off() -> None:
+    config = EngineConfig(Path("/model.gguf"))
+    assert engine_options(config, profile="ds4-v2-qwen4").glm_mtp is False
+    assert engine_options(config, profile="ds4-v1").glm_mtp is False
+    assert engine_options(EngineConfig(Path("/model.gguf"), mtp=True), profile="ds4-v2-qwen4").glm_mtp is True
 
 
 def test_engine_options_mtp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     config = EngineConfig(Path("model.gguf"), mtp_path=Path("drafter.gguf"))
     assert config.mtp_path == tmp_path / "drafter.gguf"  # absolute on the caller's thread
-    assert engine_options(config, profile=ABI_PROFILE_V2).mtp_path == os.fsencode(tmp_path / "drafter.gguf")
-    assert engine_options(EngineConfig(Path("model.gguf")), profile=ABI_PROFILE_V2).mtp_path is None
+    assert engine_options(config, profile="ds4-v2-qwen4").mtp_path == os.fsencode(tmp_path / "drafter.gguf")
+    assert engine_options(EngineConfig(Path("model.gguf")), profile="ds4-v2-qwen4").mtp_path is None
 
 
 @pytest.mark.parametrize("draft_tokens", [0, 1, 7])
 def test_engine_options_mtp_draft_tokens(draft_tokens: int) -> None:
     config = EngineConfig(Path("/model.gguf"), mtp_draft_tokens=draft_tokens)
-    assert engine_options(config, profile=ABI_PROFILE_V2).mtp_draft_tokens == draft_tokens
+    assert engine_options(config, profile="ds4-v2-qwen4").mtp_draft_tokens == draft_tokens
+
+
+def test_native_eval_speculative_uses_exact_native_contract(stub_engine: Any) -> None:
+    engine, handle = stub_engine
+    session = engine.create_session(64)
+    session.sync([5, 6])
+    rng = ctypes.c_uint64(9)
+    policy = SamplingPolicy(temperature=0.5, top_k=7, top_p=0.75, min_p=0.25)
+    assert session.eval_speculative(7, 3, 0, policy, rng) == [7, 8, 9]
+    handle.stub_speculative_call.restype = ctypes.c_char_p
+    assert handle.stub_speculative_call() == b"7,3,0,0.50,7,0.75,0.25,9,17"
+    handle.stub_speculative_status(-1)
+    with pytest.raises(EngineError, match="speculative rejected"):
+        session.eval_speculative(7, 3, 0, policy, rng)
+    handle.stub_speculative_status(0)
+    assert session.eval_speculative(7, 3, 0, policy, rng) == []
+
+
+def test_modelcheck_forwards_embedded_mtp(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ds4py._native import modelcheck
+
+    seen = []
+
+    def run(command: list[str], **kwargs: Any) -> Any:
+        seen.append(command)
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(modelcheck.subprocess, "run", run)
+    modelcheck.inspect_model(Path("libds4.so"), EngineConfig(Path("m.gguf"), mtp=True), Path("lock"))
+    assert seen[0][-1] == "1"
 
 
 def test_mtp_path_lifetime(stub_engine: Any, tmp_path: Path) -> None:
@@ -152,7 +195,8 @@ def test_mtp_path_lifetime(stub_engine: Any, tmp_path: Path) -> None:
 
     engine, _ = stub_engine
     options = engine_options(
-        EngineConfig(tmp_path / "model.gguf", mtp_path=tmp_path / "drafter.gguf"), profile=ABI_PROFILE_V2
+        EngineConfig(tmp_path / "model.gguf", mtp_path=tmp_path / "drafter.gguf"),
+        profile="ds4-v2-qwen4",
     )
     opened = NativeEngine(engine._lib, 0x1234, options, InstanceLock.acquire(tmp_path / "mtp.lock"))
     encoded_path = os.fsencode(tmp_path / "drafter.gguf")
@@ -513,12 +557,12 @@ def test_qwen4_info_capabilities_are_read_when_symbols_exist(stub_qwen4_engine: 
     assert info.has_speculative is True
 
 
-def test_legacy_info_does_not_claim_qwen4_or_speculative_capabilities(stub_engine: Any) -> None:
+def test_stub_info_separates_qwen4_identity_from_speculative_symbol(stub_engine: Any) -> None:
     legacy, _ = stub_engine
     info = legacy.info()
     assert info.is_qwen4_35b is False
     assert info.mtp_exact_sampling is False
-    assert info.has_speculative is False
+    assert info.has_speculative is True
 
 
 @pytest.mark.parametrize("profile", [ABI_PROFILE_V1, ABI_PROFILE_V2])

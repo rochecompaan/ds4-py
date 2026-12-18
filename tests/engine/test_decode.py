@@ -5,6 +5,7 @@ from typing import Any, cast
 
 import pytest
 
+import ds4py
 from ds4py._native.fake import FAKE_EOS, FakeNative, reply
 from ds4py._native.protocol import EngineConfig
 from ds4py.engine.decode import PlainStep, generate
@@ -39,6 +40,33 @@ def gen(w: Any, prompt: Any, max_tokens: Any = 50, transcript: Any = None) -> An
 
 def tok(c: Any) -> Token:
     return Token(ord(c) + 1, c.encode())
+
+
+def test_legacy_resume_rejects_nonzero_presence_without_native_support() -> None:
+    native = FakeNative(
+        script=stop_then_next,
+        absent={
+            "ds4_apply_qwen4_sampling_defaults",
+            "ds4_session_begin_sampling",
+            "ds4_session_note_output",
+        },
+    )
+    with ds4py.open("f.gguf", native=native) as engine:
+        session = engine.session()
+        session.append_tokens([5, 6], "user")
+        assert list(session.run_round(stop_sequences=[b"stop"]))[-1] == Stopped("stop_sequence")
+        with pytest.raises(EngineError, match=r"presence penalty.*not supported"):
+            list(
+                session.run_round(
+                    stop_sequences=[b"stop"],
+                    sampling=SamplingPolicy(presence_penalty=1.5),
+                )
+            )
+
+
+def stop_then_next(prompt: Any, generated: Any) -> int:
+    source = b"stop" if not any(bytes(prompt[i : i + 4]) == b"stop" for i in range(len(prompt) - 3)) else b"x"
+    return source[len(generated)] + 1 if len(generated) < len(source) else FAKE_EOS
 
 
 def test_stop_token_is_neither_kept_nor_evaluated() -> None:
@@ -124,6 +152,9 @@ def test_sampling_needs_a_valid_state() -> None:
 
 
 class StubEngine:
+    def info(self) -> Any:
+        return FakeNative()._info
+
     def is_stop(self, token: Any) -> Any:
         return token == 0
 

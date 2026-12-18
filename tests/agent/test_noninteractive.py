@@ -399,13 +399,12 @@ def test_agent_cli_maps_engine_sampling_policy_history_and_workspace(
         "seed": 1,
         "threads": 2,
         "lib": tmp_path / "libds4.dylib",
+        "mtp": False,
     }
     made = next(item for item in created if item.kind == "model").model
-    assert made.kwargs == {
-        "sampling": SamplingPolicy(temperature=0.0, top_k=0, top_p=0.8, min_p=0.0, seed=1),
-        "max_tokens": 123,
-        "follow_engine_sampling": True,
-    }
+    assert made.kwargs["sampling"] == SamplingPolicy(temperature=0.0, top_k=0, top_p=0.8, min_p=0.0, seed=1)
+    assert made.kwargs["max_tokens"] == 123
+    assert made.kwargs["sampling_provider"]() == made.kwargs["sampling"]
     runtime = next(item for item in created if isinstance(item, Runtime))
     assert runtime.kwargs == {
         "store": None,
