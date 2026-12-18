@@ -17,12 +17,11 @@ if TYPE_CHECKING:
 
 from ds4py._native.bindings import Binding, all_bindings
 from ds4py._native.loader import LIB_NAME
-from ds4py._native.structs import PROFILE_REQUIRED_BINDINGS
 from ds4py._native.typemap import TYPE_MAP_VERSION
 from ds4py.errors import AbiMismatch, BuildError
 
 from . import probe
-from .manifest import BindingRecord, Manifest, file_sha256, manifest_path, validate
+from .manifest import BindingRecord, Manifest, file_sha256, manifest_path, profile_binding_required, validate
 from .shaders import copy_metal_sources, metal_source_env
 
 
@@ -192,7 +191,7 @@ def _build_manifest(  # noqa: PLR0913, PLR0917 - Manifest construction mirrors t
         bindings={
             b.name: BindingRecord(
                 b.normalized,
-                b.required or b.name in PROFILE_REQUIRED_BINDINGS[abi_profile],
+                profile_binding_required(abi_profile, b.name),
                 b.source,
                 signatures[b.name].ok,
                 signatures[b.name].message,

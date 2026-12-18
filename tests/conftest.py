@@ -93,7 +93,7 @@ def make_manifest(
     from ds4py._native.loader import LIB_NAME
     from ds4py._native.typemap import TYPE_MAP_VERSION
     from ds4py.abi import probe
-    from ds4py.abi.manifest import BindingRecord, Manifest, file_sha256
+    from ds4py.abi.manifest import BindingRecord, Manifest, file_sha256, profile_binding_required
 
     def make(
         where: Path,
@@ -111,7 +111,6 @@ def make_manifest(
             )
         signatures, (abi_profile, layouts) = probed[key]
         hashes = probe.header_hashes(headers_dir)
-        from ds4py._native.structs import PROFILE_REQUIRED_BINDINGS
 
         return lib, Manifest(
             type_map_version=TYPE_MAP_VERSION,
@@ -126,7 +125,7 @@ def make_manifest(
             bindings={
                 b.name: BindingRecord(
                     b.normalized,
-                    b.required or b.name in PROFILE_REQUIRED_BINDINGS[abi_profile],
+                    profile_binding_required(abi_profile, b.name),
                     b.source,
                     signatures[b.name].ok,
                     signatures[b.name].message,

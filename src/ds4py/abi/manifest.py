@@ -96,9 +96,16 @@ class Validation:
     warnings: tuple[str, ...]
 
 
+def profile_binding_required(profile: str, name: str) -> bool:
+    """Return one binding's requirement under the selected ABI profile."""
+    if profile not in PROFILE_REQUIRED_BINDINGS:
+        raise AbiMismatch(f"unknown abi_profile {profile!r}." + _REBUILD)
+    return name in PROFILE_REQUIRED_BINDINGS[profile]
+
+
 def binding_required(m: Manifest, name: str) -> bool:
     """Return effective requiredness, including requirements added by a profile."""
-    return m.bindings[name].required or name in PROFILE_REQUIRED_BINDINGS[m.abi_profile]
+    return m.bindings[name].required or profile_binding_required(m.abi_profile, name)
 
 
 def _expected_layouts(m: Manifest) -> dict[str, StructLayout]:
