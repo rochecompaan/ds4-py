@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
 _EVENTS_ENV = "DS4_TEST_PAX_EXTENSION_EVENTS"
 _RECORD_CLOSE_ENV = "DS4_TEST_PAX_EXTENSION_RECORD_CLOSE"
+_RECORD_CONTRIBUTIONS_ENV = "DS4_TEST_PAX_EXTENSION_RECORD_CONTRIBUTIONS"
 
 
 class DownstreamExtension(DefaultAgentExtension):
@@ -99,7 +100,7 @@ class DownstreamExtension(DefaultAgentExtension):
         def downstream_status() -> str:
             return "downstream ready"
 
-        return PaxContributions(
+        contributions = PaxContributions(
             commands=[
                 Command(
                     name=command_name,
@@ -109,6 +110,15 @@ class DownstreamExtension(DefaultAgentExtension):
             ],
             status_segments=(downstream_status,),
         )
+        if os.environ.get(_RECORD_CONTRIBUTIONS_ENV) is not None:
+            self._record(
+                "contributions",
+                extension_config=config,
+                session_id=self._session_id(),
+                commands=[command.name for command in contributions.commands],
+                status_segments=len(contributions.status_segments),
+            )
+        return contributions
 
     @override
     def before_identity_change(self) -> None:

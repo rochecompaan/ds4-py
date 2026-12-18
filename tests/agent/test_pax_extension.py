@@ -2,10 +2,15 @@
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic_ai_pax.config.settings_store import SettingsStore
 from pydantic_ai_pax.plugins import SessionEnd, SessionStart
 from test_pax_plugin import _completed_turn, _install_fake_engine, _load_plugin, _session_and_host
 from test_runtime import dump, fake_engine, project_dir, scripted_rounds
@@ -15,8 +20,106 @@ from ds4py.engine.sampling import SamplingPolicy
 from ds4py.errors import Ds4pyError
 from ds4py.pax_plugin import DS4Settings
 from ds4py.runtime import AgentRuntime
+from tests.pax_pty_support import running_terminal
 
 FACTORY = "pax_extension_support:DownstreamExtension"
+_DRIVER = Path(__file__).with_name("pax_extension_driver.py")
+_AGENT_TESTS = Path(__file__).parent
+_FAKE_NATIVE = r"""
+import json
+import os
+from dataclasses import replace
+
+rounds = json.loads(os.environ.get("DS4_TEST_PAX_FAKE_ROUNDS", "[]"))
+if rounds:
+    import ds4py
+    from ds4py import ThinkMode
+    from ds4py._native.fake import FAKE_EOS, FakeNative
+    from ds4py._native.fake_chat import tokenize_rendered
+
+    real_open = ds4py.open
+    sequences = [tuple(tokenize_rendered(text)) for text in rounds]
+    state = {"round": -1}
+
+    def next_token(prompt, generated):
+        if not generated:
+            state["round"] += 1
+        sequence = sequences[min(state["round"], len(sequences) - 1)]
+        return sequence[len(generated)] if len(generated) < len(sequence) else FAKE_EOS
+
+    def open_fake(model, *, ctx=65536, seed=None, **_kwargs):
+        info = replace(
+            FakeNative()._info,
+            name="fake-ds4",
+            model_id=7,
+            family="qwen",
+            is_deepseek41=False,
+            is_glm_dsa=False,
+            is_qwen4=True,
+        )
+        return real_open(
+            model,
+            ctx=ctx,
+            think=ThinkMode.NONE,
+            seed=seed,
+            native=FakeNative(info=info, script=next_token),
+        )
+
+    ds4py.open = open_fake
+"""
+
+
+def _write_fake_native(directory: Path) -> Path:
+    directory.mkdir()
+    (directory / "sitecustomize.py").write_text(_FAKE_NATIVE, encoding="utf-8")
+    return directory
+
+
+def _trust_workspace(home: Path, project: Path) -> None:
+    SettingsStore(home / "config" / "pydantic-ai-pax" / "config.db").set_workspace_trust(project, trusted=True)
+
+
+def _process_env(
+    tmp_path: Path,
+    home: Path,
+    fake_modules: Path,
+    events: Path,
+    rounds: list[str],
+) -> dict[str, str]:
+    env = os.environ.copy()
+    pythonpath = [str(fake_modules), str(_AGENT_TESTS)]
+    existing = env.get("PYTHONPATH")
+    if existing is not None and existing != "":
+        pythonpath.append(existing)
+    env.update(
+        {
+            "DS4_PAX_HOME": str(home),
+            "DS4_TEST_PAX_EXTENSION_EVENTS": str(events),
+            "DS4_TEST_PAX_EXTENSION_RECORD_CONTRIBUTIONS": "1",
+            "DS4_TEST_PAX_FAKE_ROUNDS": json.dumps(rounds),
+            "HOME": str(tmp_path),
+            "PYTHONPATH": os.pathsep.join(pythonpath),
+            "PYTHONUNBUFFERED": "1",
+            "XDG_CONFIG_HOME": str(home / "config"),
+            "XDG_STATE_HOME": str(home / "state"),
+        }
+    )
+    return env
+
+
+def _identity_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [event for event in events if event["event"] in {"before-identity", "after-identity"}]
+
+
+def _wait_identity_events(path: Path, *, minimum: int, timeout: float = 10.0) -> list[dict[str, Any]]:
+    deadline = time.monotonic() + timeout
+    while True:
+        identity = _identity_events(_events(path)) if path.is_file() else []
+        if len(identity) >= minimum:
+            return identity
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"expected at least {minimum} identity events in {path}, got {len(identity)}")
+        time.sleep(0.05)
 
 
 def _write_project_settings(project: Path) -> None:
@@ -188,3 +291,133 @@ def test_pax_extension_rejects_an_invalid_argument_handoff(
         assert opened == []
     finally:
         engine.close()
+
+
+def test_real_pax_child_runs_downstream_extension_headless(tmp_path: Path) -> None:
+    """The launcher must hand the extension to the real Pax child for one headless turn."""
+    project = tmp_path / "project"
+    project.mkdir()
+    _write_project_settings(project)
+    home = tmp_path / "home"
+    _trust_workspace(home, project)
+    events_path = tmp_path / "extension-events.jsonl"
+    fake_modules = _write_fake_native(tmp_path / "fake-modules")
+    env = _process_env(tmp_path, home, fake_modules, events_path, ["headless answer"])
+    command = [
+        sys.executable,
+        str(_DRIVER),
+        "--ui",
+        "pax",
+        "--non-interactive",
+        "--prompt",
+        "hello",
+        "--extension-value",
+        "from-cli",
+    ]
+
+    result = subprocess.run(command, cwd=project, env=env, capture_output=True, text=True, timeout=90, check=False)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "headless answer" in result.stdout
+    config = {"cli": "from-cli", "project": "project-value"}
+    events = _events(events_path)
+    assert [event["event"] for event in events[:3]] == ["resolve", "open", "contributions"]
+    resolve_event, open_event, contribution_event = events[:3]
+    assert resolve_event["extension_config"] == config
+    assert open_event["extension_config"] == config
+    assert Path(open_event["project_dir"]) == project
+    assert open_event["options"]["interactive"] is False
+    assert contribution_event["extension_config"] == config
+    assert contribution_event["commands"] == ["downstream"]
+    assert contribution_event["status_segments"] == 1
+
+    identity = _identity_events(events)
+    assert [event["event"] for event in identity[:2]] == ["before-identity", "after-identity"]
+    assert identity[0]["session_id"] != identity[1]["session_id"]
+
+
+@pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="the macOS PTY harness discards post-reload input and output; Linux covers this path",
+)
+def test_real_pax_child_registers_downstream_commands_status_and_identity_hooks(tmp_path: Path) -> None:
+    """The packaged Pax child must load downstream commands, status, and identity hooks through the launcher."""
+    project = tmp_path / "project"
+    project.mkdir()
+    _write_project_settings(project)
+    home = tmp_path / "home"
+    _trust_workspace(home, project)
+    events_path = tmp_path / "extension-events.jsonl"
+    fake_modules = _write_fake_native(tmp_path / "fake-modules")
+    env = _process_env(tmp_path, home, fake_modules, events_path, ["pty answer"])
+    env.update({"COLUMNS": "120", "LINES": "30", "TERM": "xterm-256color"})
+    command = [sys.executable, str(_DRIVER), "--ui", "pax", "--extension-value", "from-cli"]
+
+    with running_terminal(command, cwd=project, env=env, artifact=tmp_path / "pax-extension.raw") as terminal:
+        terminal.expect("pydantic-ai-pax 0.79.0")
+        terminal.expect("Plugin ds4: 5 commands, 5 hooks")
+        terminal.expect_idle("downstream ready")
+        terminal.expect("ds4:current")
+
+        command_start = len(terminal.transcript)
+        terminal.send("/downstream\r")
+        command_result = terminal.expect("from-cli", after=command_start)
+        prompt = terminal.expect("\u276f", after=command_result)
+        terminal.expect_idle("ready", after=prompt)
+
+        prompt_start = len(terminal.transcript)
+        answer = 0
+        for attempt in range(6):
+            terminal.send("hello\r")
+            try:
+                answer = terminal.expect("pty answer", after=prompt_start, timeout=10)
+            except AssertionError:
+                if attempt == 5:
+                    raise
+                time.sleep(0.5)
+                continue
+            break
+        prompt = terminal.expect("\u276f", after=answer)
+        terminal.expect_idle("ready", after=prompt)
+
+        reload_start = len(terminal.transcript)
+        terminal.send("/plugins reload ds4\r")
+        reloaded = terminal.expect("Reloaded ds4", after=reload_start)
+        prompt = terminal.expect("\u276f", after=reloaded)
+        terminal.expect_idle("downstream ready", after=prompt)
+        reload_command_start = len(terminal.transcript)
+        terminal.send("/downstream\r")
+        reload_result = terminal.expect("from-cli", after=reload_command_start)
+        prompt = terminal.expect("\u276f", after=reload_result)
+        terminal.expect_idle("ready", after=prompt)
+
+        before_new = len(_identity_events(_events(events_path)))
+        new_start = len(terminal.transcript)
+        terminal.send("/new\r")
+        banner = terminal.expect("pydantic-ai-pax 0.79.0", after=new_start)
+        prompt = terminal.expect("\u276f", after=banner)
+        terminal.expect_idle("ready", after=prompt)
+        identity = _wait_identity_events(events_path, minimum=before_new + 2)
+        kinds = [event["event"] for event in identity]
+        assert len(kinds) % 2 == 0
+        assert all(
+            kinds[index : index + 2] == ["before-identity", "after-identity"] for index in range(0, len(kinds), 2)
+        )
+        assert len(identity) >= 4
+        assert identity[-2]["session_id"] == identity[-3]["session_id"]
+        assert identity[-2]["session_id"] != identity[-1]["session_id"]
+
+        terminal.send("/exit\r")
+        terminal.expect("Goodbye.")
+        assert terminal.wait_exit() == 0
+
+    events = _events(events_path)
+    config = {"cli": "from-cli", "project": "project-value"}
+    opens = [event for event in events if event["event"] == "open"]
+    contributions = [event for event in events if event["event"] == "contributions"]
+    assert len(opens) == 2
+    assert [event["extension_config"] for event in opens] == [config, config]
+    assert len(contributions) == 2
+    assert [event["commands"] for event in contributions] == [["downstream"], ["downstream"]]
+    assert [event["status_segments"] for event in contributions] == [1, 1]
+    assert contributions[0]["session_id"] != contributions[1]["session_id"]
