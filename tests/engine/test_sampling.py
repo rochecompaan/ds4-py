@@ -1,6 +1,7 @@
 import ctypes
 from dataclasses import replace
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
@@ -74,6 +75,15 @@ def test_qwen4_sampling_falls_back_when_native_defaults_symbol_is_absent() -> No
     with ds4py.open("f.gguf", native=native, think=ThinkMode.HIGH) as engine:
         assert engine.info.has_qwen4_sampling_defaults is False
         assert engine.sampling_defaults == SamplingPolicy.for_engine(engine.info)
+
+
+def test_qwen4_nonthinking_presence_reaches_native_begin() -> None:
+    with ds4py.open("f.gguf", native=_qwen4_native(), think=ThinkMode.NONE) as engine:
+        session = engine.session()
+        session.append_user("hi")
+        list(session.run_round(max_tokens=1))
+        calls = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
+        assert calls.count(("begin_sampling", 1.5)) == 1
 
 
 def test_qwen4_numeric_think_level_is_rejected() -> None:
