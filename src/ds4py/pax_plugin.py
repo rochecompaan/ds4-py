@@ -25,7 +25,13 @@ from pydantic_ai_pax.plugins import (
 )
 
 from ds4py import ThinkMode
-from ds4py.agent_composition import EngineOpenOptions, ToolProfile, compose_runtime
+from ds4py.agent_composition import (
+    EngineOpenOptions,
+    PaxAgentExtension,
+    PaxContributions,
+    ToolProfile,
+    compose_runtime,
+)
 from ds4py.errors import Ds4pyError, VisionUnsupported
 from ds4py.pax_commands import native_commands
 from ds4py.pax_status import DS4Status
@@ -156,14 +162,43 @@ def _open_runtime(
     return runtime, close, extension
 
 
+def _configure_pax(
+    extension: AgentExtension | None,
+    host: PluginHost,
+    runtime: AgentRuntime,
+) -> PaxContributions:
+    if isinstance(extension, PaxAgentExtension):
+        return extension.configure_pax(host, runtime)
+    return PaxContributions()
+
+
+def _duplicate_command_names(commands: Sequence[Command]) -> list[str]:
+    seen: set[str] = set()
+    duplicates: list[str] = []
+    for command in commands:
+        if command.name in seen and command.name not in duplicates:
+            duplicates.append(command.name)
+        seen.add(command.name)
+    return duplicates
+
+
 class DS4Plugin(Plugin[DS4Settings]):
     """Bridge Pax conversation events to one session-scoped ds4 runtime."""
 
     def __init__(self, host: PluginHost, settings: DS4Settings) -> None:
         super().__init__(host, settings)
-        self.runtime, self._close_engine, self.extension = _open_runtime(settings, Path(self.host.workspace))
+        runtime, close_engine, extension = _open_runtime(settings, Path(self.host.workspace))
+        try:
+            contributions = _configure_pax(extension, self.host, runtime)
+        except BaseException:
+            close_engine()
+            raise
+        self.runtime = runtime
+        self._close_engine = close_engine
+        self.extension = extension
+        self._contributions = contributions
         self._turn_messages: list[ModelMessage] | None = None
-        self.status = DS4Status(self.runtime)
+        self.status = DS4Status(runtime)
 
     @override
     def get_capabilities(self) -> Sequence[AgentCapability[None]]:
@@ -178,17 +213,24 @@ class DS4Plugin(Plugin[DS4Settings]):
 
     @override
     def get_commands(self) -> Sequence[Command]:
-        return native_commands(
-            self.runtime,
-            self.host.conversation,
-            self.status,
-            self.host.interrupt,
-            lambda: self.status.turn_active,
-        )
+        commands = [
+            *native_commands(
+                self.runtime,
+                self.host.conversation,
+                self.status,
+                self.host.interrupt,
+                lambda: self.status.turn_active,
+            ),
+            *self._contributions.commands,
+        ]
+        duplicates = _duplicate_command_names(commands)
+        if duplicates:
+            raise UserError(f"duplicate Pax command names: {', '.join(duplicates)}")
+        return commands
 
     @override
     def get_status_segments(self) -> Sequence[StatusSegment]:
-        return (self.status.segment,)
+        return (self.status.segment, *self._contributions.status_segments)
 
     @override
     def get_model_providers(self) -> Sequence[ModelProvider]:
