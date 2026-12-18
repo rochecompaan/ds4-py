@@ -474,9 +474,9 @@ class SpeculativeStep:
         return True
 
 
-def _default_decode_step(engine: EngineHandle) -> DecodeStep:
+def _default_decode_step(engine: EngineHandle, *, embedded_mtp: bool) -> DecodeStep:
     info = engine.info()
-    if info.embedded_mtp_enabled and info.mtp_draft_tokens > 1 and info.has_speculative:
+    if embedded_mtp and info.mtp_draft_tokens > 1 and info.has_speculative:
         return SpeculativeStep()
     return PlainStep()
 
@@ -497,11 +497,12 @@ def generate(  # noqa: PLR0913 - Generation accepts the complete native round co
     emit: Callable[[Event], None],
     step: DecodeStep | None = None,
     poison: Callable[[BaseException], None] | None = None,
+    embedded_mtp: bool = False,
 ) -> str:
     room = session.ctx() - session.pos()
     limit = min(job.max_tokens, max(room - job.reserve, 0))
     limit_reason = "max_tokens" if job.max_tokens <= room - job.reserve else "context_reserve"
-    decode_step = _default_decode_step(engine) if step is None else step
+    decode_step = _default_decode_step(engine, embedded_mtp=embedded_mtp) if step is None else step
     _begin_generation(session, job)
     if job.logits_hooks and not decode_step.hooks_every_sample:
         decode_step = PlainStep()

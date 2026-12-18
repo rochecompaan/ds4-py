@@ -182,6 +182,7 @@ class EngineWorker:
         if checkpoint_budget_bytes < 0:
             raise ValueError(message)
         self._native = native
+        self._config = config
         self.cancel_event = cancel if cancel is not None else threading.Event()
         self._clock, self._throttle = clock, throttle
         self._checkpoint_budget_bytes = checkpoint_budget_bytes
@@ -310,6 +311,7 @@ class EngineWorker:
                 cancelled=self.cancel_event.is_set,
                 emit=emit,
                 step=job.decode_step,
+                embedded_mtp=self._config.mtp,
                 poison=self._poison,
             )
             if reason == "interrupted":

@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Protocol, Self, cast
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Sequence
 
+    from ds4py.engine.sampling import SamplingPolicy
+
     from .loader import Library
 
 from ds4py.abi.shaders import metal_source_env
@@ -487,7 +489,7 @@ class NativeSession(_Handle):
         first_token: int,
         max_tokens: int,
         eos_token: int,
-        sampling: Any,
+        sampling: SamplingPolicy,
         rng: C.c_uint64,
     ) -> list[int]:
         accepted = (C.c_int * 17)()

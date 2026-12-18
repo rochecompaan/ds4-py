@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING, Any, BinaryIO, cast
 if TYPE_CHECKING:
     import ctypes as C
 
+    from ds4py.engine.sampling import SamplingPolicy
+
 from ds4py.errors import EmptyPromptError, EngineError, MissingBinding
 
 from . import fake_chat, structs
@@ -453,7 +455,7 @@ class FakeSession(_Handle):
         first_token: int,
         max_tokens: int,
         eos_token: int,
-        sampling: Any,
+        sampling: SamplingPolicy,
         rng: Any,
     ) -> list[int]:
         self._check()
