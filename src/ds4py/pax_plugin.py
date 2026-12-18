@@ -225,6 +225,8 @@ class DS4Plugin(Plugin[DS4Settings]):
         ]
         duplicates = _duplicate_command_names(commands)
         if duplicates:
+            # Command collection runs after __init__'s guard, so failing here must clean up the engine.
+            self._close_engine()
             raise UserError(f"duplicate Pax command names: {', '.join(duplicates)}")
         return commands
 

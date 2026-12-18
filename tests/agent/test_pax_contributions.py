@@ -59,11 +59,12 @@ def test_downstream_pax_command_cannot_replace_a_native_command(
     """A contributed command must never shadow the native /context command."""
     project = project_dir(tmp_path)
     _write_project_settings(project)
-    _handoff(
+    events_path = _handoff(
         monkeypatch,
         tmp_path,
         argv=json.dumps(["--ui", "pax", "--extension-value", "duplicate-command"]),
     )
+    monkeypatch.setenv("DS4_TEST_PAX_EXTENSION_RECORD_CLOSE", "1")
     settings = DS4Settings(store_root=tmp_path / "native", interactive=False)
     engine = fake_engine(script=scripted_rounds("thought</think>never"), think=ThinkMode.LOW)
     _install_fake_engine(monkeypatch, engine, [])
@@ -74,6 +75,9 @@ def test_downstream_pax_command_cannot_replace_a_native_command(
             _load_plugin(session, host)
     finally:
         engine.close()
+
+    events = _events(events_path)
+    assert [event["event"] for event in events] == ["resolve", "open", "close"]
 
 
 def test_pax_contribution_failure_closes_the_configured_engine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
