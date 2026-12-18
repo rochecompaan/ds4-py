@@ -39,6 +39,11 @@ CORE_BINDINGS: tuple[Binding, ...] = (
     Binding("ds4_engine_is_glm_dsa", "bool ds4_engine_is_glm_dsa(ds4_engine *e)"),
     Binding("ds4_engine_is_qwen4", "bool ds4_engine_is_qwen4(ds4_engine *e)"),
     Binding(
+        "ds4_engine_is_qwen4_35b",
+        "bool ds4_engine_is_qwen4_35b(ds4_engine *e)",
+        required=False,
+    ),
+    Binding(
         "ds4_engine_is_mellum",
         "bool ds4_engine_is_mellum(ds4_engine *e)",
         required=False,
@@ -49,6 +54,11 @@ CORE_BINDINGS: tuple[Binding, ...] = (
         "int ds4_engine_routed_quant_bits(ds4_engine *e)",
     ),
     Binding("ds4_engine_mtp_draft_tokens", "int ds4_engine_mtp_draft_tokens(ds4_engine *e)"),
+    Binding(
+        "ds4_engine_mtp_exact_sampling",
+        "bool ds4_engine_mtp_exact_sampling(ds4_engine *e)",
+        required=False,
+    ),
     Binding("ds4_engine_vocab_size", "int ds4_engine_vocab_size(ds4_engine *e)"),
     Binding(
         "ds4_tokenize_text",
@@ -74,6 +84,11 @@ CORE_BINDINGS: tuple[Binding, ...] = (
     Binding(
         "ds4_qwen4_reasoning_effort_text",
         "const char *ds4_qwen4_reasoning_effort_text(ds4_think_mode mode)",
+    ),
+    Binding(
+        "ds4_apply_qwen4_sampling_defaults",
+        "void ds4_apply_qwen4_sampling_defaults(ds4_engine *e, ds4_think_mode mode, ds4_sampling_options *options)",
+        required=False,
     ),
     Binding("ds4_token_text", "char *ds4_token_text(ds4_engine *e, int token, size_t *len)"),
     Binding("ds4_token_eos", "int ds4_token_eos(ds4_engine *e)"),
@@ -106,6 +121,16 @@ CORE_BINDINGS: tuple[Binding, ...] = (
         "void ds4_session_set_cancel(ds4_session *s, ds4_session_cancel_fn fn, void *ud)",
     ),
     Binding(
+        "ds4_session_begin_sampling",
+        "void ds4_session_begin_sampling(ds4_session *s, float presence_penalty)",
+        required=False,
+    ),
+    Binding(
+        "ds4_session_note_output",
+        "void ds4_session_note_output(ds4_session *s, int token)",
+        required=False,
+    ),
+    Binding(
         "ds4_session_sample",
         "int ds4_session_sample(ds4_session *s, float temperature, int top_k, float top_p, float min_p, uint64_t *rng)",
     ),
@@ -113,6 +138,11 @@ CORE_BINDINGS: tuple[Binding, ...] = (
     Binding(
         "ds4_session_eval",
         "int ds4_session_eval(ds4_session *s, int token, char *err, size_t errlen)",
+    ),
+    Binding(
+        "ds4_session_eval_speculative",
+        "int ds4_session_eval_speculative(ds4_session *s, int first_token, int max_tokens, int eos_token, float temperature, int top_k, float top_p, float min_p, uint64_t *rng, int *accepted, int accepted_cap, char *err, size_t errlen)",
+        required=False,
     ),
     Binding("ds4_session_rewind", "void ds4_session_rewind(ds4_session *s, int pos)"),
     Binding("ds4_session_pos", "int ds4_session_pos(ds4_session *s)"),

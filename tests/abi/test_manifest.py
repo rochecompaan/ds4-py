@@ -6,7 +6,7 @@ import pytest
 from test_probe import doctored
 
 from ds4py._native.bindings import CORE_BINDINGS, all_bindings
-from ds4py._native.structs import STRUCTS, struct_layout
+from ds4py._native.structs import ABI_PROFILE_V2, PROFILE_REQUIRED_BINDINGS, STRUCTS, struct_layout
 from ds4py._native.typemap import TYPE_MAP_VERSION
 from ds4py.abi import manifest
 from ds4py.errors import AbiMismatch
@@ -14,12 +14,46 @@ from ds4py.errors import AbiMismatch
 LAYOUTS = {name: struct_layout(cls) for name, cls in STRUCTS.items()}
 
 
+def test_unknown_abi_profile_is_refused(make_manifest: Any, tmp_path: Path, upstream_headers: Any) -> None:
+    lib, m = make_manifest(tmp_path, upstream_headers)
+    m.abi_profile = "unknown"
+    with pytest.raises(AbiMismatch, match=r"abi_profile.*ds4py build"):
+        manifest.validate(m, lib_sha256=manifest.file_sha256(lib), bindings=CORE_BINDINGS, layouts=LAYOUTS)
+
+
+@pytest.mark.parametrize("name", sorted(PROFILE_REQUIRED_BINDINGS[ABI_PROFILE_V2]))
+def test_v2_requires_each_new_qwen4_symbol(
+    make_manifest: Any, tmp_path: Path, upstream_headers: Any, name: str
+) -> None:
+    lib, m = make_manifest(tmp_path, upstream_headers)
+    m.bindings[name].ok = False
+    with pytest.raises(AbiMismatch, match=rf"{name}.*required.*ds4py build"):
+        manifest.validate(m, lib_sha256=manifest.file_sha256(lib), bindings=CORE_BINDINGS, layouts=LAYOUTS)
+
+
 def test_matching_manifest_is_accepted(make_manifest: Any, tmp_path: Path, upstream_headers: Any) -> None:
     lib, m = make_manifest(tmp_path, upstream_headers)
     v = manifest.validate(m, lib_sha256=manifest.file_sha256(lib), bindings=CORE_BINDINGS, layouts=LAYOUTS)
-    assert v.available == {b.name for b in CORE_BINDINGS if b.required}
+    assert v.available == {
+        b.name for b in CORE_BINDINGS if b.name not in {"ds4_engine_is_mellum", "ds4_session_supports_payload"}
+    }
     assert v.absent == {"ds4_engine_is_mellum", "ds4_session_supports_payload"}
     assert v.warnings == ()
+
+
+def test_rebuilt_v1_manifest_accepts_absent_qwen4_symbols(
+    make_manifest: Any, tmp_path: Path, fork_headers: Any
+) -> None:
+    lib, m = make_manifest(tmp_path, fork_headers)
+    validation = manifest.validate(m, lib_sha256=manifest.file_sha256(lib), bindings=CORE_BINDINGS, layouts=LAYOUTS)
+    assert m.abi_profile == "ds4-v1"
+    assert {
+        "ds4_engine_is_qwen4_35b",
+        "ds4_apply_qwen4_sampling_defaults",
+        "ds4_session_begin_sampling",
+        "ds4_session_note_output",
+    } <= validation.absent
+    assert {"ds4_session_eval_speculative", "ds4_engine_mtp_exact_sampling"} <= validation.available
 
 
 def test_unknown_headers_only_warn(make_manifest: Any, tmp_path: Path, fork_headers: Any) -> None:

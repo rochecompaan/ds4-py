@@ -72,6 +72,16 @@ def test_exit_error() -> None:
         assert type(e) is EngineError and "ImportError" in str(e)
 
 
+def test_engine_options_selects_the_manifest_layout(tmp_path: Path) -> None:
+    from ds4py._native.structs import ABI_PROFILE_V1, ABI_PROFILE_V2, EngineOptions, LegacyEngineOptions
+
+    config = EngineConfig(Path("/m.gguf"))
+    current = engine_options(config, profile=ABI_PROFILE_V2)
+    legacy = engine_options(config, profile=ABI_PROFILE_V1)
+    assert type(current) is EngineOptions and current.ngrams_in_ram is False
+    assert type(legacy) is LegacyEngineOptions and not hasattr(legacy, "ngrams_in_ram")
+
+
 def test_engine_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     o = engine_options(EngineConfig(Path("/m.gguf"), ctx=4096, backend="rocm", threads=3))
     assert (
@@ -324,6 +334,7 @@ def test_open_environment_and_failure_cleanup(
     (tmp_path / "metal" / "moe.metal").write_bytes(b"moe")
     (tmp_path / "metal" / "flash_attn.metal").write_bytes(b"flash")
     lib.manifest = SimpleNamespace(
+        abi_profile="ds4-v2-qwen4",
         backend=backend,
         live_checks={"restore": {"ok": False}},
         source_path=str(tmp_path / "deleted-checkout"),
@@ -389,6 +400,7 @@ def metal_native(stub_engine: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPat
     shader = tmp_path / "metal/dense.metal"
     shader.write_bytes(b"first bundle")
     lib.manifest = SimpleNamespace(
+        abi_profile="ds4-v2-qwen4",
         backend="metal",
         live_checks={},
         source_path="/deleted/checkout",
@@ -463,6 +475,14 @@ def test_open_rechecks_shader_files_after_library_load(
         native.open_engine(EngineConfig(tmp_path / "model", backend="metal"))
     assert dict(os.environ) == before
     InstanceLock.acquire(tmp_path / "native.lock").close()
+
+
+def test_legacy_info_does_not_claim_qwen4_or_speculative_capabilities(stub_engine: Any) -> None:
+    legacy, _ = stub_engine
+    info = legacy.info()
+    assert info.is_qwen4_35b is False
+    assert info.mtp_exact_sampling is False
+    assert info.has_speculative is False
 
 
 def test_mellum_identity_is_optional_and_precedes_qwen(stub_engine: Any, stub_mellum_engine: Any) -> None:

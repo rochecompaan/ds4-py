@@ -5,7 +5,13 @@ from typing import Any
 import pytest
 
 from ds4py._native.bindings import CORE_BINDINGS, discover_extension_bindings
-from ds4py._native.structs import STRUCTS, EngineOptions, struct_layout
+from ds4py._native.structs import (
+    ABI_PROFILE_V1,
+    ABI_PROFILE_V2,
+    PROFILE_STRUCTS,
+    EngineOptions,
+    struct_layout,
+)
 from ds4py.abi import probe
 
 HEADERS = Path(__file__).parents[1] / "fixtures" / "ds4-headers"
@@ -40,6 +46,15 @@ def test_core_bindings_compile_against_both_pins(
         expected_absent = {"ds4_engine_is_mellum"}
         if inc == upstream_headers:
             expected_absent.add("ds4_session_supports_payload")
+        else:
+            expected_absent.update(
+                {
+                    "ds4_engine_is_qwen4_35b",
+                    "ds4_apply_qwen4_sampling_defaults",
+                    "ds4_session_begin_sampling",
+                    "ds4_session_note_output",
+                }
+            )
         assert {n for n, r in results.items() if not r.ok} == expected_absent
 
 
@@ -63,7 +78,15 @@ def test_changed_argument_type_fails_its_probe(cc: Any, tmp_path: Path) -> None:
     results = probe.probe_signatures(inc, CORE_BINDINGS, cc, tmp_path / "w")
     assert not results["ds4_session_eval"].ok
     assert "incompatible" in results["ds4_session_eval"].message
-    allowed_failures = {"ds4_session_eval", "ds4_engine_is_mellum", "ds4_session_supports_payload"}
+    allowed_failures = {
+        "ds4_session_eval",
+        "ds4_engine_is_mellum",
+        "ds4_engine_is_qwen4_35b",
+        "ds4_apply_qwen4_sampling_defaults",
+        "ds4_session_begin_sampling",
+        "ds4_session_note_output",
+        "ds4_session_supports_payload",
+    }
     assert all(r.ok for n, r in results.items() if n not in allowed_failures)
 
 
@@ -71,8 +94,8 @@ def test_ctypes_structs_match_the_compiled_layout(
     cc: Any, tmp_path: Path, upstream_headers: Any, fork_headers: Any
 ) -> None:
     for inc in (upstream_headers, fork_headers):
-        compiled = probe.probe_layouts(inc, cc, tmp_path / inc.name)
-        assert compiled == {name: struct_layout(cls) for name, cls in STRUCTS.items()}
+        profile, compiled = probe.probe_abi(inc, cc, tmp_path / inc.name)
+        assert compiled == {name: struct_layout(cls) for name, cls in PROFILE_STRUCTS[profile].items()}
 
 
 def test_moved_field_changes_the_compiled_layout(cc: Any, tmp_path: Path) -> None:
@@ -89,3 +112,19 @@ def test_header_hashes(upstream_headers: Any, fork_headers: Any) -> None:
     assert probe.headers_known(probe.header_hashes(upstream_headers))
     assert probe.headers_known(probe.header_hashes(fork_headers))
     assert not probe.headers_known({"ds4.h": "unrecognized", "ds4_kvstore.h": "unrecognized"})
+
+
+def test_compiled_abi_profiles_select_their_exact_layouts(
+    cc: str, tmp_path: Path, upstream_headers: Path, fork_headers: Path
+) -> None:
+    for include_dir, expected in ((upstream_headers, ABI_PROFILE_V2), (fork_headers, ABI_PROFILE_V1)):
+        profile, layouts = probe.probe_abi(include_dir, cc, tmp_path / include_dir.name)
+        assert profile == expected
+        assert layouts == {name: struct_layout(cls) for name, cls in PROFILE_STRUCTS[profile].items()}
+
+
+def test_v1_layout_probe_does_not_require_sampling_options(cc: str, tmp_path: Path, fork_headers: Path) -> None:
+    profile, layouts = probe.probe_abi(fork_headers, cc, tmp_path / "fork-only")
+    assert profile == ABI_PROFILE_V1
+    assert "ds4_sampling_options" not in layouts
+    assert "ngrams_in_ram" not in layouts["ds4_engine_options"].fields

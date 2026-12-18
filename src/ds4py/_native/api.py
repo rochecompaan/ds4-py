@@ -109,19 +109,27 @@ def _open_environment(second: Path, sources: dict[str, str]) -> Generator[None]:
                 os.environ[key] = value
 
 
-def engine_options(config: EngineConfig, *, inspect_only: bool = False) -> structs.EngineOptions:
+def engine_options(
+    config: EngineConfig, *, inspect_only: bool = False, profile: str = structs.ABI_PROFILE_V2
+) -> structs.EngineOptions | structs.LegacyEngineOptions:
     if config.backend not in BACKENDS:
         raise ValueError(f"unknown backend: {config.backend}")
-    return structs.EngineOptions(
-        model_path=os.fsencode(config.model),
-        backend=BACKENDS[config.backend],
-        n_threads=config.threads,
-        context_size=config.ctx,
-        placement_ctx_hint=config.ctx,
-        mtp_path=os.fsencode(config.mtp_path) if config.mtp_path is not None else None,
-        mtp_draft_tokens=config.mtp_draft_tokens,
-        mtp_margin=3.0,
-        inspect_only=inspect_only,
+    if profile not in structs.PROFILE_STRUCTS:
+        raise ValueError(f"unknown ABI profile: {profile}")
+    cls = structs.PROFILE_STRUCTS[profile]["ds4_engine_options"]
+    return cast(
+        "structs.EngineOptions | structs.LegacyEngineOptions",
+        cls(
+            model_path=os.fsencode(config.model),
+            backend=BACKENDS[config.backend],
+            n_threads=config.threads,
+            context_size=config.ctx,
+            placement_ctx_hint=config.ctx,
+            mtp_path=os.fsencode(config.mtp_path) if config.mtp_path is not None else None,
+            mtp_draft_tokens=config.mtp_draft_tokens,
+            mtp_margin=3.0,
+            inspect_only=inspect_only,
+        ),
     )
 
 
@@ -170,7 +178,7 @@ class LibNative:
                     else {}
                 )
                 inspect_model(self.lib.path, config, second)
-                options = engine_options(config)
+                options = engine_options(config, profile=self.lib.manifest.abi_profile)
                 raw = C.c_void_p()
                 with _open_environment(second, sources):
                     status = self.bind("ds4_engine_open")(C.byref(raw), C.byref(options))
@@ -210,7 +218,7 @@ class NativeEngine(_Handle):
         self,
         lib: Library,
         raw: int,
-        options: structs.EngineOptions,
+        options: structs.EngineOptions | structs.LegacyEngineOptions,
         lock: InstanceLock,
     ) -> None:
         super().__init__(lib, raw)
@@ -245,6 +253,9 @@ class NativeEngine(_Handle):
             get("mtp_draft_tokens"),
             get("vocab_size"),
             mellum,
+            is_qwen4_35b=get("is_qwen4_35b") if self._lib.has("ds4_engine_is_qwen4_35b") else False,
+            mtp_exact_sampling=(get("mtp_exact_sampling") if self._lib.has("ds4_engine_mtp_exact_sampling") else False),
+            has_speculative=self._lib.has("ds4_session_eval_speculative"),
         )
 
     def tokenize(self, text: str, *, rendered: bool = False) -> list[int]:

@@ -107,12 +107,15 @@ def make_manifest(
             work = tmp_path_factory.mktemp("probe")
             probed[key] = (
                 probe.probe_signatures(headers_dir, bindings, cc, work / "signatures"),
-                probe.probe_layouts(headers_dir, cc, work / "layouts"),
+                probe.probe_abi(headers_dir, cc, work / "layouts"),
             )
-        signatures, layouts = probed[key]
+        signatures, (abi_profile, layouts) = probed[key]
         hashes = probe.header_hashes(headers_dir)
+        from ds4py._native.structs import PROFILE_REQUIRED_BINDINGS
+
         return lib, Manifest(
             type_map_version=TYPE_MAP_VERSION,
+            abi_profile=abi_profile,
             library_file=LIB_NAME,
             library_sha256=file_sha256(lib),
             source_path=str(headers_dir),
@@ -123,7 +126,7 @@ def make_manifest(
             bindings={
                 b.name: BindingRecord(
                     b.normalized,
-                    b.required,
+                    b.required or b.name in PROFILE_REQUIRED_BINDINGS[abi_profile],
                     b.source,
                     signatures[b.name].ok,
                     signatures[b.name].message,

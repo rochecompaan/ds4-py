@@ -58,6 +58,9 @@ class EngineInfo:
     mtp_draft_tokens: int
     vocab_size: int
     is_mellum: bool = False
+    is_qwen4_35b: bool = False
+    mtp_exact_sampling: bool = False
+    has_speculative: bool = False
 
 
 def family_of(*, deepseek41: bool, glm: bool, qwen: bool, mellum: bool = False) -> str:

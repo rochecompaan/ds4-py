@@ -482,6 +482,26 @@ git -C "$DS4_SRC" checkout -f "$DS4_COMMIT"
 For fork-specific work, replace `pins.UPSTREAM` with `pins.FORK` in the Python command.
 The source pin then selects the matching fork repository and commit.
 
+### ABI profiles and stale manifests
+
+The native manifest records an explicit `abi_profile`. `ds4-v1` is the legacy
+upstream/fork layout; `ds4-v2-qwen4` adds `ds4_engine_options.ngrams_in_ram`
+and `ds4_sampling_options`. Compiled layout probes select the profile from the
+actual source headers, and native open allocates the matching options layout.
+The source commit alone is not ABI evidence.
+
+The six Qwen4 identity, sampling, presence, and speculative symbols are
+optional during generic compilation so the old fork can rebuild. They are
+required when validating a `ds4-v2-qwen4` manifest. The downstream
+`ds4_engine_sampling_defaults` symbol remains an optional extension because
+pristine upstream does not provide it.
+
+Rebuild both the library and manifest after changing pins or installing an
+extension. A manifest without `abi_profile`, with an unknown profile, with a
+missing v2 symbol, or with a shifted structure fails with `AbiMismatch` before
+`dlopen`. Do not reuse an old manifest with a newly built library. Run
+`ds4py build` for the selected source, then `ds4py check`.
+
 ### Apply the Metal language-version patch
 
 On macOS with `BACKEND=metal`, apply the patch that matches the selected source pin.
