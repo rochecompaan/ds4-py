@@ -136,8 +136,7 @@ class MessageRenderer:
             nonlocal prefix
             tokens = builder.message(prefix, role, text)
             if tokens:
-                kind = "tool" if role in ("tool", "function") else role
-                segments.append(RenderedSegment(kind, tokens))
+                segments.append(RenderedSegment(role, tokens))
                 prefix = (*prefix, *tokens)
 
         def append_results(results: list[str]) -> None:
