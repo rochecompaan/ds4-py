@@ -68,9 +68,15 @@ rejected.
 
 ## Pax design
 
-Work on a branch in `rochecompaan/pydantic-ai`, based on upstream `main`.
-Keep the package version unchanged so existing 0.79.0 dependency constraints
-remain satisfiable.
+Work on an upstream-PR branch in `rochecompaan/pydantic-ai`, based on
+upstream `main`. Do not change package versioning on this branch.
+
+Create a second temporary backport branch from the `v2.79.0` release tag and
+cherry-pick the contract fix there. Upstream uses dynamic workspace versions,
+so an ordinary branch build requests development versions of Pax, Harness, and
+Pydantic AI. Add a backport-only packaging commit that removes development
+version suffixes and keeps the requirements at Pax 0.79.0, Harness 0.79.0, and
+Pydantic AI 2.79.0. This packaging commit never enters the upstream PR.
 
 Add typed reason metadata to `ConversationChanged`, with values equivalent to:
 
@@ -97,10 +103,12 @@ entries in the contribution branch.
 
 ## Ds4-py design
 
-Pin `pydantic-ai-pax` to the exact fork commit using its
+Pin `pydantic-ai-pax` to the exact temporary-backport commit using its
 `src/pydantic_ai_pax` subdirectory. Keep the harness dependency at the
 compatible released version. Record the upstream PR and cleanup issue beside
-the temporary source pin.
+the temporary source pin. Build the backport wheel and inspect its metadata to
+prove that it resolves Pax 0.79.0, Harness 0.79.0, and Pydantic AI 2.79.0
+before updating ds4-py's lockfile.
 
 Route `DS4Plugin.on_conversation_changed()` by reason:
 
