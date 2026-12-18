@@ -93,6 +93,40 @@ token counts. The ds4 status segment reports native context use. Use
 `/plugins reload ds4` after changing its configuration: Pax closes the old
 runtime and rebuilds the agent with the new native capabilities.
 
+Downstream `AgentExtension` implementations also work with `--ui pax` when the
+class is top-level, importable, and constructible without arguments. The
+launcher passes the class name and the original command arguments to the Pax
+child, and the child resolves `resolve_extension_config()` once from that
+invocation and the project directory before opening its custom session.
+Stock-only extensions need no Pax-specific method.
+
+To contribute Pax commands and status segments, implement the optional
+`PaxAgentExtension` protocol with a `configure_pax()` method:
+
+```python
+from pydantic_ai_pax.plugins import Command, PluginHost
+
+from ds4py.agent_composition import PaxContributions
+from ds4py.runtime import AgentRuntime
+
+
+def configure_pax(self, host: PluginHost, runtime: AgentRuntime) -> PaxContributions:
+    def show(args: list[str]) -> str:
+        return "example"
+
+    return PaxContributions(
+        commands=[Command(name="example", description="Show an example value", handler=show)],
+        status_segments=(lambda: "example ready",),
+    )
+```
+
+Contributed commands are appended to the native `/context`, `/compact`,
+`/interrupt`, and `/engine` commands; a duplicate name raises `UserError`
+instead of replacing a native command. Starting
+`python -m ds4py.pax_entrypoint` directly does not reconstruct a downstream
+extension because the launcher environment is absent; use `--ui pax` through
+`ds4py` instead.
+
 Pax remains experimental and opt-in. It supports one native session at a time,
 without background execution or rolling context paging. The stock frontend is
 still the default. See the [production acceptance report](docs/reports/2026-12-12-pax-production-acceptance.md)

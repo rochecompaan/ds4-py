@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import AbstractContextManager, ExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Protocol, Self
+from typing import TYPE_CHECKING, Literal, Protocol, Self, runtime_checkable
 
 from ds4py import ThinkMode
 from ds4py._native.protocol import THINK_LEVEL_BASE
@@ -35,9 +35,11 @@ def think_mode(args: Namespace) -> int:
 
 if TYPE_CHECKING:
     from argparse import ArgumentParser, Namespace
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from pydantic_ai_harness.ask_user import Answerer as QuestionAnswerer
+    from pydantic_ai_pax.plugins import Command, PluginHost
+    from pydantic_ai_pax.ui.rendering.status import StatusSegment
 
     from ds4py.capabilities.context import ContextComposition
     from ds4py.engine.session import Session
@@ -162,6 +164,25 @@ class DefaultAgentExtension:
 
     def after_identity_change(self) -> None:
         pass
+
+
+@dataclass(frozen=True)
+class PaxContributions:
+    """Downstream commands and status segments for the Pax frontend."""
+
+    commands: Sequence[Command] = ()
+    status_segments: Sequence[StatusSegment] = ()
+
+
+@runtime_checkable
+class PaxAgentExtension(Protocol):
+    """Optional Pax hooks a downstream agent extension may implement."""
+
+    def configure_pax(
+        self,
+        host: PluginHost,
+        runtime: AgentRuntime,
+    ) -> PaxContributions: ...
 
 
 def compose_runtime(  # noqa: PLR0913 - Runtime composition mirrors the public runtime feature set.

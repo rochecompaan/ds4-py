@@ -20,7 +20,7 @@ from ds4py.agent_composition import (
 from ds4py.errors import Ds4pyError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator
+    from collections.abc import Callable, Generator, Sequence
 
     from pydantic_ai_harness.ask_user import AskUserRequest, AskUserResponse
 
@@ -247,16 +247,14 @@ async def _run_tui(
     return await tui.run()
 
 
-def _run_pax(args: argparse.Namespace, *, extension: AgentExtension | None) -> int:
-    if extension is not None:
-        raise Ds4pyError("--ui pax does not support agent extensions")
+def _run_pax(args: argparse.Namespace, *, extension: AgentExtension | None, argv: Sequence[str]) -> int:
     # Check before the import: pax_launcher imports the optional package itself,
     # so importing it first would raise ModuleNotFoundError instead of Ds4pyError.
     if find_spec("pydantic_ai_pax") is None:
         raise Ds4pyError("pydantic-ai-pax not found; install ds4py with the agent extra")
     from ds4py.pax_launcher import run_pax
 
-    return run_pax(args)
+    return run_pax(args, extension=extension, argv=argv)
 
 
 def main(argv: list[str], *, extension: AgentExtension | None = None) -> int:
@@ -268,7 +266,7 @@ def main(argv: list[str], *, extension: AgentExtension | None = None) -> int:
     project_dir = Path.cwd()
     try:
         if args.ui == "pax":
-            return _run_pax(args, extension=extension)
+            return _run_pax(args, extension=extension, argv=argv)
         extension_config = active_extension.resolve_extension_config(args, project_dir)
         return command(
             args,

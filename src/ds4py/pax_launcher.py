@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib
+import json
 import os
 import signal
 import subprocess
@@ -19,8 +21,10 @@ from ds4py.pax_plugin import DS4Settings
 
 if TYPE_CHECKING:
     import argparse
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
     from types import FrameType
+
+    from ds4py.agent_composition import AgentExtension
 
     SignalHandler = Callable[[int, FrameType | None], object] | int | None
 
@@ -78,6 +82,24 @@ def _validate_options(args: argparse.Namespace) -> None:
         raise Ds4pyError("--context-strategy rolling is not supported with --ui pax")
 
 
+_EXTENSION_REQUIREMENT = "Pax requires a top-level importable extension class with a no-argument constructor"
+
+
+def _extension_factory(extension: AgentExtension) -> str:
+    cls = type(extension)
+    module_name = cls.__module__
+    qualname = cls.__qualname__
+    if module_name == "__main__" or qualname != cls.__name__:
+        raise Ds4pyError(f"{_EXTENSION_REQUIREMENT}; cannot hand off {module_name}:{qualname}")
+    try:
+        module = importlib.import_module(module_name)
+    except ImportError as exc:
+        raise Ds4pyError(f"{_EXTENSION_REQUIREMENT}; cannot import {module_name}:{qualname}") from exc
+    if getattr(module, qualname, None) is not cls:
+        raise Ds4pyError(f"{_EXTENSION_REQUIREMENT}; {module_name}:{qualname} does not resolve to the configured class")
+    return f"{module_name}:{qualname}"
+
+
 def _configure(home: Path, settings: DS4Settings) -> SettingsStore:
     store = SettingsStore(home / "config" / "pydantic-ai-pax" / "config.db")
     store.save_plugin(
@@ -97,9 +119,15 @@ def _configure(home: Path, settings: DS4Settings) -> SettingsStore:
     return store
 
 
-def run_pax(args: argparse.Namespace) -> int:
+def run_pax(
+    args: argparse.Namespace,
+    *,
+    extension: AgentExtension | None = None,
+    argv: Sequence[str] = (),
+) -> int:
     """Configure the isolated Pax home and return the real Pax process status."""
     _validate_options(args)
+    factory = _extension_factory(extension) if extension is not None else None
     home = _home()
     settings = _settings_from_args(args, home)
     _configure(home, settings)
@@ -118,6 +146,12 @@ def run_pax(args: argparse.Namespace) -> int:
             "XDG_STATE_HOME": str(home / "state"),
         }
     )
+    if factory is None:
+        env.pop("DS4_PAX_EXTENSION_FACTORY", None)
+        env.pop("DS4_PAX_EXTENSION_ARGV", None)
+    else:
+        env["DS4_PAX_EXTENSION_FACTORY"] = factory
+        env["DS4_PAX_EXTENSION_ARGV"] = json.dumps(list(argv))
     child = subprocess.Popen(command, env=env)  # noqa: S603 - Fixed argv, never a shell.
     # SIGINT reaches the child through the terminal's process group, but a
     # supervisor's SIGTERM or SIGHUP would only reach this process.

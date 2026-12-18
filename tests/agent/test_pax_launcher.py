@@ -1,5 +1,6 @@
 """The opt-in Pax launcher configures an installed plugin and real child process."""
 
+import argparse
 import importlib
 import json
 import os
@@ -8,12 +9,23 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import cast
+from typing import cast, override
 
 import pytest
 from pydantic_ai_pax.config.settings_store import SettingsStore
 
-from ds4py import ThinkMode, cli, pax_launcher
+from ds4py import ThinkMode, agent_cli, cli, pax_launcher
+from ds4py.agent_composition import DefaultAgentExtension
+
+
+class PaxHandoffExtension(DefaultAgentExtension):
+    """A top-level downstream-style extension handed to the Pax child."""
+
+    program = "pax-handoff"
+
+    @override
+    def configure_parser(self, parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--downstream-flag", action="store_true")
 
 
 def _settings_store(home: Path) -> SettingsStore:
@@ -42,7 +54,14 @@ root = Path(os.environ["PAX_PROBE_ROOT"])
 (root / "executable.txt").write_text(sys.argv[0])
 (root / "env.json").write_text(json.dumps({{
     key: os.environ.get(key)
-    for key in ("DS4_PAX_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "PYTHONPATH")
+    for key in (
+        "DS4_PAX_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "PYTHONPATH",
+        "DS4_PAX_EXTENSION_FACTORY",
+        "DS4_PAX_EXTENSION_ARGV",
+    )
 }}))
 raise SystemExit(int(os.environ.get("PAX_PROBE_EXIT", "0")))
 """
@@ -125,6 +144,8 @@ def test_pax_ui_launches_installed_plugin_with_safe_isolated_settings(
         "XDG_CONFIG_HOME": str(home / "config"),
         "XDG_STATE_HOME": str(home / "state"),
         "PYTHONPATH": None,
+        "DS4_PAX_EXTENSION_FACTORY": None,
+        "DS4_PAX_EXTENSION_ARGV": None,
     }
     launched = store.load()
     assert launched.session_namer is False
@@ -365,3 +386,48 @@ def test_pax_ui_returns_the_child_exit_status(monkeypatch: pytest.MonkeyPatch, t
     monkeypatch.setenv("PAX_PROBE_EXIT", "23")
 
     assert cli.main(["--ui", "pax"]) == 23
+
+
+def test_pax_ui_hands_an_importable_extension_to_the_child(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    argv = ["--ui", "pax", "--downstream-flag", "--ctx", "1234"]
+
+    assert agent_cli.main(argv, extension=PaxHandoffExtension()) == 0
+
+    env = json.loads((tmp_path / "env.json").read_text())
+    assert env["DS4_PAX_EXTENSION_FACTORY"] == "test_pax_launcher:PaxHandoffExtension"
+    assert json.loads(env["DS4_PAX_EXTENSION_ARGV"]) == [
+        "--ui",
+        "pax",
+        "--downstream-flag",
+        "--ctx",
+        "1234",
+    ]
+
+
+def test_plain_pax_removes_stale_extension_handoff(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    monkeypatch.setenv("DS4_PAX_EXTENSION_FACTORY", "stale.module:StaleExtension")
+    monkeypatch.setenv("DS4_PAX_EXTENSION_ARGV", '["--stale-flag"]')
+
+    assert cli.main(["--ui", "pax"]) == 0
+
+    env = json.loads((tmp_path / "env.json").read_text())
+    assert env["DS4_PAX_EXTENSION_FACTORY"] is None
+    assert env["DS4_PAX_EXTENSION_ARGV"] is None
+
+
+def test_pax_rejects_a_local_extension_class_before_launch(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+
+    class LocalExtension(DefaultAgentExtension):
+        pass
+
+    assert agent_cli.main(["--ui", "pax"], extension=LocalExtension()) == 1
+
+    error = capsys.readouterr().err
+    assert "top-level importable" in error
+    assert "no-argument constructor" in error
+    assert not (tmp_path / "argv.json").exists()
