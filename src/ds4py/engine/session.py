@@ -72,6 +72,7 @@ def open(  # noqa: PLR0913 - Engine construction mirrors the public CLI options.
     threads: int = 0,
     mtp_path: str | Path | None = None,
     mtp_draft_tokens: int = 1,
+    mtp: bool = False,
     lib: str | Path | None = None,
     native: Native | None = None,
     cancel: threading.Event | None = None,
@@ -103,6 +104,7 @@ def open(  # noqa: PLR0913 - Engine construction mirrors the public CLI options.
         threads=threads,
         mtp_path=Path(mtp_path) if mtp_path is not None else None,
         mtp_draft_tokens=mtp_draft_tokens,
+        mtp=mtp,
     )
     worker = EngineWorker(native, config, cancel=cancel)
     try:

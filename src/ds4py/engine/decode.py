@@ -102,6 +102,11 @@ class DecodeContext:
     def staging(self) -> bool:
         return self._overlay is not None
 
+    @property
+    def remaining(self) -> int:
+        """Tokens still available to this round, including the next first token."""
+        return self._limit - self._accepted
+
     def _require_staging(self) -> _DecodeOverlay:
         if self._overlay is None:
             raise EngineError("decode staging block is not active")
@@ -367,6 +372,81 @@ class PlainStep:
                 return
 
 
+class SpeculativeStep:
+    """Native multi-token blocks with the shared tentative publication boundary."""
+
+    hooks_every_sample = False
+
+    def run(self, session: SessionHandle, ctx: DecodeContext) -> None:
+        while not ctx.cancelled():
+            ctx.before_sample()
+            token = ctx.sample(session)
+            if token < 0:
+                raise EngineError("cannot sample: the session state is not valid; sync first")
+            remaining = ctx.remaining
+            verdict = ctx.accept(token)
+            if verdict is Verdict.STOP_BEFORE:
+                return
+            block_start = session.pos()
+            sampling = ctx.sampling()
+            ctx.begin_staging()
+            tokens = session.eval_speculative(
+                token,
+                remaining,
+                self._eos(ctx),
+                sampling,
+                ctx.rng,
+            )
+            if not tokens:
+                ctx.discard()
+                if ctx.cancelled():
+                    return
+                raise EngineError("decode returned no tokens")
+            kept = 0
+            restart = False
+            for index, current in enumerate(tokens):
+                current_verdict = verdict if index == 0 else ctx.accept(current)
+                if current_verdict is Verdict.STOP_BEFORE:
+                    session.rewind(block_start + kept)
+                    ctx.publish()
+                    return
+                # Native already evaluated and committed every returned token.
+                current_verdict = ctx.stage(current, current_verdict)
+                kept = index + 1
+                if current_verdict is Verdict.STOP_AFTER:
+                    if len(tokens) > kept:
+                        session.rewind(block_start + kept)
+                    ctx.publish()
+                    return
+                if (
+                    index + 1 < len(tokens)
+                    and ctx._engine.info().mtp_exact_sampling
+                    and sampling.temperature > 0
+                    and ctx.sampling() != sampling
+                ):
+                    # The suffix used the old parser distribution. Restore the
+                    # boundary logits without publishing an uncertain suffix.
+                    session.rewind(block_start + index)
+                    session.eval(current)
+                    ctx.publish()
+                    restart = True
+                    break
+            if restart:
+                continue
+            ctx.publish()
+
+    @staticmethod
+    def _eos(ctx: DecodeContext) -> int:
+        return ctx._engine.eos()
+
+
+def _default_decode_step(engine: EngineHandle) -> DecodeStep:
+    info = engine.info()
+    if info.mtp_draft_tokens > 1 and info.has_speculative:
+        return SpeculativeStep()
+    return PlainStep()
+
+
 def generate(  # noqa: PLR0913 - Generation accepts the complete native round context.
     engine: EngineHandle,
     session: SessionHandle,
@@ -380,7 +460,7 @@ def generate(  # noqa: PLR0913 - Generation accepts the complete native round co
     room = session.ctx() - session.pos()
     limit = min(job.max_tokens, max(room - job.reserve, 0))
     limit_reason = "max_tokens" if job.max_tokens <= room - job.reserve else "context_reserve"
-    decode_step = step or PlainStep()
+    decode_step = _default_decode_step(engine) if step is None else step
     if not job.resume:
         session.begin_sampling(job.sampling.presence_penalty)
     if job.logits_hooks and not decode_step.hooks_every_sample:

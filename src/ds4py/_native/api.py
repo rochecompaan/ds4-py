@@ -127,6 +127,7 @@ def engine_options(
             placement_ctx_hint=config.ctx,
             mtp_path=os.fsencode(config.mtp_path) if config.mtp_path is not None else None,
             mtp_draft_tokens=config.mtp_draft_tokens,
+            glm_mtp=config.mtp,
             mtp_margin=3.0,
             inspect_only=inspect_only,
         ),
@@ -469,6 +470,35 @@ class NativeSession(_Handle):
 
     def eval(self, token: int) -> None:
         self._error_call("ds4_session_eval", token)
+
+    def eval_speculative(
+        self,
+        first_token: int,
+        max_tokens: int,
+        eos_token: int,
+        sampling: Any,
+        rng: C.c_uint64,
+    ) -> list[int]:
+        accepted = (C.c_int * 17)()
+        error = C.create_string_buffer(512)
+        status = self._call(
+            "ds4_session_eval_speculative",
+            first_token,
+            max_tokens,
+            eos_token,
+            sampling.temperature,
+            sampling.top_k,
+            sampling.top_p,
+            sampling.min_p,
+            C.byref(rng),
+            accepted,
+            17,
+            error,
+            len(error),
+        )
+        if status < 0:
+            raise EngineError(error.value.decode(errors="replace"))
+        return list(accepted[:status])
 
     def begin_sampling(self, presence_penalty: float) -> None:
         if not self._lib.has("ds4_session_begin_sampling"):

@@ -67,6 +67,7 @@ class EngineOpenOptions:
     min_p: float | None
     tool_profile: ToolProfile = "auto"
     presence_penalty: float | None = None
+    mtp: bool = False
 
 
 @dataclass(frozen=True)
@@ -140,6 +141,7 @@ class DefaultAgentExtension:
                     seed=options.seed,
                     threads=options.threads,
                     lib=options.lib,
+                    mtp=options.mtp,
                 )
             )
             session = engine.session()

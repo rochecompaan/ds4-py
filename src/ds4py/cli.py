@@ -16,6 +16,7 @@ def _add_raw_sampling_options(raw: argparse.ArgumentParser) -> None:
     raw.add_argument("--top-k", type=int)
     raw.add_argument("--min-p", type=float)
     raw.add_argument("--presence-penalty", type=float)
+    raw.add_argument("--embedded-mtp", action="store_true")
     raw.add_argument("--seed", type=int)
 
 

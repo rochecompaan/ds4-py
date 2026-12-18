@@ -71,6 +71,7 @@ def parser(extension: AgentExtension | None = None) -> argparse.ArgumentParser:
     result.add_argument("--top-p", type=float)
     result.add_argument("--min-p", type=float)
     result.add_argument("--presence-penalty", type=float)
+    result.add_argument("--embedded-mtp", action="store_true")
     result.add_argument("--seed", type=int)
     think = result.add_mutually_exclusive_group()
     think.add_argument("--think", nargs="?", const="high", choices=tuple(THINK_MODES))
@@ -151,6 +152,7 @@ def open_runtime(
         top_p=args.top_p,
         min_p=args.min_p,
         presence_penalty=args.presence_penalty,
+        mtp=args.embedded_mtp,
         tool_profile=args.tool_profile,
     )
     runtime, close = compose_runtime(

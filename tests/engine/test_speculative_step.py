@@ -1,0 +1,390 @@
+import io
+import threading
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+import ds4py
+from ds4py._native.fake import FAKE_EOS, FakeNative, reply
+from ds4py._native.fake_chat import tokenize_rendered
+from ds4py._native.protocol import EngineConfig, SessionHandle, ThinkMode
+from ds4py.engine.decode import GenerateJob, PlainStep, SpeculativeStep, generate
+from ds4py.engine.events import ReserveReached, Stopped, Token
+from ds4py.engine.pause import ControlSpan
+from ds4py.engine.sampling import Rng, SamplingPolicy
+from ds4py.engine.stream import RoundStream
+from ds4py.engine.transcript import Transcript
+from ds4py.engine.worker import EngineWorker, SyncJob
+from ds4py.errors import EngineError
+
+
+def native_for(
+    *,
+    mtp_draft_tokens: int = 3,
+    has_speculative: bool = True,
+    speculative: Any = None,
+    script: Any = None,
+) -> FakeNative:
+    info = replace(
+        FakeNative()._info,
+        mtp_draft_tokens=mtp_draft_tokens,
+        has_speculative=has_speculative,
+    )
+    return FakeNative(
+        info=info,
+        speculative=speculative,
+        script=script if script is not None else reply(b"ok"),
+    )
+
+
+def run(
+    native: FakeNative, *, mtp: bool, max_tokens: int = 1, hook: bool = False, ctx: int = 100
+) -> tuple[list[Any], Any]:
+    with ds4py.open("f.gguf", native=native, mtp=mtp, ctx=ctx) as engine:
+        session = engine.session()
+        session.append_tokens([5, 6], "user")
+        if hook:
+            session.add_logits_hook(lambda view: None)
+        events = list(session.run_round(max_tokens=max_tokens))
+        calls = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
+    return events, calls
+
+
+def test_default_off_never_calls_speculative_eval() -> None:
+    def speculative(*args: Any) -> None:
+        raise AssertionError("speculative eval called")
+
+    _, calls = run(native_for(speculative=speculative), mtp=False)
+    assert not any(call[0] == "eval_speculative" for call in calls)
+
+
+def test_supported_mtp_selects_speculative_step() -> None:
+    _, calls = run(native_for(), mtp=True)
+    assert [call[0] for call in calls].count("eval_speculative") == 1
+
+
+def test_missing_speculative_symbol_never_selects_step() -> None:
+    _, calls = run(native_for(has_speculative=False), mtp=True)
+    assert not any(call[0] == "eval_speculative" for call in calls)
+
+
+def test_draft_capacity_one_keeps_plain_step() -> None:
+    _, calls = run(native_for(mtp_draft_tokens=1), mtp=True)
+    assert not any(call[0] == "eval_speculative" for call in calls)
+
+
+def test_logits_hooks_force_plain_step() -> None:
+    _, calls = run(native_for(), mtp=True, hook=True)
+    assert not any(call[0] == "eval_speculative" for call in calls)
+
+
+def test_speculative_step_honors_remaining_budget() -> None:
+    budgets = []
+
+    def speculative(first: int, budget: int, *args: Any) -> list[int]:
+        budgets.append(budget)
+        return [first, first + 1]
+
+    events, calls = run(native_for(speculative=speculative), mtp=True, max_tokens=2)
+    assert events[-1] == Stopped("max_tokens")
+    assert budgets == [2]
+    assert [call for call in calls if call[0] == "eval_speculative"] == [("eval_speculative", 112, 2, (112, 113))]
+
+
+def _run_blocks(
+    *,
+    speculative: bool,
+    tool: bool,
+    text: str | None = None,
+    stop_sequences: tuple[bytes, ...] = (),
+    max_tokens: int = 100,
+    native_rng: bool = False,
+) -> tuple[Any, ...]:
+    if text is None:
+        text = "<tool_call><function=read><parameter=path>/tmp/x</parameter></function></tool_call>" if tool else "a"
+    sequence = [*tokenize_rendered(text), FAKE_EOS]
+    blocks = [sequence[index : index + 3] for index in range(0, len(sequence), 3)]
+
+    def script(prompt: Any, generated: Any) -> int:
+        return sequence[len(generated)] if len(generated) < len(sequence) else FAKE_EOS
+
+    def eval_speculative(first: int, budget: int, eos: int, sampling: Any, rng: Any) -> list[int]:
+        assert blocks and first == blocks[0][0]
+        block = blocks.pop(0)
+        if native_rng:
+            for _ in block[1:]:
+                mask = (1 << 64) - 1
+                value = (rng.value + 0x9E3779B97F4A7C15) & mask
+                value = ((value ^ (value >> 30)) * 0xBF58476D1CE4E5B9) & mask
+                value = ((value ^ (value >> 27)) * 0x94D049BB133111EB) & mask
+                rng.value = value ^ (value >> 31)
+        return block
+
+    native = native_for(script=script, speculative=eval_speculative)
+    worker = EngineWorker(native, EngineConfig(Path("f"), ctx=100, mtp=speculative))
+    transcript = Transcript()
+    transcript.append([5, 6], "user")
+    list(worker.submit(SyncJob((5, 6))))
+    stream = RoundStream(worker.info, ThinkMode.NONE) if tool else None
+    rng = Rng(1)
+    events = list(
+        worker.submit(
+            GenerateJob(
+                SamplingPolicy(temperature=0.0),
+                rng,
+                max_tokens,
+                transcript,
+                think_mode=ThinkMode.NONE if tool else None,
+                stream=stream,
+                control=stream.control if stream is not None else ControlSpan(stop_sequences),
+                decode_step=SpeculativeStep() if speculative else PlainStep(),
+            )
+        )
+    )
+    position = worker.call(lambda e, s: s.pos()).result()
+    worker.close()
+    return events, transcript.tokens, stream, position, rng.state.value
+
+
+def test_speculative_step_matches_plain_at_stop_and_tool_boundaries() -> None:
+    for tool in (False, True):
+        speculative = _run_blocks(speculative=True, tool=tool)
+        plain = _run_blocks(speculative=False, tool=tool)
+        assert speculative[:2] == plain[:2]
+        assert speculative[2].snapshot == plain[2].snapshot if tool else True
+        assert speculative[3] == plain[3]
+
+
+def test_complete_speculative_block_matches_serial_rng_consumption() -> None:
+    speculative = _run_blocks(speculative=True, tool=False, text="abc", max_tokens=3, native_rng=True)
+    plain = _run_blocks(speculative=False, tool=False, text="abc", max_tokens=3)
+    assert speculative[:2] == plain[:2]
+    assert speculative[3] == plain[3]
+    assert speculative[4] == plain[4] == 12793040940332582595
+
+
+def test_stop_first_token_never_calls_speculative_eval() -> None:
+    def speculative(*args: Any) -> list[int]:
+        raise AssertionError("stop token entered speculative eval")
+
+    events, calls = run(
+        native_for(speculative=speculative, script=lambda prompt, generated: FAKE_EOS),
+        mtp=True,
+    )
+    assert events[-1] == Stopped("stop_token")
+    assert not any(call[0] == "eval_speculative" for call in calls)
+
+
+def test_seventeen_token_block_stays_within_native_capacity() -> None:
+    def speculative(first: int, budget: int, *args: Any) -> list[int]:
+        assert budget == 17
+        return list(range(first, first + 17))
+
+    events, calls = run(native_for(speculative=speculative), mtp=True, max_tokens=17)
+    assert events[-1] == Stopped("max_tokens")
+    assert len([call for call in calls if call[0] == "note_output"]) == 17
+    assert not any(call[0] == "rewind" for call in calls)
+
+
+def test_native_speculative_error_publishes_no_uncertain_tokens() -> None:
+    def speculative(*args: Any) -> list[int]:
+        raise EngineError("native speculative failure")
+
+    with ds4py.open("f.gguf", native=native_for(speculative=speculative), mtp=True) as engine:
+        session = engine.session()
+        session.append_tokens([5, 6], "user")
+        with pytest.raises(EngineError, match="native speculative failure"):
+            list(session.run_round())
+        assert session.transcript.tokens == (5, 6)
+        calls = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
+        assert not any(call[0] == "note_output" for call in calls)
+
+
+def test_speculative_step_matches_plain_at_malformed_parser_input() -> None:
+    speculative = _run_blocks(speculative=True, tool=True, text="<tool_call><wrong>")
+    plain = _run_blocks(speculative=False, tool=True, text="<tool_call><wrong>")
+    assert speculative[:2] == plain[:2]
+    assert speculative[2].snapshot == plain[2].snapshot
+    assert speculative[3] == plain[3]
+
+
+def test_speculative_step_matches_plain_at_stop_sequences() -> None:
+    speculative = _run_blocks(speculative=True, tool=False, text="aSTOPb", stop_sequences=(b"STOP",))
+    plain = _run_blocks(speculative=False, tool=False, text="aSTOPb", stop_sequences=(b"STOP",))
+    assert speculative[:2] == plain[:2]
+    assert speculative[3] == plain[3]
+
+
+def test_cancellation_publishes_only_the_completed_native_block() -> None:
+    cancelled = threading.Event()
+    calls = 0
+
+    def speculative(first: int, *args: Any) -> list[int]:
+        nonlocal calls
+        calls += 1
+        cancelled.set()
+        return [first, first + 1]
+
+    with ds4py.open("f.gguf", native=native_for(speculative=speculative), mtp=True, cancel=cancelled) as engine:
+        session = engine.session()
+        session.append_tokens([5, 6], "user")
+        events = list(session.run_round(max_tokens=10))
+        native_calls = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
+    assert events[-1] == Stopped("interrupted")
+    assert calls == 1
+    assert len([call for call in native_calls if call[0] == "note_output"]) == 2
+
+
+def test_speculative_context_reserve_rewinds_the_suffix() -> None:
+    def speculative(first: int, *args: Any) -> list[int]:
+        return list(range(first, first + 10))
+
+    events, calls = run(native_for(speculative=speculative), mtp=True, max_tokens=10, ctx=10)
+    assert events[-1] == Stopped("context_reserve")
+    assert ("rewind", 9) in calls
+    assert len([call for call in calls if call[0] == "note_output"]) == 7
+
+
+def test_speculative_reserve_resume_does_not_reset_presence() -> None:
+    native = native_for(speculative=lambda first, *args: [first, first + 1])
+    with ds4py.open("f.gguf", ctx=673, think=ThinkMode.NONE, native=native, mtp=True) as engine:
+        engine.configure_sampling(presence_penalty=1.5)
+        session = engine.session()
+        session.append_user("hi")
+        events = session.run_round()
+        initial = []
+        for event in events:
+            initial.append(event)
+            if isinstance(event, ReserveReached):
+                pause = event
+                break
+        else:
+            raise AssertionError("speculative round did not pause")
+        session._worker.call(lambda e, s: setattr(s, "_ctx", 1024)).result()
+        pause.resume(0)
+        completed = [*initial, *list(events)]
+        assert completed[-1] == Stopped("stop_token")
+        calls = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
+        assert calls.count(("begin_sampling", 1.5)) == 1
+        retained = [event.id for event in completed if isinstance(event, Token)]
+        assert [call for call in calls if call[0] == "note_output"] == [("note_output", token) for token in retained]
+
+
+def test_payload_round_trip_after_speculative_rewind() -> None:
+    def speculative(first: int, *args: Any) -> list[int]:
+        return [first, FAKE_EOS, first + 1]
+
+    with ds4py.open("f.gguf", native=native_for(speculative=speculative), mtp=True) as engine:
+        session = engine.session()
+        session.append_tokens([5, 6], "user")
+        assert list(session.run_round())[-1] == Stopped("stop_token")
+        assert session.transcript.tokens == (5, 6, 112)
+        saved = io.BytesIO()
+        session.save_payload(saved, header=b"test")
+        payload = saved.getvalue()
+        assert payload[:4] == b"test"
+        loaded = session.load_payload(io.BytesIO(payload[4:]), payload_bytes=len(payload) - 4)
+        assert loaded == [5, 6, 112]
+        assert session._worker.call(lambda e, s: s.tokens()).result() == loaded
+
+
+class RestartSession:
+    def __init__(self, first: int, marker: int, following: int, *, suffix: list[int] | None = None) -> None:
+        self.tokens = [5, 6]
+        self.samples = iter((first, *(suffix if suffix is not None else [following]), FAKE_EOS))
+        self.marker = marker
+        self.following = following
+        self.calls: list[tuple[Any, ...]] = []
+        self.rng = 0
+
+    def pos(self) -> int:
+        return len(self.tokens)
+
+    def ctx(self) -> int:
+        return 100
+
+    def sample(self, *args: Any) -> int:
+        return next(self.samples)
+
+    def eval(self, token: int) -> None:
+        self.tokens.append(token)
+        self.calls.append(("eval", token))
+
+    def eval_speculative(self, first: int, *args: Any) -> list[int]:
+        block = [first]
+        # The first native block contains a boundary marker and a later token.
+        if not any(call[0] == "eval_speculative" for call in self.calls):
+            block = [first, self.marker, self.following]
+        self.tokens.extend(block)
+        self.calls.append(("eval_speculative", first, tuple(block)))
+        return block
+
+    def rewind(self, position: int) -> None:
+        del self.tokens[position:]
+        self.calls.append(("rewind", position))
+
+    def begin_sampling(self, presence_penalty: float) -> None:
+        pass
+
+    def note_output(self, token: int) -> None:
+        self.calls.append(("note_output", token))
+
+
+def test_exact_sampling_restarts_at_a_reachable_greedy_boundary() -> None:
+    native = native_for()
+    native._info = replace(native._info, family="qwen", is_qwen4=True, mtp_exact_sampling=True)
+    engine = native.open_engine(EngineConfig(Path("f"), mtp=True))
+    first = tokenize_rendered("a")[0]
+    call = tokenize_rendered("<tool_call><function=read><parameter=path>x</parameter></function></tool_call>")
+    marker = call[0]
+    suffix = call[1:]
+    following = suffix[0]
+    session = RestartSession(first, marker, following, suffix=suffix)
+    transcript = Transcript()
+    transcript.append([5, 6], "user")
+    stream = RoundStream(engine.info(), ThinkMode.NONE)
+    reason = generate(
+        engine,
+        cast("SessionHandle", session),
+        GenerateJob(
+            SamplingPolicy(temperature=0.6),
+            Rng(1),
+            100,
+            transcript,
+            think_mode=ThinkMode.NONE,
+            stream=stream,
+            control=stream.control,
+            decode_step=SpeculativeStep(),
+        ),
+        cancelled=lambda: False,
+        emit=lambda event: None,
+    )
+    block_start = 2
+    assert reason == "tool_call_complete", (session.calls, transcript.tokens, stream.snapshot)
+    assert ("rewind", block_start + 1) in session.calls
+    assert ("eval", marker) in session.calls
+    assert transcript.tokens == (5, 6, first, marker, *suffix)
+    assert [call for call in session.calls if call[0] == "note_output"] == [
+        ("note_output", token) for token in (first, marker, *suffix)
+    ]
+
+
+def test_empty_speculative_block_is_a_decode_error() -> None:
+    with pytest.raises(EngineError, match="decode returned no tokens"):
+        run(native_for(speculative=lambda *args: []), mtp=True)
+
+
+def test_empty_speculative_block_after_cancellation_is_interrupted() -> None:
+    cancelled = threading.Event()
+
+    def speculative(*args: Any) -> list[int]:
+        cancelled.set()
+        return []
+
+    with ds4py.open("f.gguf", native=native_for(speculative=speculative), mtp=True, cancel=cancelled) as engine:
+        session = engine.session()
+        session.append_tokens([5, 6], "user")
+        events = list(session.run_round(max_tokens=2))
+    assert events[-1] == Stopped("interrupted")

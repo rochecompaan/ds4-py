@@ -1,9 +1,11 @@
+import ctypes
 import fcntl
 import hashlib
 import os
 import re
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Never, cast
 
 import pytest
@@ -20,6 +22,7 @@ from ds4py._native.loader import load_library
 from ds4py._native.modelcheck import NATIVE_REFUSED, PYTHON_ERROR, exit_error
 from ds4py._native.protocol import EngineConfig, ThinkMode, family_of
 from ds4py._native.structs import ABI_PROFILE_V1, ABI_PROFILE_V2, EngineOptions, LegacyEngineOptions
+from ds4py.engine.sampling import SamplingPolicy
 from ds4py.errors import (
     AbiMismatch,
     EmptyPromptError,
@@ -131,6 +134,13 @@ def test_engine_options(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
         engine_options(EngineConfig(Path("/m"), backend="vulkan"), profile=ABI_PROFILE_V2)
 
 
+def test_engine_options_embedded_mtp_defaults_off() -> None:
+    config = EngineConfig(Path("/model.gguf"))
+    assert engine_options(config).glm_mtp is False
+    assert engine_options(config, profile="ds4-v1").glm_mtp is False
+    assert engine_options(EngineConfig(Path("/model.gguf"), mtp=True)).glm_mtp is True
+
+
 def test_engine_options_mtp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     config = EngineConfig(Path("model.gguf"), mtp_path=Path("drafter.gguf"))
@@ -143,6 +153,36 @@ def test_engine_options_mtp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 def test_engine_options_mtp_draft_tokens(draft_tokens: int) -> None:
     config = EngineConfig(Path("/model.gguf"), mtp_draft_tokens=draft_tokens)
     assert engine_options(config, profile=ABI_PROFILE_V2).mtp_draft_tokens == draft_tokens
+
+
+def test_native_eval_speculative_uses_exact_native_contract(stub_engine: Any) -> None:
+    engine, handle = stub_engine
+    session = engine.create_session(64)
+    session.sync([5, 6])
+    rng = ctypes.c_uint64(9)
+    policy = SamplingPolicy(temperature=0.5, top_k=7, top_p=0.75, min_p=0.25)
+    assert session.eval_speculative(7, 3, 0, policy, rng) == [7, 8, 9]
+    handle.stub_speculative_call.restype = ctypes.c_char_p
+    assert handle.stub_speculative_call() == b"7,3,0,0.50,7,0.75,0.25,9,17"
+    handle.stub_speculative_status(-1)
+    with pytest.raises(EngineError, match="speculative rejected"):
+        session.eval_speculative(7, 3, 0, policy, rng)
+    handle.stub_speculative_status(0)
+    assert session.eval_speculative(7, 3, 0, policy, rng) == []
+
+
+def test_modelcheck_forwards_embedded_mtp(monkeypatch: pytest.MonkeyPatch) -> None:
+    from ds4py._native import modelcheck
+
+    seen = []
+
+    def run(command: list[str], **kwargs: Any) -> Any:
+        seen.append(command)
+        return SimpleNamespace(returncode=0, stderr="")
+
+    monkeypatch.setattr(modelcheck.subprocess, "run", run)
+    modelcheck.inspect_model(Path("libds4.so"), EngineConfig(Path("m.gguf"), mtp=True), Path("lock"))
+    assert seen[0][-1] == "1"
 
 
 def test_mtp_path_lifetime(stub_engine: Any, tmp_path: Path) -> None:
@@ -519,6 +559,14 @@ def test_legacy_info_does_not_claim_qwen4_or_speculative_capabilities(stub_engin
     assert info.is_qwen4_35b is False
     assert info.mtp_exact_sampling is False
     assert info.has_speculative is False
+
+
+def test_stub_info_separates_qwen4_identity_from_speculative_symbol(stub_engine: Any) -> None:
+    legacy, _ = stub_engine
+    info = legacy.info()
+    assert info.is_qwen4_35b is False
+    assert info.mtp_exact_sampling is False
+    assert info.has_speculative is True
 
 
 @pytest.mark.parametrize("profile", [ABI_PROFILE_V1, ABI_PROFILE_V2])

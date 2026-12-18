@@ -399,6 +399,7 @@ def test_agent_cli_maps_engine_sampling_policy_history_and_workspace(
         "seed": 1,
         "threads": 2,
         "lib": tmp_path / "libds4.dylib",
+        "mtp": False,
     }
     made = next(item for item in created if item.kind == "model").model
     assert made.kwargs == {

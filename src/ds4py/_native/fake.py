@@ -130,6 +130,7 @@ class FakeNative:
         info: EngineInfo | None = None,
         payload_support: bool | None = None,
         library_identity: LibraryIdentity | None = None,
+        speculative: Callable[..., Sequence[int]] | None = None,
     ) -> None:
         if chunk <= 0:
             raise ValueError("chunk must be positive")
@@ -145,6 +146,7 @@ class FakeNative:
             else LibraryIdentity(source_commit="fake", library_sha256="0" * 64)
         )
         self.payload_support = payload_support
+        self.speculative = speculative
         self.payload_support_threads: list[int] = []
         self._info = (
             info
@@ -164,6 +166,8 @@ class FakeNative:
         )
 
     def open_engine(self, config: EngineConfig) -> FakeEngine:
+        if not config.mtp:
+            self._info = replace(self._info, mtp_draft_tokens=1)
         return FakeEngine(self)
 
     def bind(self, name: str) -> Callable[..., Any]:
@@ -432,6 +436,33 @@ class FakeSession(_Handle):
         self._tokens.append(token)
         self._logits = None
         self.calls.append(("eval", token))
+
+    def eval_speculative(
+        self,
+        first_token: int,
+        max_tokens: int,
+        eos_token: int,
+        sampling: Any,
+        rng: Any,
+    ) -> list[int]:
+        self._check()
+        provider = self._native.speculative
+        tokens = list(
+            provider(
+                first_token,
+                max_tokens,
+                eos_token,
+                sampling,
+                rng,
+            )
+            if provider is not None
+            else [first_token]
+        )
+        self._tokens.extend(tokens)
+        self._valid = True
+        self._logits = None
+        self.calls.append(("eval_speculative", first_token, max_tokens, tuple(tokens)))
+        return tokens
 
     def begin_sampling(self, presence_penalty: float) -> None:
         self._check()

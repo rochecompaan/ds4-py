@@ -55,14 +55,17 @@ def test_open_forwards_mtp_configuration(tmp_path: Path, monkeypatch: pytest.Mon
         "model.gguf",
         mtp_path="drafter.gguf",
         mtp_draft_tokens=7,
+        mtp=True,
         native=FakeNative(),
     ) as engine:
         assert engine.config.mtp_path == tmp_path / "drafter.gguf"
         assert engine.config.mtp_draft_tokens == 7
+        assert engine.config.mtp is True
         assert config_threads == [caller_thread]
     with ds4py.open("model.gguf", native=FakeNative()) as engine:
         assert engine.config.mtp_path is None
         assert engine.config.mtp_draft_tokens == 1
+        assert engine.config.mtp is False
 
 
 @pytest.mark.parametrize("fail", [False, True])

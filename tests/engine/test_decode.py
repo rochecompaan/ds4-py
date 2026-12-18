@@ -124,6 +124,9 @@ def test_sampling_needs_a_valid_state() -> None:
 
 
 class StubEngine:
+    def info(self) -> Any:
+        return FakeNative()._info
+
     def is_stop(self, token: Any) -> Any:
         return token == 0
 
