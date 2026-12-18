@@ -320,7 +320,7 @@ def test_qwen4_35b_tool_results_use_one_native_tool_message() -> None:
             session.transcript.tokens[tool_segments[0].start : tool_segments[0].end],
         )
         assert text == (
-            "<|im_start|>tool\nTool result 1 (read_file):\nresult 1\nTool result 2 (edit_file):\nresult 2\n<|im_end|>\n"
+            "<|im_start|>tool\nTool result 1 (read_file):\nresult 1\nTool result 2 (edit_file):\nresult 2\n\n<|im_end|>\n"
         )
 
 
