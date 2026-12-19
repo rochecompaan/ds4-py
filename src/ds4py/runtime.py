@@ -949,7 +949,7 @@ class AgentRuntime:
         conversation_id: str,
         host_messages: list[ModelMessage],
         *,
-        fork_kind: HostForkKind | None,
+        fork_kind: HostForkKind,
     ) -> None:
         """Adopt the host's fork ID while retaining session-scoped state."""
 
@@ -982,6 +982,8 @@ class AgentRuntime:
         """Select and commit a host head while adoption owns the lifecycle slot."""
         host_messages = list(messages)
         if reason == "fork":
+            if fork_kind is None:
+                raise AssertionError("validated hosted fork requires a kind")
             self._fork_host_conversation(conversation_id, host_messages, fork_kind=fork_kind)
             return
         if conversation_id == self._session.id and self._messages == host_messages:
