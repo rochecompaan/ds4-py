@@ -41,13 +41,26 @@ def native_for(
 
 
 def run(
-    native: FakeNative, *, mtp: bool, max_tokens: int = 1, hook: bool = False, ctx: int = 100
+    native: FakeNative,
+    *,
+    mtp: bool,
+    max_tokens: int = 1,
+    hook: bool = False,
+    ctx: int = 1000,
+    hooks: tuple[Any, ...] = (),
+    chat: bool = False,
+    think: int = ThinkMode.HIGH,
 ) -> tuple[list[Any], Any]:
-    with ds4py.open("f.gguf", native=native, mtp=mtp, ctx=ctx) as engine:
+    with ds4py.open("f.gguf", native=native, mtp=mtp, ctx=ctx, think=think) as engine:
         session = engine.session()
-        session.append_tokens([5, 6], "user")
+        if chat:
+            session.append_user("hi")
+        else:
+            session.append_tokens([5, 6], "user")
         if hook:
             session.add_logits_hook(lambda view: None)
+        for item in hooks:
+            session.add_logits_hook(item)
         events = list(session.run_round(max_tokens=max_tokens))
         calls = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
     return events, calls
@@ -97,6 +110,73 @@ def test_draft_capacity_one_keeps_plain_step() -> None:
 def test_logits_hooks_force_plain_step() -> None:
     _, calls = run(native_for(), mtp=True, hook=True)
     assert not any(call[0] == "eval_speculative" for call in calls)
+
+
+class CooperativeThinkHook:
+    def __init__(self) -> None:
+        self.calls = 0
+        self.predicate_calls = 0
+        self.predicates = []
+
+    def __call__(self, view: Any) -> None:
+        self.calls += 1
+
+    def requires_plain_decode(self, *, in_think: bool) -> bool:
+        self.predicate_calls += 1
+        self.predicates.append(in_think)
+        return in_think
+
+
+def test_cooperative_hook_outside_think_allows_speculative_chat() -> None:
+    hook = CooperativeThinkHook()
+    _, calls = run(native_for(), mtp=True, max_tokens=2, hooks=(hook,), chat=True, think=ThinkMode.NONE)
+    assert any(call[0] == "eval_speculative" for call in calls)
+
+
+def test_cooperative_hook_keeps_raw_rounds_plain() -> None:
+    hook = CooperativeThinkHook()
+    _, calls = run(native_for(), mtp=True, max_tokens=2, hooks=(hook,))
+    assert not any(call[0] == "eval_speculative" for call in calls)
+
+
+def test_mixed_cooperative_and_opaque_hooks_stay_plain() -> None:
+    hook = CooperativeThinkHook()
+    _, calls = run(native_for(), mtp=True, max_tokens=2, hooks=(hook, lambda view: None), chat=True)
+    assert not any(call[0] == "eval_speculative" for call in calls)
+
+
+def test_cooperative_hook_switches_from_plain_to_speculative_after_think_close() -> None:
+    tokens = [*tokenize_rendered("a"), *tokenize_rendered("</think>"), *tokenize_rendered("bc"), FAKE_EOS]
+    host_samples = iter([tokens[0], tokens[1], tokens[2], FAKE_EOS])
+
+    def script(prompt: Any, generated: Any) -> int:
+        return next(host_samples)
+
+    native = native_for(script=script, speculative=lambda first, *args: [first, first + 1])
+    native._info = replace(native._info, family="qwen", is_qwen4=True)
+    hook = CooperativeThinkHook()
+    _, calls = run(native, mtp=True, max_tokens=4, hooks=(hook,), chat=True)
+    names = [call[0] for call in calls]
+    assert "eval_speculative" in names
+    eval_speculative = names.index("eval_speculative")
+    assert len([name for name in names[:eval_speculative] if name == "eval"]) >= 2
+
+
+def test_cooperative_hook_rewinds_block_that_opens_think() -> None:
+    tokens = [*tokenize_rendered("</think>a<think>b"), FAKE_EOS]
+    host_samples = iter([tokens[0], tokens[1], tokens[-2], FAKE_EOS])
+
+    def script(prompt: Any, generated: Any) -> int:
+        return next(host_samples)
+
+    native = native_for(script=script, speculative=lambda *args: list(tokens[1:-1]))
+    native._info = replace(native._info, family="qwen", is_qwen4=True)
+    hook = CooperativeThinkHook()
+    _, calls = run(native, mtp=True, max_tokens=10, hooks=(hook,), chat=True)
+    names = [call[0] for call in calls]
+    eval_index = names.index("eval_speculative")
+    assert "rewind" in names[eval_index:]
+    assert "eval" in names[eval_index:]
 
 
 def test_speculative_step_honors_remaining_budget() -> None:
