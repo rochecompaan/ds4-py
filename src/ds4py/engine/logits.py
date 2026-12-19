@@ -1,7 +1,8 @@
 """Lazy logits access and canonical-plus-staged pre-sample decode metadata."""
 
 from array import array
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -20,7 +21,9 @@ class LogitsView:
     transcript and public events still change only after native commit. Hooks
     must not call engine, session, harness, cancellation, or blocking-I/O APIs.
     They run synchronously on the native worker thread, so those calls can
-    deadlock the worker. Use only this view and hook-owned state.
+    deadlock the worker. Use only this view and hook-owned state. Cooperative
+    speculative hooks are not invoked for each token inside a native block;
+    their region predicate decides where ordinary one-token invocation resumes.
     """
 
     def __init__(self, session: SessionHandle, vocab_size: int) -> None:
@@ -97,3 +100,27 @@ class LogitsView:
         self.logits()
         self._buffer[token_id] += delta
         self.set_logits(self._buffer)
+
+
+class CooperativeLogitsHook(Protocol):
+    """Opt-in hook that permits native speculation outside selected regions.
+
+    ``requires_plain_decode`` runs synchronously on the worker thread before
+    each native block and after every staged token. Returning true selects the
+    ordinary one-token path, including ``__call__`` before every sample. If a
+    native block changes the requested region, its suffix is rewound before
+    plain decoding resumes. The predicate must not call engine, session,
+    cancellation, or blocking-I/O APIs. Exceptions poison the worker when a
+    native block has already committed tokens.
+    """
+
+    def __call__(self, view: LogitsView) -> None:
+        """Inspect or modify logits on the ordinary one-token decode path."""
+        ...
+
+    def requires_plain_decode(self, *, in_think: bool) -> bool:
+        """Return whether decoding must remain on the one-token hook path."""
+        ...
+
+
+type LogitsHook = Callable[[LogitsView], None] | CooperativeLogitsHook

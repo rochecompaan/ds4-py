@@ -132,6 +132,7 @@ def test_cooperative_hook_outside_think_allows_speculative_chat() -> None:
     hook = CooperativeThinkHook()
     _, calls = run(native_for(), mtp=True, max_tokens=2, hooks=(hook,), chat=True, think=ThinkMode.NONE)
     assert any(call[0] == "eval_speculative" for call in calls)
+    assert hook.calls >= 1
 
 
 def test_cooperative_hook_keeps_raw_rounds_plain() -> None:
@@ -173,11 +174,22 @@ def test_cooperative_hook_rewinds_block_that_opens_think() -> None:
     native = native_for(script=script, speculative=lambda *args: list(tokens[1:-1]))
     native._info = replace(native._info, family="qwen", is_qwen4=True)
     hook = CooperativeThinkHook()
-    _, calls = run(native, mtp=True, max_tokens=10, hooks=(hook,), chat=True)
-    names = [call[0] for call in calls]
-    eval_index = names.index("eval_speculative")
-    assert "rewind" in names[eval_index:]
-    assert "eval" in names[eval_index:]
+    with ds4py.open("f.gguf", native=native, mtp=True, ctx=1000) as engine:
+        session = engine.session()
+        session.append_user("hi")
+        session.add_logits_hook(hook)
+        events = list(session.run_round(max_tokens=10))
+        calls = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
+
+    assert [event.id for event in events if isinstance(event, Token)] == tokens[:-1]
+    speculative_index = next(i for i, call in enumerate(calls) if call[0] == "eval_speculative")
+    expected_rewind = sum(call[1] for call in calls[:speculative_index] if call[0] == "sync") + 3
+    assert ("rewind", expected_rewind) in calls
+    assert [call[1] for call in calls if call[0] == "note_output"] == tokens[:-1]
+    assert events[-1] == Stopped("stop_token")
+    assert hook.predicates[:2] == [True, False]
+    assert True in hook.predicates[2:]
+    assert hook.calls >= 3
 
 
 def test_cooperative_predicate_failure_poisons_the_worker() -> None:

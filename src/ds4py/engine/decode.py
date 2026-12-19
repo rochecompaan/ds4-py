@@ -8,7 +8,7 @@ from ds4py._native.protocol import SyncStatus
 from ds4py.errors import EngineError
 
 from .events import Event, Token
-from .logits import LogitsView
+from .logits import LogitsHook, LogitsView
 from .pause import ControlSpan
 
 if TYPE_CHECKING:
@@ -36,7 +36,7 @@ class GenerateJob:
     reserve: int = 1
     think_mode: int | None = None
     stream: RoundStream | None = None
-    logits_hooks: tuple[Callable[[LogitsView], None], ...] = ()
+    logits_hooks: tuple[LogitsHook, ...] = ()
     control: ControlSpan = field(default_factory=ControlSpan)
     resume: bool = False
     sampled_tokens: list[int] = field(default_factory=list)
