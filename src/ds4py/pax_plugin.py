@@ -187,7 +187,7 @@ class DS4Plugin(Plugin[DS4Settings]):
 
     def __init__(self, host: PluginHost, settings: DS4Settings) -> None:
         super().__init__(host, settings)
-        runtime, close_engine, extension = _open_runtime(settings, Path(self.host.workspace))
+        runtime, close_engine, extension = _open_runtime(settings, Path(self.host.directory))
         try:
             contributions = _configure_pax(extension, self.host, runtime)
         except BaseException:

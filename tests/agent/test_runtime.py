@@ -341,7 +341,7 @@ def runtime_steps(directory: Any) -> Any:
     return FileStepStore(Path(directory))
 
 
-def test_prefill_trace_uses_persistence_step_indices(tmp_path: Path) -> None:
+def test_prefill_trace_keeps_model_rounds_with_deduplicated_snapshots(tmp_path: Path) -> None:
     project = project_dir(tmp_path)
     store = SessionStore(tmp_path / "home")
     trace_path = tmp_path / "prefill.jsonl"
@@ -364,8 +364,8 @@ def test_prefill_trace_uses_persistence_step_indices(tmp_path: Path) -> None:
     read_replay(trace_path)  # Validate the records before inspecting harness-only metadata.
     trace_steps = [json.loads(line)["step_index"] for line in trace_path.read_text().splitlines()]
     snapshot_steps = sorted({snapshot.step_index for snapshot in snapshots})
-    assert snapshot_steps == [1, 2]
-    assert trace_steps == snapshot_steps
+    assert snapshot_steps == [1]
+    assert trace_steps == [1, 2]
 
 
 def test_run_record_is_valid_jsonl_with_ids_and_hex_token_bytes(tmp_path: Path) -> None:

@@ -86,7 +86,7 @@ def run_profile(
         original = ShellToolset.run_command
 
         async def spy(self: Any, ctx: RunContext[object], command: str, **kwargs: Any) -> Any:
-            shell_timeouts.append(kwargs.get("timeout_seconds"))
+            shell_timeouts.append(kwargs.get("timeout"))
             return await original(self, ctx, command, **kwargs)
 
         monkeypatch.setattr(ShellToolset, "run_command", spy)

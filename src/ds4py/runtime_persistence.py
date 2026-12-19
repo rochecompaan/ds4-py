@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from copy import deepcopy
 from datetime import datetime
@@ -17,11 +16,10 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
-from pydantic_ai_harness._history import STORED_HISTORY_CONTEXT
 from pydantic_ai_harness.media import restore_media
 from pydantic_ai_harness.step_persistence import ContinuableSnapshot, FileStepStore, SnapshotState
+from pydantic_ai_harness.step_persistence._messages import restore_instructions
 
-from ds4py._json import is_string_key_mapping
 from ds4py._pydantic_ai_compat import preserve_legacy_retry_metadata
 from ds4py.errors import VisionUnsupported
 from ds4py.store import SaveRecord, token_digest
@@ -41,31 +39,25 @@ def _optional_string(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _snapshot_data(text: str) -> Mapping[str, object]:
-    data = json.loads(text)
-    if not is_string_key_mapping(data):
-        raise TypeError("snapshot must be a JSON object")
-    return data
-
-
 class DS4FileStepStore(FileStepStore):
-    """Preserve serialized retry identity across the Pydantic AI 2.79 migration.
+    """Preserve serialized retry identity across the Pydantic AI 2.82 migration.
 
-    These overrides mirror Harness 0.79.0 ``FileStepStore.list_snapshots`` and
+    These overrides mirror Harness 0.82 ``FileStepStore.list_snapshots`` and
     ``FileStepStore.latest_snapshot`` so each snapshot keeps its raw retry metadata.
     Recheck the mirrored methods and private media helpers on every Harness upgrade
     until Harness exposes a snapshot decode hook.
     """
 
-    async def _decode_snapshot(self, run_id: str, data: Mapping[str, object]) -> ContinuableSnapshot:
+    async def _decode_snapshot(
+        self,
+        run_id: str,
+        data: Mapping[str, object],
+        messages_json: object,
+    ) -> ContinuableSnapshot:
         raw_messages = data["messages"]
-        messages_json = raw_messages
         if self._media_store is not None:
             messages_json = await restore_media(messages_json, media_store=self._media_store)
-        messages: list[ModelMessage] = ModelMessagesTypeAdapter.validate_python(
-            messages_json,
-            context=STORED_HISTORY_CONTEXT,
-        )
+        messages: list[ModelMessage] = ModelMessagesTypeAdapter.validate_python(messages_json)
         preserve_legacy_retry_metadata(messages, raw_messages)
         timestamp = data.get("timestamp")
         step = data.get("step_index")
@@ -86,14 +78,14 @@ class DS4FileStepStore(FileStepStore):
 
     @override
     async def list_snapshots(self, *, run_id: str, include_interrupted: bool = False) -> list[ContinuableSnapshot]:
-        texts = await anyio.to_thread.run_sync(self._sync_read_snapshot_texts, run_id)
+        parsed, stored_instructions = await anyio.to_thread.run_sync(self._sync_read_snapshot_texts, run_id)
         snapshots: list[ContinuableSnapshot] = []
-        for text in texts:
+        for data in parsed:
             try:
-                data = _snapshot_data(text)
                 if data.get("state") == "interrupted" and not include_interrupted:
                     continue
-                snapshots.append(await self._decode_snapshot(run_id, data))
+                messages_json = restore_instructions(data.get("messages"), stored_instructions)
+                snapshots.append(await self._decode_snapshot(run_id, data, messages_json))
             except Exception:
                 _LOGGER.warning("Skipping unparsable snapshot for run %s", run_id, exc_info=True)
         return snapshots
@@ -103,8 +95,8 @@ class DS4FileStepStore(FileStepStore):
         loaded = await anyio.to_thread.run_sync(self._sync_load_latest_snapshot, run_id, include_interrupted)
         if loaded is None:
             return None
-        data, _raw_messages = loaded
-        return await self._decode_snapshot(run_id, data)
+        data, messages_json = loaded
+        return await self._decode_snapshot(run_id, data, messages_json)
 
 
 def _contains_image(content: object) -> bool:

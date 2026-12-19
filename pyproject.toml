@@ -14,12 +14,21 @@ dependencies = [
 ]
 optional-dependencies.agent = [
   "prompt-toolkit>=3.0.52,<4",
-  "pydantic-ai-harness[cli]==0.79.0",
-  # Temporary ConversationChanged contract backport: pydantic/pydantic-ai#18635; cleanup: ds4-py#70.
+  # Temporary ConversationChanged contract fork: pydantic/pydantic-ai#18635; cleanup: ds4-py#70.
+  """\
+  pydantic-ai-harness[cli] @ \
+  git+https://github.com/rochecompaan/pydantic-ai@396e93f27c3c4e44513f2471cc90ba0fd5d57348#subdirectory=src/pydantic_ai\
+  _harness\
+  """,
   """\
   pydantic-ai-pax @ \
-  git+https://github.com/rochecompaan/pydantic-ai@2e6531d27688dac851c2e8e79776556b95b0dd94#subdirectory=src/pydantic_ai\
+  git+https://github.com/rochecompaan/pydantic-ai@396e93f27c3c4e44513f2471cc90ba0fd5d57348#subdirectory=src/pydantic_ai\
   _pax\
+  """,
+  """\
+  pydantic-ai-slim @ \
+  git+https://github.com/rochecompaan/pydantic-ai@396e93f27c3c4e44513f2471cc90ba0fd5d57348#subdirectory=pydantic_ai_sli\
+  m\
   """,
   "pyfiglet>=1.0.4",
   "rich>=14",
@@ -33,10 +42,6 @@ dev = [
   "ruff>=0.17.3",
   "ty==0.0.95",
 ]
-
-[tool.uv]
-# Do not discover development Harness/core packages from the temporary Pax Git workspace.
-no-sources-package = [ "pydantic-ai-harness", "pydantic-ai-slim" ]
 
 [tool.ruff]
 line-length = 120

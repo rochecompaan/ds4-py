@@ -1,5 +1,6 @@
 """Real pseudo-terminal drivers and persistence assertions for Pax tests."""
 
+import asyncio
 import contextlib
 import errno
 import json
@@ -13,8 +14,11 @@ import time
 from collections.abc import Generator
 from pathlib import Path
 
-# Temporary label for the pinned ConversationChanged backport; restore 0.79.0 with ds4-py#70.
-PAX_VERSION_MARKER = "pydantic-ai-pax 2e6531d27"
+from pydantic_ai.messages import ModelMessagesTypeAdapter
+from pydantic_ai_harness.step_persistence import FileStepStore
+
+# Temporary label for the pinned ConversationChanged fork; restore a released version with ds4-py#70.
+PAX_VERSION_MARKER = "pydantic-ai-pax 396e93f27"
 
 _ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\].*?(?:\x07|\x1b\\))", re.DOTALL)
 
@@ -205,4 +209,7 @@ def assert_coherent_records(
         assert all(count == 1 for _, count in terminal_counts)
         row = database.execute("SELECT messages FROM conversations WHERE id = ?", (session_id,)).fetchone()
         assert row is not None
-        assert json.loads(row[0]) == snapshot["messages"]
+        loaded = asyncio.run(FileStepStore(session_dir / "steps").latest_snapshot(run_id=record["run_id"]))
+        assert loaded is not None
+        restored_messages = ModelMessagesTypeAdapter.dump_python(loaded.messages, mode="json")
+        assert json.loads(row[0]) == restored_messages
