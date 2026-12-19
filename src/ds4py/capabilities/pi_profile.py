@@ -182,7 +182,7 @@ class PiToolset(WrapperToolset[object]):
     def _bash_args(self, args: Mapping[str, object]) -> dict[str, object]:
         return {
             "command": _string(args, "command"),
-            "timeout_seconds": args.get("timeout"),
+            "timeout": args.get("timeout"),
         }
 
     async def _edit_args(self, args: Mapping[str, object], ctx: RunContext[object]) -> dict[str, object]:

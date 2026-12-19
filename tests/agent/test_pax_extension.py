@@ -20,7 +20,7 @@ from ds4py.engine.sampling import SamplingPolicy
 from ds4py.errors import Ds4pyError
 from ds4py.pax_plugin import DS4Settings
 from ds4py.runtime import AgentRuntime
-from tests.pax_pty_support import running_terminal
+from tests.pax_pty_support import PAX_VERSION_MARKER, running_terminal
 
 FACTORY = "pax_extension_support:DownstreamExtension"
 _DRIVER = Path(__file__).with_name("pax_extension_driver.py")
@@ -185,12 +185,14 @@ def test_child_composes_the_downstream_runtime_and_records_identity_hooks(
     session, host = _session_and_host(project, settings, tmp_path)
     runtimes: list[AgentRuntime] = []
     host_ids: list[str] = []
+    identity_ids: list[str] = []
 
     async def scenario() -> None:
         loaded, runtime, _ = _load_plugin(session, host)
         runtimes.append(runtime)
         host_ids.append(session.conversation_id)
         await loaded.dispatch(SessionStart(agent=runtime.components.agent))
+        identity_ids.append(session.conversation_id)
 
         assert (await _completed_turn(loaded, session, runtime, "first")).output == "first answer"
         # The first save titles the conversation mid-turn, so the plugin re-adopts the same conversation.
@@ -201,10 +203,13 @@ def test_child_composes_the_downstream_runtime_and_records_identity_hooks(
 
         await session.clear()
         host_ids.append(session.conversation_id)
+        identity_ids.append(session.conversation_id)
         await session.clear()
         host_ids.append(session.conversation_id)
+        identity_ids.append(session.conversation_id)
         await session.resume(saved_id)
         host_ids.append(session.conversation_id)
+        identity_ids.append(session.conversation_id)
         assert host_ids[-1] == saved_id
         assert dump(session.messages) == expected_resume
         assert dump(runtime.messages) == expected_resume
@@ -255,11 +260,11 @@ def test_child_composes_the_downstream_runtime_and_records_identity_hooks(
     assert runtimes[0].model.sampling == SamplingPolicy(temperature=0.125, top_k=7)
 
     identity = events[2:]
-    assert [event["event"] for event in identity] == ["before-identity", "after-identity"] * 6
+    assert [event["event"] for event in identity] == ["before-identity", "after-identity"] * 4
     before_ids = [event["session_id"] for event in identity[::2]]
     after_ids = [event["session_id"] for event in identity[1::2]]
-    # Startup, the titled first save, two clears, the resumed native record, and the foreground fork.
-    assert after_ids == host_ids
+    # Startup, two clears, and resume reset identity; first title and full fork deliberately do not.
+    assert after_ids == identity_ids
     # Both clears and the fork start distinct conversations; only the first conversation repeats.
     assert len(set(host_ids)) == 4
     # Each hook pair brackets one identity change, so the next old ID is the previous new ID.
@@ -356,7 +361,7 @@ def test_real_pax_child_registers_downstream_commands_status_and_identity_hooks(
     command = [sys.executable, str(_DRIVER), "--ui", "pax", "--extension-value", "from-cli"]
 
     with running_terminal(command, cwd=project, env=env, artifact=tmp_path / "pax-extension.raw") as terminal:
-        terminal.expect("pydantic-ai-pax 0.79.0")
+        terminal.expect(PAX_VERSION_MARKER)
         terminal.expect("Plugin ds4: 5 commands, 5 hooks")
         terminal.expect_idle("downstream ready")
         terminal.expect("ds4:current")
@@ -396,7 +401,7 @@ def test_real_pax_child_registers_downstream_commands_status_and_identity_hooks(
         before_new = len(_identity_events(_events(events_path)))
         new_start = len(terminal.transcript)
         terminal.send("/new\r")
-        banner = terminal.expect("pydantic-ai-pax 0.79.0", after=new_start)
+        banner = terminal.expect(PAX_VERSION_MARKER, after=new_start)
         prompt = terminal.expect("\u276f", after=banner)
         terminal.expect_idle("ready", after=prompt)
         identity = _wait_identity_events(events_path, minimum=before_new + 2)

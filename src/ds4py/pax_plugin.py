@@ -191,7 +191,7 @@ class DS4Plugin(Plugin[DS4Settings]):
 
     def __init__(self, host: PluginHost, settings: DS4Settings) -> None:
         super().__init__(host, settings)
-        runtime, close_engine, extension = _open_runtime(settings, Path(self.host.workspace))
+        runtime, close_engine, extension = _open_runtime(settings, Path(self.host.directory))
         try:
             contributions = _configure_pax(extension, self.host, runtime)
         except BaseException:
@@ -259,6 +259,8 @@ class DS4Plugin(Plugin[DS4Settings]):
         await self.runtime.adopt_host_conversation(
             event.conversation_id,
             self.host.conversation.messages,
+            reason=event.reason,
+            fork_kind=event.fork_kind,
         )
 
     async def _discard_rejected_image(self, error: BaseException | None, *, cancelled: bool = False) -> None:

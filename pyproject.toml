@@ -14,8 +14,22 @@ dependencies = [
 ]
 optional-dependencies.agent = [
   "prompt-toolkit>=3.0.52,<4",
-  "pydantic-ai-harness[cli]==0.79.0",
-  "pydantic-ai-pax==0.79.0",
+  # Temporary ConversationChanged contract fork: pydantic/pydantic-ai#18635; cleanup: ds4-py#70.
+  """\
+  pydantic-ai-harness[cli] @ \
+  git+https://github.com/rochecompaan/pydantic-ai@396e93f27c3c4e44513f2471cc90ba0fd5d57348#subdirectory=src/pydantic_ai\
+  _harness\
+  """,
+  """\
+  pydantic-ai-pax @ \
+  git+https://github.com/rochecompaan/pydantic-ai@396e93f27c3c4e44513f2471cc90ba0fd5d57348#subdirectory=src/pydantic_ai\
+  _pax\
+  """,
+  """\
+  pydantic-ai-slim @ \
+  git+https://github.com/rochecompaan/pydantic-ai@396e93f27c3c4e44513f2471cc90ba0fd5d57348#subdirectory=pydantic_ai_sli\
+  m\
+  """,
   "pyfiglet>=1.0.4",
   "rich>=14",
 ]

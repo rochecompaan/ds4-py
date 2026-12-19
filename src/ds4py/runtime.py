@@ -41,6 +41,7 @@ from pydantic_ai_harness.step_persistence import (
 
 from ds4py.agent import QuestionAnswerer, build_agent_components
 from ds4py.async_session import await_retained, drain_operation
+from ds4py.binding_provenance import message_content_hash
 from ds4py.capabilities.context import ContextComposition, ContextStrategy
 from ds4py.capabilities.run_record import DS4RunRecord
 from ds4py.capabilities.system_notes import DS4SystemNotes
@@ -87,6 +88,8 @@ class _PayloadWrite(TypedDict, total=False):
 
 
 type _ActivityKind = Literal["run", "compact", "adopt", "close"]
+type HostConversationReason = Literal["title", "new", "resume", "fork"]
+type HostForkKind = Literal["full", "truncated"]
 
 _CLOSED_MESSAGE = "the runtime is closed"
 
@@ -858,24 +861,138 @@ class AgentRuntime:
                 if self._hosted_invocation is invocation:
                     self._hosted_invocation = None
 
-    async def adopt_host_conversation(self, conversation_id: str, messages: Sequence[ModelMessage]) -> None:
-        """Align native identity with a host's new or resumed conversation.
+    def _normalize_fork_messages(
+        self, messages: list[ModelMessage], fork_kind: HostForkKind | None
+    ) -> tuple[list[ModelMessage], HostForkKind | None]:
+        host_messages = _bindable(list(messages))
+        if host_messages == self._messages:
+            return host_messages, fork_kind
 
-        A matching ds4 save restores native KV. Otherwise the next request renders
-        the host history fresh; an empty host history starts with empty native state.
-        """
+        # Pax keeps its own message copies after adoption, so reconcile every
+        # fork instead of inferring canonical identity from runtime status.
+        candidates = self.model.binder.adopt(host_messages, publish=False)
+        current = self._messages[: len(candidates)]
+        if len(candidates) <= len(self._messages) and all(
+            message_content_hash(candidate) == message_content_hash(accepted)
+            for candidate, accepted in zip(candidates, current, strict=True)
+        ):
+            # Pax can add instruction bookkeeping after the interrupted
+            # snapshot. Adopt the canonical native messages for this prefix.
+            host_messages = list(current)
+            if fork_kind == "truncated" and len(candidates) == len(self._messages):
+                # The interrupted tail was the only discarded message, so
+                # this fork point needs no native reset.
+                fork_kind = "full"
+        else:
+            host_messages = candidates
+        return host_messages, fork_kind
+
+    async def adopt_host_conversation(
+        self,
+        conversation_id: str,
+        messages: Sequence[ModelMessage],
+        *,
+        reason: HostConversationReason = "resume",
+        fork_kind: HostForkKind | None = None,
+    ) -> None:
+        """Align native identity with a host operation without inferring it from the history."""
         self._validate_host_conversation_id(conversation_id)
         self._require_open()
+        host_messages = list(messages)
+        if reason == "fork":
+            host_messages, fork_kind = self._normalize_fork_messages(host_messages, fork_kind)
+        self._validate_host_operation(conversation_id, host_messages, reason=reason, fork_kind=fork_kind)
+        if reason == "title":
+            return
         await self._stop_active()
         activity = self._claim_activity("adopt", asyncio.current_task())
         try:
-            await self._adopt_host_conversation(conversation_id, messages)
+            await self._adopt_host_conversation(conversation_id, host_messages, reason=reason, fork_kind=fork_kind)
         finally:
             self._release_activity(activity)
 
-    async def _adopt_host_conversation(self, conversation_id: str, messages: Sequence[ModelMessage]) -> None:
+    def _validate_host_operation(
+        self,
+        conversation_id: str,
+        messages: Sequence[ModelMessage],
+        *,
+        reason: HostConversationReason,
+        fork_kind: HostForkKind | None,
+    ) -> None:
+        if reason == "title":
+            if fork_kind is not None or conversation_id != self._session.id:
+                raise EngineError("a hosted title change requires the current conversation and no fork kind")
+            return
+        if reason in ("new", "resume"):
+            if fork_kind is not None:
+                raise EngineError(f"a hosted {reason} does not accept a fork kind")
+            return
+        if fork_kind == "full":
+            if list(messages) != self._messages:
+                raise EngineError("a full hosted fork requires exactly the current messages")
+            return
+        if fork_kind == "truncated":
+            prefix = list(messages)
+            if len(prefix) >= len(self._messages) or self._messages[: len(prefix)] != prefix:
+                raise EngineError("a truncated hosted fork requires a proper prefix of the current messages")
+            return
+        raise EngineError("a hosted fork requires fork_kind='full' or 'truncated'")
+
+    def _relocate_session_stores(self, session_id: str) -> None:
+        self._created_at = self._timestamp()
+        self._holder().relocate(self._step_store(session_id))
+        if self._record is not None:
+            self._record.relocate(self.store.session_dir(session_id) / "events.jsonl")
+
+    def _reset_native_history(self, messages: list[ModelMessage], *, clear_title: bool) -> None:
+        self._session._reset()
+        self.model.binder.forget()
+        self._messages = messages
+        if clear_title:
+            self._title = ""
+            self._created_at = self._timestamp()
+        self._context_owner.restore_state(messages)
+        if self._notes is not None:
+            self._notes.sync_from_segments(())
+
+    def _fork_host_conversation(
+        self,
+        conversation_id: str,
+        host_messages: list[ModelMessage],
+        *,
+        fork_kind: HostForkKind,
+    ) -> None:
+        """Adopt the host's fork ID while retaining session-scoped state."""
+
+        def reset() -> dict[str, str]:
+            self._reset_native_history(host_messages, clear_title=False)
+            return {"restore_path": "fresh"}
+
+        try:
+            self._session.fork(conversation_id, restore=reset if fork_kind == "truncated" else None)
+        finally:
+            if self._session.id == conversation_id:
+                # A restore failure still adopts the host's committed identity.
+                # Keep native records and later steps under that same identity.
+                self._messages = host_messages
+                self._relocate_session_stores(conversation_id)
+        self._status = "idle"
+
+    async def _adopt_host_conversation(
+        self,
+        conversation_id: str,
+        messages: Sequence[ModelMessage],
+        *,
+        reason: HostConversationReason,
+        fork_kind: HostForkKind | None,
+    ) -> None:
         """Select and commit a host head while adoption owns the lifecycle slot."""
         host_messages = list(messages)
+        if reason == "fork":
+            if fork_kind is None:
+                raise AssertionError("validated hosted fork requires a kind")
+            self._fork_host_conversation(conversation_id, host_messages, fork_kind=fork_kind)
+            return
         if conversation_id == self._session.id and self._messages == host_messages:
             return
         if conversation_id != self._session.id and host_messages:
@@ -899,14 +1016,7 @@ class AgentRuntime:
         def reset() -> None:
             if self._identity_hooks_configured and self._record is not None:
                 self._record.relocate(session_dir / "events.jsonl")
-            self._session._reset()
-            self.model.binder.forget()
-            self._messages = host_messages
-            self._title = ""
-            self._created_at = self._timestamp()
-            self._context_owner.restore_state(self._messages)
-            if self._notes is not None:
-                self._notes.sync_from_segments(())
+            self._reset_native_history(host_messages, clear_title=True)
 
         self._session.switch(conversation_id, restore=reset)
         if self._identity_hooks_configured:
@@ -1204,10 +1314,7 @@ class AgentRuntime:
         self._require_open()
         await self._stop_active()
         session_id = self._session.fork()
-        self._created_at = self._timestamp()
-        self._holder().relocate(self._step_store(session_id))
-        if self._record is not None:
-            self._record.relocate(self.store.session_dir(session_id) / "events.jsonl")
+        self._relocate_session_stores(session_id)
         return session_id
 
     async def close(self) -> None:

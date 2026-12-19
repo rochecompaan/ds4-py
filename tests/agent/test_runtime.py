@@ -120,6 +120,140 @@ def test_runtime_exposes_context_and_updates_hint_notes(tmp_path: Path) -> None:
             asyncio.run(runtime.close())
 
 
+def test_hosted_title_and_forks_preserve_or_reset_native_state_by_reason(tmp_path: Path) -> None:
+    with fake_engine(script=scripted_rounds("first answer", "second answer")) as engine:
+        model = make_model(engine)
+        identity_hooks: list[str] = []
+        store = SessionStore(tmp_path / "home")
+        runtime = AgentRuntime(
+            model,
+            project_dir(tmp_path),
+            store=store,
+            clock=fixed_clock,
+            before_identity_change=lambda: identity_hooks.append("before"),
+            after_identity_change=lambda: identity_hooks.append("after"),
+        )
+
+        async def scenario() -> None:
+            await runtime.run("first")
+            await runtime.run("second")
+            state = model.session.state("extension", lambda: {"retained": True})
+            model.session.set_decode_step(PlainStep())
+            tokens = model.session.transcript.tokens
+            messages = runtime.messages
+            original_id = runtime.session_id
+
+            await runtime.adopt_host_conversation(original_id, messages, reason="title")
+            assert runtime.session_id == original_id
+            assert runtime.messages == messages
+            assert model.session.transcript.tokens == tokens
+            assert isinstance(model.session._decode_step, PlainStep)
+            assert identity_hooks == []
+
+            await runtime.adopt_host_conversation("pax-full", messages, reason="fork", fork_kind="full")
+            assert runtime.session_id == "pax-full"
+            assert runtime.messages == messages
+            assert model.session.transcript.tokens == tokens
+            assert isinstance(model.session._decode_step, PlainStep)
+            assert model.session.state("extension", dict) is state
+            assert cast("Any", runtime._record).path == store.session_dir("pax-full") / "events.jsonl"
+            assert identity_hooks == []
+
+            prefix = messages[:2]
+            assert len(prefix) < len(messages)
+            await runtime.adopt_host_conversation("pax-truncated", prefix, reason="fork", fork_kind="truncated")
+            assert runtime.session_id == "pax-truncated"
+            assert runtime.messages == prefix
+            assert model.session.transcript.tokens == ()
+            assert model.binder.records() == ()
+            assert isinstance(model.session._decode_step, PlainStep)
+            assert model.session.state("extension", dict) is state
+            assert cast("Any", runtime._record).path == store.session_dir("pax-truncated") / "events.jsonl"
+            assert identity_hooks == []
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
+@pytest.mark.parametrize("invalid", ["full-mismatch", "truncated-equal", "truncated-nonprefix"])
+def test_invalid_hosted_fork_leaves_identity_records_and_native_state_unchanged(tmp_path: Path, invalid: str) -> None:
+    with fake_engine(script=scripted_rounds("answer")) as engine:
+        model = make_model(engine)
+        store = SessionStore(tmp_path / "home")
+        runtime = AgentRuntime(model, project_dir(tmp_path), store=store)
+
+        async def scenario() -> None:
+            await runtime.run("prompt")
+            original_id = runtime.session_id
+            original_messages = runtime.messages
+            original_tokens = model.session.transcript.tokens
+            original_path = cast("Any", runtime._record).path
+            state = model.session.state("extension", lambda: {"retained": True})
+            if invalid == "full-mismatch":
+                messages: list[Any] = []
+                fork_kind = "full"
+            elif invalid == "truncated-equal":
+                messages = list(original_messages)
+                fork_kind = "truncated"
+            else:
+                messages = [ModelRequest(parts=[UserPromptPart(content="different")])]
+                fork_kind = "truncated"
+
+            with pytest.raises(EngineError, match="fork"):
+                await runtime.adopt_host_conversation(
+                    "pax-invalid", messages, reason="fork", fork_kind=cast("Any", fork_kind)
+                )
+            assert runtime.session_id == original_id
+            assert runtime.messages == original_messages
+            assert model.session.transcript.tokens == original_tokens
+            assert cast("Any", runtime._record).path == original_path
+            assert model.session.state("extension", dict) is state
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
+def test_failed_truncated_hosted_fork_adopts_identity_and_relocates_stores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with fake_engine(script=scripted_rounds("first answer", "second answer")) as engine:
+        model = make_model(engine)
+        store = SessionStore(tmp_path / "home")
+        runtime = AgentRuntime(model, project_dir(tmp_path), store=store)
+
+        async def scenario() -> None:
+            await runtime.run("first")
+            await runtime.run("second")
+            messages = runtime.messages
+            prefix = messages[:2]
+            state = model.session.state("extension", lambda: {"retained": True})
+            original_step_store = runtime._holder().current
+
+            def reject_restore(_messages: Any) -> None:
+                raise RuntimeError("restore failed")
+
+            monkeypatch.setattr(runtime._context_owner, "restore_state", reject_restore)
+            with pytest.raises(RuntimeError, match="restore failed"):
+                await runtime.adopt_host_conversation("pax-truncated", prefix, reason="fork", fork_kind="truncated")
+
+            assert runtime.session_id == "pax-truncated"
+            assert runtime.messages == prefix
+            assert runtime._holder().current is not original_step_store
+            assert cast("Any", runtime._record).path == store.session_dir("pax-truncated") / "events.jsonl"
+            assert model.session.transcript.tokens == ()
+            assert model.binder.records() == ()
+            assert model.session.state("extension", dict) is state
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
 def test_two_prompts_and_a_tool_round_persist_exact_snapshots(tmp_path: Path) -> None:
     project = project_dir(tmp_path)
     store = SessionStore(tmp_path / "home")
@@ -207,7 +341,7 @@ def runtime_steps(directory: Any) -> Any:
     return FileStepStore(Path(directory))
 
 
-def test_prefill_trace_uses_persistence_step_indices(tmp_path: Path) -> None:
+def test_prefill_trace_keeps_model_rounds_with_deduplicated_snapshots(tmp_path: Path) -> None:
     project = project_dir(tmp_path)
     store = SessionStore(tmp_path / "home")
     trace_path = tmp_path / "prefill.jsonl"
@@ -230,8 +364,8 @@ def test_prefill_trace_uses_persistence_step_indices(tmp_path: Path) -> None:
     read_replay(trace_path)  # Validate the records before inspecting harness-only metadata.
     trace_steps = [json.loads(line)["step_index"] for line in trace_path.read_text().splitlines()]
     snapshot_steps = sorted({snapshot.step_index for snapshot in snapshots})
-    assert snapshot_steps == [1, 2]
-    assert trace_steps == snapshot_steps
+    assert snapshot_steps == [1]
+    assert trace_steps == [1, 2]
 
 
 def test_run_record_is_valid_jsonl_with_ids_and_hex_token_bytes(tmp_path: Path) -> None:

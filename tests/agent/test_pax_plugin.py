@@ -78,7 +78,7 @@ def _session_and_host(
         console=Console(force_terminal=False, color_system=None),
         settings=settings.model_dump(mode="json"),
         conversation=session,
-        workspace=lambda: project,
+        directory=lambda: project,
         interrupt=interrupt or (lambda: False),
     )
     return session, host
@@ -99,7 +99,7 @@ def _load_plugin(
         console=host.console,
         settings={},
         conversation=session,
-        workspace=lambda: host.workspace,
+        directory=lambda: host.directory,
     )
     persistence_capabilities = list(PersistencePlugin.from_host(persistence_host).get_capabilities())
     assert sum(isinstance(item, StepPersistence) for item in loaded.capabilities) == 1

@@ -12,9 +12,16 @@ Install the core package and the agent extra from the repository root:
 uv sync --extra agent
 ```
 
-The extra pins `pydantic-ai-harness[cli]==0.59.0` and installs prompt-toolkit.
-The core engine, `ds4py raw`, `ds4py build`, and `ds4py check` do not import the
-harness or prompt-toolkit. Use `uv sync` without the extra for those commands.
+The extra also installs prompt-toolkit. The core engine, `ds4py raw`,
+`ds4py build`, and `ds4py check` do not import the harness or prompt-toolkit.
+Use `uv sync` without the extra for those commands.
+
+This branch temporarily installs Harness, Pax, and Pydantic AI from the same
+Git commit so the conversation lifecycle contract and all package versions stay
+coherent. Their development versions are derived from that commit. Consumers do
+not need a uv source override. Return all three dependencies to coordinated
+releases after the upstream lifecycle change lands; ds4-py#70 tracks that
+cleanup.
 
 ## Start an interactive session
 
