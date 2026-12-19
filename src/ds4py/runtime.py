@@ -864,10 +864,12 @@ class AgentRuntime:
     def _normalize_fork_messages(
         self, messages: list[ModelMessage], fork_kind: HostForkKind | None
     ) -> tuple[list[ModelMessage], HostForkKind | None]:
-        host_messages = _bindable(messages)
-        if len(host_messages) == len(messages) and self._status not in {"interrupted", "error"}:
+        host_messages = _bindable(list(messages))
+        if host_messages == self._messages:
             return host_messages, fork_kind
 
+        # Pax keeps its own message copies after adoption, so reconcile every
+        # fork instead of inferring canonical identity from runtime status.
         candidates = self.model.binder.adopt(host_messages, publish=False)
         current = self._messages[: len(candidates)]
         if len(candidates) <= len(self._messages) and all(

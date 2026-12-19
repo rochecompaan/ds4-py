@@ -410,6 +410,18 @@ def test_plugin_forks_after_an_interrupted_turn_without_losing_native_state(
         assert runtime.model.session.transcript.tokens == tokens
         assert runtime.model.session.state("extension", dict) is state
         assert runtime.model.session._decode_step is decode_step
+
+        second_id = session.conversation_id
+        if fork_kind == "full":
+            await session.fork()
+        else:
+            await session.fork(message_count=len(runtime.messages))
+        assert session.conversation_id != second_id
+        assert runtime.session_id == session.conversation_id
+        assert runtime.status == "idle"
+        assert runtime.messages == accepted_messages
+        assert runtime.model.session.transcript.tokens == tokens
+        assert runtime.model.session.state("extension", dict) is state
         await loaded.dispatch(SessionEnd(reason="exit"))
 
     try:
@@ -465,6 +477,18 @@ def test_plugin_forks_after_a_failed_turn_and_continues(
             await session.fork(message_count=len(accepted_messages))
 
         assert session.conversation_id != original_id
+        assert runtime.session_id == session.conversation_id
+        assert runtime.status == "idle"
+        assert runtime.messages == accepted_messages
+        assert runtime.model.session.transcript.tokens == tokens
+        assert runtime.model.session.state("extension", dict) is state
+
+        second_id = session.conversation_id
+        if fork_kind == "full":
+            await session.fork()
+        else:
+            await session.fork(message_count=len(runtime.messages))
+        assert session.conversation_id != second_id
         assert runtime.session_id == session.conversation_id
         assert runtime.status == "idle"
         assert runtime.messages == accepted_messages
