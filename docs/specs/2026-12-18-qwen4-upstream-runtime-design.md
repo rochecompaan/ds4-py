@@ -227,7 +227,12 @@ cancellation callback, turns a zero status without cancellation into
 wrapper.
 
 Production `SpeculativeStep` has `hooks_every_sample=False`; `generate()` keeps
-its existing `PlainStep` replacement when logits hooks exist. Selection
+its existing `PlainStep` replacement for ordinary and custom steps when logits
+hooks exist. The concrete speculative step instead delegates to
+`DecodeContext.requires_plain_decode`: a missing region predicate, a missing
+stream, or any predicate returning true forces one-token decoding. A fully
+cooperative hook set may use native blocks in permitted regions, with rewind
+and prefix re-sync when a block changes the requested region. Selection
 requires both `EngineInfo.mtp_draft_tokens > 1` and
 `EngineInfo.has_speculative`. `DecodeContext.remaining` is a public read-only
 remaining-token budget. The step reads it before accepting the sampled first

@@ -8,7 +8,7 @@ from ds4py._native.protocol import SyncStatus
 from ds4py.errors import EngineError
 
 from .events import Event, Token
-from .logits import LogitsView
+from .logits import LogitsHook, LogitsView
 from .pause import ControlSpan
 
 if TYPE_CHECKING:
@@ -36,7 +36,7 @@ class GenerateJob:
     reserve: int = 1
     think_mode: int | None = None
     stream: RoundStream | None = None
-    logits_hooks: tuple[Callable[[LogitsView], None], ...] = ()
+    logits_hooks: tuple[LogitsHook, ...] = ()
     control: ControlSpan = field(default_factory=ControlSpan)
     resume: bool = False
     sampled_tokens: list[int] = field(default_factory=list)
@@ -169,6 +169,21 @@ class DecodeContext:
             )
             for hook in self._job.logits_hooks:
                 hook(self._logits_view)
+
+    def requires_plain_decode(self) -> bool:
+        """Return whether the current token must bypass native multi-token decode."""
+        if not self._job.logits_hooks:
+            return False
+        overlay = self._overlay
+        stream = overlay.stream if overlay is not None else self._job.stream
+        if stream is None:
+            return True
+        in_think = stream.snapshot.in_think
+        for hook in self._job.logits_hooks:
+            predicate = getattr(hook, "requires_plain_decode", None)
+            if not callable(predicate) or predicate(in_think=in_think):
+                return True
+        return False
 
     def is_stop(self, token: int) -> bool:
         if self._job.think_mode is None:
@@ -366,22 +381,26 @@ class PlainDecodeContext(Protocol):
     def commit(self, token: int) -> Verdict: ...
 
 
+def _run_plain_once(session: SessionHandle, ctx: PlainDecodeContext) -> bool:
+    if ctx.cancelled():
+        return False
+    ctx.before_sample()
+    token = ctx.sample(session)
+    if token < 0:
+        raise EngineError("cannot sample: the session state is not valid; sync first")
+    verdict = ctx.accept(token)
+    if verdict is Verdict.STOP_BEFORE:
+        return False
+    session.eval(token)
+    return ctx.commit(token) is not Verdict.STOP_AFTER
+
+
 class PlainStep:
     hooks_every_sample = True
 
     def run(self, session: SessionHandle, ctx: PlainDecodeContext) -> None:
-        while not ctx.cancelled():
-            ctx.before_sample()
-            token = ctx.sample(session)
-            if token < 0:
-                raise EngineError("cannot sample: the session state is not valid; sync first")
-            verdict = ctx.accept(token)
-            if verdict is Verdict.STOP_BEFORE:
-                return
-            session.eval(token)
-            verdict = ctx.commit(token)
-            if verdict is Verdict.STOP_AFTER:
-                return
+        while _run_plain_once(session, ctx):
+            pass
 
 
 @dataclass(frozen=True)
@@ -400,6 +419,10 @@ class SpeculativeStep:
 
     def run(self, session: SessionHandle, ctx: DecodeContext) -> None:
         while not ctx.cancelled():
+            if ctx.requires_plain_decode():
+                if not _run_plain_once(session, ctx):
+                    return
+                continue
             ctx.before_sample()
             token = ctx.sample(session)
             if token < 0:
@@ -428,30 +451,48 @@ class SpeculativeStep:
     def _run_block(self, ctx: DecodeContext, block: _SpeculativeBlock) -> bool:
         terminal = False
         restart_token = None
+        plain_boundary = False
         boundary_index = 0
         kept = 0
-        for index, current in enumerate(block.tokens):
-            current_verdict = block.verdict if index == 0 else ctx.accept(current)
-            if current_verdict is Verdict.STOP_BEFORE:
-                terminal = True
-                kept = index
-                break
-            # Native already evaluated and committed every returned token.
-            current_verdict = ctx.stage(current, current_verdict)
-            kept = index + 1
-            if current_verdict is Verdict.STOP_AFTER:
-                terminal = True
-                break
-            if index + 1 < len(block.tokens) and ctx.exact_sampling_restart_required(block.sampling):
-                restart_token = current
-                boundary_index = index
-                break
+        try:
+            for index, current in enumerate(block.tokens):
+                current_verdict = block.verdict if index == 0 else ctx.accept(current)
+                if current_verdict is Verdict.STOP_BEFORE:
+                    terminal = True
+                    kept = index
+                    break
+                # Native already evaluated and committed every returned token.
+                current_verdict = ctx.stage(current, current_verdict)
+                kept = index + 1
+                if current_verdict is Verdict.STOP_AFTER:
+                    terminal = True
+                    break
+                if index + 1 < len(block.tokens) and ctx.requires_plain_decode():
+                    # Publish through the token that opened the masked region
+                    # and continue with one-token hook invocations.
+                    plain_boundary = True
+                    break
+                if index + 1 < len(block.tokens) and ctx.exact_sampling_restart_required(block.sampling):
+                    restart_token = current
+                    boundary_index = index
+                    break
+        except BaseException as error:  # noqa: BLE001 - Callback failures leave the native block uncertain.
+            ctx.poison(error)
 
         target = block.start + (boundary_index if restart_token is not None else kept)
         try:
             if block.session.pos() > target:
                 block.session.rewind(target)
-            if restart_token is not None and not self._replay_restart(block.session, restart_token, ctx.cancelled):
+            restored = True
+            if plain_boundary:
+                restored = self._restore_rewound_prefix(
+                    block.session,
+                    ctx.cancelled,
+                    message="speculative plain boundary was interrupted during replay",
+                )
+            elif restart_token is not None:
+                restored = self._replay_restart(block.session, restart_token, ctx.cancelled)
+            if not restored:
                 if block.session.pos() > block.start:
                     block.session.rewind(block.start)
                 ctx.discard()
@@ -462,14 +503,25 @@ class SpeculativeStep:
         return terminal and restart_token is None
 
     @staticmethod
-    def _replay_restart(session: SessionHandle, token: int, cancelled: Callable[[], bool]) -> bool:
+    def _restore_rewound_prefix(
+        session: SessionHandle,
+        cancelled: Callable[[], bool],
+        *,
+        message: str = "speculative restart was interrupted during replay",
+    ) -> bool:
         prefix = session.tokens()
         if session.common_prefix(prefix) != len(prefix):
             status = session.sync(prefix, cancel=cancelled)
             if status is not SyncStatus.DONE:
                 if cancelled():
                     return False
-                raise EngineError("speculative restart was interrupted during replay")
+                raise EngineError(message)
+        return True
+
+    @staticmethod
+    def _replay_restart(session: SessionHandle, token: int, cancelled: Callable[[], bool]) -> bool:
+        if not SpeculativeStep._restore_rewound_prefix(session, cancelled):
+            return False
         session.eval(token)
         return True
 
@@ -504,7 +556,7 @@ def generate(  # noqa: PLR0913 - Generation accepts the complete native round co
     limit_reason = "max_tokens" if job.max_tokens <= room - job.reserve else "context_reserve"
     decode_step = _default_decode_step(engine, embedded_mtp=embedded_mtp) if step is None else step
     _begin_generation(session, job)
-    if job.logits_hooks and not decode_step.hooks_every_sample:
+    if job.logits_hooks and not decode_step.hooks_every_sample and type(decode_step) is not SpeculativeStep:
         decode_step = PlainStep()
     ctx = DecodeContext(
         engine,
