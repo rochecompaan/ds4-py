@@ -957,6 +957,7 @@ class AgentRuntime:
                 # Keep native records and later steps under that same identity.
                 self._messages = host_messages
                 self._relocate_session_stores(conversation_id)
+        self._status = "idle"
 
     async def _adopt_host_conversation(
         self,

@@ -401,6 +401,7 @@ def test_plugin_forks_after_an_interrupted_turn_without_losing_native_state(
 
         assert session.conversation_id != original_id
         assert runtime.session_id == session.conversation_id
+        assert runtime.status == "idle"
         assert runtime.messages == accepted_messages
         request = runtime.messages[0]
         assert isinstance(request, ModelRequest)
@@ -465,6 +466,7 @@ def test_plugin_forks_after_a_failed_turn_and_continues(
 
         assert session.conversation_id != original_id
         assert runtime.session_id == session.conversation_id
+        assert runtime.status == "idle"
         assert runtime.messages == accepted_messages
         assert runtime.model.session.transcript.tokens == tokens
         assert runtime.model.session.state("extension", dict) is state
