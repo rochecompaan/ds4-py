@@ -201,7 +201,7 @@ def test_plugin_forks_after_an_interrupted_turn_without_losing_native_state(
 def test_plugin_forks_after_a_failed_turn_and_continues(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, fork_kind: str
 ) -> None:
-    """A native failure leaves an errored runtime whose canonical history can still be forked."""
+    """A failed partial response can be retained or truncated before a later turn recovers."""
     rounds = 0
 
     def fail_once(_prompt: Sequence[int], generated: Sequence[int]) -> int:
@@ -209,6 +209,8 @@ def test_plugin_forks_after_a_failed_turn_and_continues(
         if not generated:
             rounds += 1
         if rounds == 1:
+            if len(generated) < 3:
+                return ord("x") + 1
             raise RuntimeError("native failed")
         text = b"after failure"
         return text[len(generated)] + 1 if len(generated) < len(text) else 0
@@ -232,32 +234,34 @@ def test_plugin_forks_after_a_failed_turn_and_continues(
 
         assert runtime.status == "error"
         accepted_messages = runtime.messages
-        assert accepted_messages
+        assert len(accepted_messages) == 2
         assert dump(accepted_messages) != dump(session.messages)
         tokens = runtime.model.session.transcript.tokens
         original_id = session.conversation_id
         if fork_kind == "full":
             await session.fork()
         else:
-            await session.fork(message_count=len(accepted_messages))
+            await session.fork(message_count=len(accepted_messages) - 1)
 
+        expected_messages = accepted_messages if fork_kind == "full" else accepted_messages[:-1]
         assert session.conversation_id != original_id
         assert runtime.session_id == session.conversation_id
         assert runtime.status == "idle"
-        assert runtime.messages == accepted_messages
-        assert runtime.model.session.transcript.tokens == tokens
+        assert runtime.messages == expected_messages
+        assert runtime.model.session.transcript.tokens == (tokens if fork_kind == "full" else ())
         assert runtime.model.session.state("extension", dict) is state
 
         second_id = session.conversation_id
         if fork_kind == "full":
             await session.fork()
         else:
-            await session.fork(message_count=len(runtime.messages))
+            await session.fork(message_count=len(runtime.messages) - 1)
+        expected_messages = accepted_messages if fork_kind == "full" else []
         assert session.conversation_id != second_id
         assert runtime.session_id == session.conversation_id
         assert runtime.status == "idle"
-        assert runtime.messages == accepted_messages
-        assert runtime.model.session.transcript.tokens == tokens
+        assert runtime.messages == expected_messages
+        assert runtime.model.session.transcript.tokens == (tokens if fork_kind == "full" else ())
         assert runtime.model.session.state("extension", dict) is state
         recovered = await _completed_turn(loaded, session, runtime, "after")
         assert recovered.output == "after failure"
