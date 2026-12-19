@@ -454,38 +454,45 @@ class SpeculativeStep:
         plain_boundary = False
         boundary_index = 0
         kept = 0
-        for index, current in enumerate(block.tokens):
-            current_verdict = block.verdict if index == 0 else ctx.accept(current)
-            if current_verdict is Verdict.STOP_BEFORE:
-                terminal = True
-                kept = index
-                break
-            # Native already evaluated and committed every returned token.
-            current_verdict = ctx.stage(current, current_verdict)
-            kept = index + 1
-            if current_verdict is Verdict.STOP_AFTER:
-                terminal = True
-                break
-            if index + 1 < len(block.tokens) and ctx.requires_plain_decode():
-                # Publish through the token that opened the masked region and
-                # decode the remainder with one-token hook invocations.
-                plain_boundary = True
-                break
-            if index + 1 < len(block.tokens) and ctx.exact_sampling_restart_required(block.sampling):
-                restart_token = current
-                boundary_index = index
-                break
+        try:
+            for index, current in enumerate(block.tokens):
+                current_verdict = block.verdict if index == 0 else ctx.accept(current)
+                if current_verdict is Verdict.STOP_BEFORE:
+                    terminal = True
+                    kept = index
+                    break
+                # Native already evaluated and committed every returned token.
+                current_verdict = ctx.stage(current, current_verdict)
+                kept = index + 1
+                if current_verdict is Verdict.STOP_AFTER:
+                    terminal = True
+                    break
+                if index + 1 < len(block.tokens) and ctx.requires_plain_decode():
+                    # Publish through the token that opened the masked region
+                    # and continue with one-token hook invocations.
+                    plain_boundary = True
+                    break
+                if index + 1 < len(block.tokens) and ctx.exact_sampling_restart_required(block.sampling):
+                    restart_token = current
+                    boundary_index = index
+                    break
+        except BaseException as error:  # noqa: BLE001 - Callback failures leave the native block uncertain.
+            ctx.poison(error)
 
         target = block.start + (boundary_index if restart_token is not None else kept)
         try:
             if block.session.pos() > target:
                 block.session.rewind(target)
-            if plain_boundary and not self._restore_rewound_prefix(block.session, ctx.cancelled):
-                if block.session.pos() > block.start:
-                    block.session.rewind(block.start)
-                ctx.discard()
-                return False
-            if restart_token is not None and not self._replay_restart(block.session, restart_token, ctx.cancelled):
+            restored = True
+            if plain_boundary:
+                restored = self._restore_rewound_prefix(
+                    block.session,
+                    ctx.cancelled,
+                    message="speculative plain boundary was interrupted during replay",
+                )
+            elif restart_token is not None:
+                restored = self._replay_restart(block.session, restart_token, ctx.cancelled)
+            if not restored:
                 if block.session.pos() > block.start:
                     block.session.rewind(block.start)
                 ctx.discard()
@@ -496,25 +503,25 @@ class SpeculativeStep:
         return terminal and restart_token is None
 
     @staticmethod
-    def _restore_rewound_prefix(session: SessionHandle, cancelled: Callable[[], bool]) -> bool:
+    def _restore_rewound_prefix(
+        session: SessionHandle,
+        cancelled: Callable[[], bool],
+        *,
+        message: str = "speculative restart was interrupted during replay",
+    ) -> bool:
         prefix = session.tokens()
         if session.common_prefix(prefix) != len(prefix):
             status = session.sync(prefix, cancel=cancelled)
             if status is not SyncStatus.DONE:
                 if cancelled():
                     return False
-                raise EngineError("speculative plain boundary was interrupted during replay")
+                raise EngineError(message)
         return True
 
     @staticmethod
     def _replay_restart(session: SessionHandle, token: int, cancelled: Callable[[], bool]) -> bool:
-        prefix = session.tokens()
-        if session.common_prefix(prefix) != len(prefix):
-            status = session.sync(prefix, cancel=cancelled)
-            if status is not SyncStatus.DONE:
-                if cancelled():
-                    return False
-                raise EngineError("speculative restart was interrupted during replay")
+        if not SpeculativeStep._restore_rewound_prefix(session, cancelled):
+            return False
         session.eval(token)
         return True
 
@@ -549,12 +556,7 @@ def generate(  # noqa: PLR0913 - Generation accepts the complete native round co
     limit_reason = "max_tokens" if job.max_tokens <= room - job.reserve else "context_reserve"
     decode_step = _default_decode_step(engine, embedded_mtp=embedded_mtp) if step is None else step
     _begin_generation(session, job)
-    cooperative_speculative = (
-        type(decode_step) is SpeculativeStep
-        and job.stream is not None
-        and all(callable(getattr(hook, "requires_plain_decode", None)) for hook in job.logits_hooks)
-    )
-    if job.logits_hooks and not decode_step.hooks_every_sample and not cooperative_speculative:
+    if job.logits_hooks and not decode_step.hooks_every_sample and type(decode_step) is not SpeculativeStep:
         decode_step = PlainStep()
     ctx = DecodeContext(
         engine,

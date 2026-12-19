@@ -1,6 +1,7 @@
 import io
 import threading
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast, override
@@ -177,6 +178,43 @@ def test_cooperative_hook_rewinds_block_that_opens_think() -> None:
     eval_index = names.index("eval_speculative")
     assert "rewind" in names[eval_index:]
     assert "eval" in names[eval_index:]
+
+
+def test_cooperative_predicate_failure_poisons_the_worker() -> None:
+    class RaisingHook(CooperativeThinkHook):
+        def __init__(self) -> None:
+            super().__init__()
+            self.armed = False
+
+        @override
+        def requires_plain_decode(self, *, in_think: bool) -> bool:
+            if not in_think:
+                self.armed = True
+                return False
+            if self.armed:
+                raise RuntimeError("predicate failed")
+            return True
+
+    tokens = [*tokenize_rendered("</think>a<think>b"), FAKE_EOS]
+    host_samples = iter([tokens[0], tokens[1], tokens[-2], FAKE_EOS])
+
+    def script(prompt: Any, generated: Any) -> int:
+        return next(host_samples)
+
+    native = native_for(script=script, speculative=lambda *args: list(tokens[1:-1]))
+    native._info = replace(native._info, family="qwen", is_qwen4=True)
+    engine = ds4py.open("f.gguf", native=native, mtp=True, ctx=1000)
+    try:
+        session = engine.session()
+        session.append_user("hi")
+        session.add_logits_hook(RaisingHook())
+        with pytest.raises((RuntimeError, WorkerPoisonedError)):
+            list(session.run_round(max_tokens=10))
+        with pytest.raises(WorkerPoisonedError):
+            list(session.run_round())
+    finally:
+        with suppress(WorkerPoisonedError):
+            engine.close()
 
 
 def test_speculative_step_honors_remaining_budget() -> None:
