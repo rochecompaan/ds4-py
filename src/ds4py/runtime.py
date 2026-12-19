@@ -944,6 +944,17 @@ class AgentRuntime:
         if self._record is not None:
             self._record.relocate(self.store.session_dir(session_id) / "events.jsonl")
 
+    def _reset_native_history(self, messages: list[ModelMessage], *, clear_title: bool) -> None:
+        self._session._reset()
+        self.model.binder.forget()
+        self._messages = messages
+        if clear_title:
+            self._title = ""
+            self._created_at = self._timestamp()
+        self._context_owner.restore_state(messages)
+        if self._notes is not None:
+            self._notes.sync_from_segments(())
+
     def _fork_host_conversation(
         self,
         conversation_id: str,
@@ -954,11 +965,7 @@ class AgentRuntime:
         """Adopt the host's fork ID while retaining session-scoped state."""
 
         def reset() -> dict[str, str]:
-            self._session._reset()
-            self.model.binder.forget()
-            self._context_owner.restore_state(host_messages)
-            if self._notes is not None:
-                self._notes.sync_from_segments(())
+            self._reset_native_history(host_messages, clear_title=False)
             return {"restore_path": "fresh"}
 
         try:
@@ -1009,14 +1016,7 @@ class AgentRuntime:
         def reset() -> None:
             if self._identity_hooks_configured and self._record is not None:
                 self._record.relocate(session_dir / "events.jsonl")
-            self._session._reset()
-            self.model.binder.forget()
-            self._messages = host_messages
-            self._title = ""
-            self._created_at = self._timestamp()
-            self._context_owner.restore_state(self._messages)
-            if self._notes is not None:
-                self._notes.sync_from_segments(())
+            self._reset_native_history(host_messages, clear_title=True)
 
         self._session.switch(conversation_id, restore=reset)
         if self._identity_hooks_configured:
