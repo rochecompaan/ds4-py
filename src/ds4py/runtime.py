@@ -861,6 +861,30 @@ class AgentRuntime:
                 if self._hosted_invocation is invocation:
                     self._hosted_invocation = None
 
+    def _normalize_fork_messages(
+        self, messages: list[ModelMessage], fork_kind: HostForkKind | None
+    ) -> tuple[list[ModelMessage], HostForkKind | None]:
+        host_messages = _bindable(messages)
+        if len(host_messages) == len(messages) and self._status not in {"interrupted", "error"}:
+            return host_messages, fork_kind
+
+        candidates = self.model.binder.adopt(host_messages, publish=False)
+        current = self._messages[: len(candidates)]
+        if len(candidates) <= len(self._messages) and all(
+            message_content_hash(candidate) == message_content_hash(accepted)
+            for candidate, accepted in zip(candidates, current, strict=True)
+        ):
+            # Pax can add instruction bookkeeping after the interrupted
+            # snapshot. Adopt the canonical native messages for this prefix.
+            host_messages = list(current)
+            if fork_kind == "truncated" and len(candidates) == len(self._messages):
+                # The interrupted tail was the only discarded message, so
+                # this fork point needs no native reset.
+                fork_kind = "full"
+        else:
+            host_messages = candidates
+        return host_messages, fork_kind
+
     async def adopt_host_conversation(
         self,
         conversation_id: str,
@@ -872,23 +896,9 @@ class AgentRuntime:
         """Align native identity with a host operation without inferring it from the history."""
         self._validate_host_conversation_id(conversation_id)
         self._require_open()
-        host_messages = _bindable(list(messages)) if reason == "fork" else list(messages)
-        if reason == "fork" and (len(host_messages) < len(messages) or self._status in {"interrupted", "error"}):
-            candidates = self.model.binder.adopt(host_messages, publish=False)
-            current = self._messages[: len(candidates)]
-            if len(candidates) <= len(self._messages) and all(
-                message_content_hash(candidate) == message_content_hash(accepted)
-                for candidate, accepted in zip(candidates, current, strict=True)
-            ):
-                # Pax can add instruction bookkeeping after the interrupted
-                # snapshot. Adopt the canonical native messages for this prefix.
-                host_messages = list(current)
-                if fork_kind == "truncated" and len(candidates) == len(self._messages):
-                    # The interrupted tail was the only discarded message, so
-                    # this fork point needs no native reset.
-                    fork_kind = "full"
-            else:
-                host_messages = candidates
+        host_messages = list(messages)
+        if reason == "fork":
+            host_messages, fork_kind = self._normalize_fork_messages(host_messages, fork_kind)
         self._validate_host_operation(conversation_id, host_messages, reason=reason, fork_kind=fork_kind)
         if reason == "title":
             return
