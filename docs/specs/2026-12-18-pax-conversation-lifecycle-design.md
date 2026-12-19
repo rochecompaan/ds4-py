@@ -1,5 +1,8 @@
 # Pax conversation lifecycle design
 
+Contract rationale: [pydantic-ai#18627](https://github.com/pydantic/pydantic-ai/issues/18627)
+Implementation: [pydantic-ai#18635](https://github.com/pydantic/pydantic-ai/pull/18635)
+
 ## Intent
 
 Satyrn Agent uses ds4-py to host a native model session behind Pax. Pax owns
