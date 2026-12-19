@@ -10,7 +10,7 @@ from _helpers import expected_composed_instructions
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.tools import RunContext
-from pydantic_ai_harness.filesystem import FileReadEvent
+from pydantic_ai_harness.file_system import FileReadEvent
 from test_context_strategy import StubBinder
 
 from ds4py._pydantic_ai_compat import is_legacy_retry_prompt

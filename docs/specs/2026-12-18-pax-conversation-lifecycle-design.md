@@ -103,12 +103,14 @@ entries in the contribution branch.
 
 ## Ds4-py design
 
-Pin `pydantic-ai-pax` to the exact temporary-backport commit using its
-`src/pydantic_ai_pax` subdirectory. Keep the harness dependency at the
-compatible released version. Record the upstream PR and cleanup issue beside
-the temporary source pin. Build the backport wheel and inspect its metadata to
-prove that it resolves Pax 0.79.0, Harness 0.79.0, and Pydantic AI 2.79.0
-before updating ds4-py's lockfile.
+Pin Harness, Pax, and Pydantic AI to upstream PR head
+`396e93f27c3c4e44513f2471cc90ba0fd5d57348`, using their respective workspace
+subdirectories. This supersedes the original 0.79 backport and keeps all three
+coherent at their 0.82.1 development versions without a uv source override.
+Record the upstream PR and cleanup issue beside the temporary source pins.
+Build the ds4-py wheel and inspect its metadata to prove that the agent extra
+carries all three exact Git direct references before updating downstream
+lockfiles.
 
 Route `DS4Plugin.on_conversation_changed()` by reason:
 
@@ -153,7 +155,7 @@ deferred unless required by the lifecycle implementation.
 Keep ds4-py#70 open after the temporary fork pin merges. Once upstream merges
 and releases the contract:
 
-1. Replace the Git source with the released Pax version.
+1. Replace the three Git sources with coordinated released versions.
 2. Remove any compatibility code that exists only for the fork.
 3. Re-run ds4-py and Satyrn lifecycle suites.
 4. Close ds4-py#70 after the released dependency is integrated.

@@ -13,7 +13,7 @@ from pydantic_ai.tools import RunContext, ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset, CombinedToolset, ToolsetTool, WrapperToolset
 from pydantic_ai.workspaces import WorkspaceError
 from pydantic_ai_harness import Shell
-from pydantic_ai_harness.filesystem import Replacement
+from pydantic_ai_harness.file_system import Replacement
 
 if TYPE_CHECKING:
     from pathlib import Path

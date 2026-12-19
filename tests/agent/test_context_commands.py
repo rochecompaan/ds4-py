@@ -8,7 +8,6 @@ import pytest
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from pydantic_ai.messages import ModelRequest, UserPromptPart
-from pydantic_ai_harness import HarnessDeprecationWarning
 from test_compaction_capability import script
 from test_context_strategy import RecordingOwner
 from test_runtime import fake_engine, scripted_rounds
@@ -37,9 +36,7 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def make_runtime(model: DS4Model, path: Path, *, context: ContextComposition | None = None) -> AgentRuntime:
-    # Capture the existing harness cwd deprecations, not warnings from compaction.
-    with pytest.warns(HarnessDeprecationWarning, match="deprecated and ignored: commands/paths start"):
-        return AgentRuntime(model, path, store=SessionStore(path / "store"), context=context)
+    return AgentRuntime(model, path, store=SessionStore(path / "store"), context=context)
 
 
 def seed(runtime: AgentRuntime) -> None:
@@ -182,14 +179,13 @@ def test_pending_question_busy_command_emits_no_events_and_later_answer_complete
                 responses.append(response)
                 return response
 
-            with pytest.warns(HarnessDeprecationWarning, match="deprecated and ignored: commands/paths start"):
-                runtime = AgentRuntime(
-                    DS4Model(engine.session(), sampling=SamplingPolicy(seed=1)),
-                    tmp_path,
-                    store=SessionStore(tmp_path / "store"),
-                    interactive=True,
-                    question_answerer=answer,
-                )
+            runtime = AgentRuntime(
+                DS4Model(engine.session(), sampling=SamplingPolicy(seed=1)),
+                tmp_path,
+                store=SessionStore(tmp_path / "store"),
+                interactive=True,
+                question_answerer=answer,
+            )
             events: list[SessionEvent] = []
 
             def record(event: SessionEvent) -> None:

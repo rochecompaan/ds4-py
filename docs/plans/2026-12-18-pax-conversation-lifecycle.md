@@ -2,9 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Preserve native and extension state correctly across Pax title, new/clear, resume, and fork events, using a temporary 0.79.0 backport while the upstream contract PR is reviewed.
+**Goal:** Preserve native and extension state correctly across Pax title, new/clear, resume, and fork events, using the upstream contract PR head while its release is pending.
 
-**Architecture:** Add typed operation metadata to Pax's existing `ConversationChanged` event. Route that metadata through `AgentRuntime.adopt_host_conversation()` and a host-targeted native fork operation. Use separate upstream-PR and 0.79.0-backport branches in the Pax fork, then pin exact commits through ds4-py and Satyrn.
+**Architecture:** Add typed operation metadata to Pax's existing `ConversationChanged` event. Route that metadata through `AgentRuntime.adopt_host_conversation()` and a host-targeted native fork operation. Pin the same upstream PR commit for Harness, Pax, and Pydantic AI through ds4-py and Satyrn.
+
+**Final adoption:** The original 0.79-backport steps below are historical. The final integration uses upstream PR head `396e93f27c3c4e44513f2471cc90ba0fd5d57348`, coherent 0.82.1 development packages, and no uv source override.
 
 **Tech Stack:** Python 3.14, pytest, uv, devenv, pydantic-ai-pax, ds4-py native session/runtime, Satyrn model-free E2E harness.
 
@@ -14,7 +16,7 @@
 
 - Do not monkeypatch Pax or infer lifecycle reasons from IDs/titles/messages.
 - Keep the upstream PR based on `pydantic/pydantic-ai` `main` and free of version/changelog edits.
-- Keep the temporary backport based on `v2.79.0`; resolve Pax 0.79.0, Harness 0.79.0, and Pydantic AI 2.79.0.
+- Keep Harness, Pax, and Pydantic AI on the same upstream PR commit; do not mix the historical 0.79 backport with the final 0.82 integration.
 - Pin immutable commit SHAs, never moving branches.
 - Write and run focused failing tests before each runtime change.
 - Do not run repository-wide Pydantic AI pytest, coverage, or Pyright locally; CI owns those gates.
@@ -28,12 +30,12 @@
 - Same-ID clear/resume with unchanged ID/title: emit the explicit operation instead of suppressing it; Task 1 adds a same-identity publication test.
 - Empty full fork versus `/new`: preserve fork metadata and native session state; Tasks 1 and 3 cover empty fork events and retention.
 - Truncated fork with a non-prefix or equal-length message list: reject before identity or stores change; Task 2 adds invalid-prefix atomicity tests.
-- Dynamic workspace versions: do not pull development Harness/core packages into the 0.79.0 integration; Task 1 inspects built wheel metadata and Task 3 checks the lock/import path.
+- Dynamic workspace versions: keep all three packages on one coherent commit; inspect built wheel metadata and downstream lock/import paths.
 - First title during an in-flight first turn: do not reset mutated controls or metrics; Task 4 drives the real Satyrn Pax child through this path.
 
 ---
 
-### Task 1: Pax conversation operation contract and temporary backport
+### Task 1: Pax conversation operation contract and temporary backport (historical)
 
 **Files:**
 - Modify in the upstream-PR worktree: `src/pydantic_ai_pax/pydantic_ai_pax/plugins/__init__.py`
@@ -212,7 +214,7 @@ Present the verified ds4-py branch and request confirmation before any outward a
 
 - [ ] **Step 3: Pin Satyrn to the pushed ds4-py SHA**
 
-Update Satyrn's ds4-py Git source to the exact Task 3/Step 2 SHA and regenerate `uv.lock`. Verify that the resolved Pax package is the Task 1 backport and Harness remains 0.79.0. Update the two existing direct adoption regressions to pass `reason="title"` and `reason="fork", fork_kind="full"` explicitly.
+Update Satyrn's ds4-py Git source to the exact Task 3/Step 2 SHA and regenerate `uv.lock`. Verify that Harness, Pax, and Pydantic AI resolve from the final upstream PR head without a uv source override. Update the two existing direct adoption regressions to pass `reason="title"` and `reason="fork", fork_kind="full"` explicitly.
 
 - [ ] **Step 4: Run focused Satyrn lifecycle and composition tests**
 
@@ -246,7 +248,7 @@ Commit only the dependency, lifecycle/configuration tests, and design evidence w
 
 - [ ] **Step 1: Verify clean committed state and dependency provenance**
 
-Record each branch head and clean status. Verify that the upstream PR branch contains no packaging override, the backport SHA matches the remote branch, ds4-py pins that SHA, and Satyrn pins the reviewed ds4-py SHA.
+Record each branch head and clean status. Verify that the upstream PR branch contains no packaging override, ds4-py pins its exact head for all three workspace packages, and Satyrn pins the reviewed ds4-py SHA without a uv source override.
 
 - [ ] **Step 2: Run a fresh whole-change reviewer**
 

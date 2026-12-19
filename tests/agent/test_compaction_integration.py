@@ -8,7 +8,6 @@ from typing import override
 import pytest
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolReturnPart, UserPromptPart
-from pydantic_ai_harness import HarnessDeprecationWarning
 from test_compaction_persistence import dump
 from test_context_strategy import fake_engine
 from test_runtime import fake_engine as runtime_engine
@@ -57,8 +56,7 @@ def test_runtime_reserve_history_survives_continuation_save_switch(
         nonlocal stage, sampled, compacted, interrupt
         with runtime_engine(script=script) as engine:
             model = make_model(engine)
-            with pytest.warns(HarnessDeprecationWarning, match="deprecated and ignored: commands/paths start"):
-                runtime = AgentRuntime(model, tmp_path, store=SessionStore(tmp_path / "store"), clock=fixed_clock)
+            runtime = AgentRuntime(model, tmp_path, store=SessionStore(tmp_path / "store"), clock=fixed_clock)
             session = model.session
             interrupt = session.cancel
             armed = False

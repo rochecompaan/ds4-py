@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
-from pydantic_ai_harness import HarnessDeprecationWarning
 from test_compaction_async import Gate
 from test_compaction_persistence import dump
 from test_runtime import fake_engine, fixed_clock, make_model
@@ -47,8 +46,7 @@ def test_runtime_reserve_cancellation_adopts_and_roundtrips(
         nonlocal stage, sampled
         with fake_engine(script=script) as engine:
             model = make_model(engine)
-            with pytest.warns(HarnessDeprecationWarning, match="deprecated and ignored: commands/paths start"):
-                runtime = AgentRuntime(model, tmp_path, store=SessionStore(tmp_path / "store"), clock=fixed_clock)
+            runtime = AgentRuntime(model, tmp_path, store=SessionStore(tmp_path / "store"), clock=fixed_clock)
             session = model.session
             armed = False
             events: list[SessionEvent] = []

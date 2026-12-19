@@ -177,8 +177,20 @@ def test_hosted_title_and_forks_preserve_or_reset_native_state_by_reason(tmp_pat
             asyncio.run(runtime.close())
 
 
-@pytest.mark.parametrize("invalid", ["full-mismatch", "truncated-equal", "truncated-nonprefix"])
-def test_invalid_hosted_fork_leaves_identity_records_and_native_state_unchanged(tmp_path: Path, invalid: str) -> None:
+@pytest.mark.parametrize(
+    ("invalid", "error_match"),
+    [
+        ("full-mismatch", "a full hosted fork requires exactly the current messages"),
+        ("truncated-equal", "a truncated hosted fork requires a proper prefix"),
+        ("truncated-nonprefix", "a truncated hosted fork requires a proper prefix"),
+        ("title", "a hosted title change requires the current conversation and no fork kind"),
+        ("new", "a hosted new does not accept a fork kind"),
+        ("resume", "a hosted resume does not accept a fork kind"),
+    ],
+)
+def test_invalid_hosted_operation_leaves_identity_records_and_native_state_unchanged(
+    tmp_path: Path, invalid: str, error_match: str
+) -> None:
     with fake_engine(script=scripted_rounds("answer")) as engine:
         model = make_model(engine)
         store = SessionStore(tmp_path / "home")
@@ -191,19 +203,26 @@ def test_invalid_hosted_fork_leaves_identity_records_and_native_state_unchanged(
             original_tokens = model.session.transcript.tokens
             original_path = cast("Any", runtime._record).path
             state = model.session.state("extension", lambda: {"retained": True})
+            reason = "fork"
+            conversation_id = "pax-invalid"
             if invalid == "full-mismatch":
                 messages: list[Any] = []
                 fork_kind = "full"
             elif invalid == "truncated-equal":
                 messages = list(original_messages)
                 fork_kind = "truncated"
-            else:
+            elif invalid == "truncated-nonprefix":
                 messages = [ModelRequest(parts=[UserPromptPart(content="different")])]
                 fork_kind = "truncated"
+            else:
+                messages = list(original_messages)
+                fork_kind = "full"
+                reason = invalid
+                conversation_id = original_id
 
-            with pytest.raises(EngineError, match="fork"):
+            with pytest.raises(EngineError, match=error_match):
                 await runtime.adopt_host_conversation(
-                    "pax-invalid", messages, reason="fork", fork_kind=cast("Any", fork_kind)
+                    conversation_id, messages, reason=cast("Any", reason), fork_kind=cast("Any", fork_kind)
                 )
             assert runtime.session_id == original_id
             assert runtime.messages == original_messages
