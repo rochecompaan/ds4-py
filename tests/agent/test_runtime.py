@@ -186,6 +186,7 @@ def test_hosted_title_and_forks_preserve_or_reset_native_state_by_reason(tmp_pat
         ("title", "a hosted title change requires the current conversation and no fork kind"),
         ("new", "a hosted new does not accept a fork kind"),
         ("resume", "a hosted resume does not accept a fork kind"),
+        ("unknown-reason", "unsupported hosted conversation reason 'future'"),
     ],
 )
 def test_invalid_hosted_operation_leaves_identity_records_and_native_state_unchanged(
@@ -217,8 +218,9 @@ def test_invalid_hosted_operation_leaves_identity_records_and_native_state_uncha
             else:
                 messages = list(original_messages)
                 fork_kind = "full"
-                reason = invalid
-                conversation_id = original_id
+                reason = "future" if invalid == "unknown-reason" else invalid
+                if invalid != "unknown-reason":
+                    conversation_id = original_id
 
             with pytest.raises(EngineError, match=error_match):
                 await runtime.adopt_host_conversation(

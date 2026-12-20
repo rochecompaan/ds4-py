@@ -927,6 +927,8 @@ class AgentRuntime:
             if fork_kind is not None:
                 raise EngineError(f"a hosted {reason} does not accept a fork kind")
             return
+        if reason != "fork":
+            raise EngineError(f"unsupported hosted conversation reason {reason!r}")
         if fork_kind == "full":
             if list(messages) != self._messages:
                 raise EngineError("a full hosted fork requires exactly the current messages")
