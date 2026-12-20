@@ -342,7 +342,15 @@ def test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder(
         assert opened == [
             (
                 "custom.gguf",
-                {"ctx": 32_000, "backend": "cpu", "think": int(ThinkMode.LOW), "seed": 7, "threads": 3, "lib": library},
+                {
+                    "ctx": 32_000,
+                    "backend": "cpu",
+                    "think": int(ThinkMode.LOW),
+                    "seed": 7,
+                    "threads": 3,
+                    "lib": library,
+                    "mtp": False,
+                },
             )
         ]
         assert runtime.model.max_tokens == 1234

@@ -232,6 +232,41 @@ def test_invalid_manifest_never_reaches_dlopen(
         load_library(lib)
 
 
+def test_manifest_without_abi_profile_is_refused_before_dlopen(
+    make_manifest: Any, tmp_path: Path, upstream_headers: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    lib, m = make_manifest(tmp_path, upstream_headers)
+    path = manifest_path(lib)
+    m.write(path)
+    data = json.loads(path.read_text())
+    del data["abi_profile"]
+    path.write_text(json.dumps(data))
+    monkeypatch.setattr(loader, "_dlopen", lambda p: pytest.fail("dlopen called"))
+    with pytest.raises(AbiMismatch, match=r"abi_profile.*ds4py build"):
+        load_library(lib)
+
+
+@pytest.mark.parametrize("profile", ["unknown", [], {}])
+def test_unknown_abi_profile_is_refused_before_dlopen(
+    make_manifest: Any, tmp_path: Path, upstream_headers: Any, monkeypatch: pytest.MonkeyPatch, profile: Any
+) -> None:
+    import json
+
+    lib, m = make_manifest(tmp_path, upstream_headers)
+    path = manifest_path(lib)
+    m.write(path)
+    data = json.loads(path.read_text())
+    data["abi_profile"] = profile
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="unknown manifest abi_profile"):
+        manifest.Manifest.read(path)
+    monkeypatch.setattr(loader, "_dlopen", lambda p: pytest.fail("dlopen called"))
+    with pytest.raises(AbiMismatch, match="ds4py build"):
+        load_library(lib)
+
+
 def test_old_cpu_manifest_still_loads(
     make_manifest: Any, tmp_path: Path, upstream_headers: Any, stub_dlopen: Any
 ) -> None:

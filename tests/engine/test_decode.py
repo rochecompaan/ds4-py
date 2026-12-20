@@ -5,6 +5,7 @@ from typing import Any, cast
 
 import pytest
 
+import ds4py
 from ds4py._native.fake import FAKE_EOS, FakeNative, reply
 from ds4py._native.protocol import EngineConfig
 from ds4py.engine.decode import PlainStep, generate
@@ -41,12 +42,80 @@ def tok(c: Any) -> Token:
     return Token(ord(c) + 1, c.encode())
 
 
+def test_legacy_resume_rejects_nonzero_presence_without_native_support() -> None:
+    native = FakeNative(
+        script=stop_then_next,
+        absent={
+            "ds4_apply_qwen4_sampling_defaults",
+            "ds4_session_begin_sampling",
+            "ds4_session_note_output",
+        },
+    )
+    with ds4py.open("f.gguf", native=native) as engine:
+        session = engine.session()
+        session.append_tokens([5, 6], "user")
+        assert list(session.run_round(stop_sequences=[b"stop"]))[-1] == Stopped("stop_sequence")
+        with pytest.raises(EngineError, match=r"presence penalty.*not supported"):
+            list(
+                session.run_round(
+                    stop_sequences=[b"stop"],
+                    sampling=SamplingPolicy(presence_penalty=1.5),
+                )
+            )
+
+
+def stop_then_next(prompt: Any, generated: Any) -> int:
+    source = b"stop" if not any(bytes(prompt[i : i + 4]) == b"stop" for i in range(len(prompt) - 3)) else b"x"
+    return source[len(generated)] + 1 if len(generated) < len(source) else FAKE_EOS
+
+
 def test_stop_token_is_neither_kept_nor_evaluated() -> None:
     w, t = worker(reply(b"hi")), Transcript()
     assert gen(w, [5, 6], transcript=t) == [tok("h"), tok("i"), Stopped("stop_token")]
     assert t.tokens == (tok("h").id, tok("i").id) and t.segments[0].kind == "assistant"
     calls, pos = w.call(lambda e, s: (s.calls, s.pos())).result()
     assert ("eval", FAKE_EOS) not in calls and pos == 4
+
+
+def test_presence_penalty_counts_only_committed_tokens() -> None:
+    w, transcript = worker(reply(b"hi")), Transcript()
+    list(w.submit(SyncJob((5, 6))))
+    events = list(
+        w.submit(
+            GenerateJob(
+                SamplingPolicy(presence_penalty=1.5),
+                Rng(1),
+                10,
+                transcript,
+            )
+        )
+    )
+    assert events[-1] == Stopped("stop_token")
+    calls = w.call(lambda e, s: list(s.calls)).result()
+    assert calls.count(("begin_sampling", 1.5)) == 1
+    assert [call for call in calls if call[0] == "note_output"] == [
+        ("note_output", tok("h").id),
+        ("note_output", tok("i").id),
+    ]
+    assert ("note_output", FAKE_EOS) not in calls
+
+
+def test_legacy_library_rejects_nonzero_presence_without_missing_symbol_calls() -> None:
+    native = FakeNative(
+        absent={
+            "ds4_apply_qwen4_sampling_defaults",
+            "ds4_session_begin_sampling",
+            "ds4_session_note_output",
+        }
+    )
+    w = EngineWorker(native, EngineConfig(Path("f"), ctx=64))
+    _workers.append(w)
+    list(w.submit(SyncJob((5, 6))))
+    with pytest.raises(EngineError, match=r"presence penalty.*not supported"):
+        list(w.submit(GenerateJob(SamplingPolicy(presence_penalty=1.0), Rng(1), 2, Transcript())))
+    assert not w.call(lambda e, s: any(c[0] == "begin_sampling" for c in cast("Any", s).calls)).result()
+    events = list(w.submit(GenerateJob(SamplingPolicy(presence_penalty=0.0), Rng(1), 1, Transcript())))
+    assert events[-1] == Stopped("max_tokens")
 
 
 def test_max_tokens_keeps_the_last_token() -> None:
@@ -83,6 +152,9 @@ def test_sampling_needs_a_valid_state() -> None:
 
 
 class StubEngine:
+    def info(self) -> Any:
+        return FakeNative()._info
+
     def is_stop(self, token: Any) -> Any:
         return token == 0
 
@@ -108,6 +180,12 @@ class StubSession:  # just what PlainStep and generate use
         if token == self.fail_eval:
             raise EngineError("eval failed")
         self.seen.append(("eval", token))
+
+    def begin_sampling(self, presence_penalty: float) -> None:
+        pass
+
+    def note_output(self, token: int) -> None:
+        pass
 
 
 def test_plain_step_follows_the_contract() -> None:

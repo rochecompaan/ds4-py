@@ -63,7 +63,7 @@ from ds4py.message_metadata import DS4_KEY, DS4_REQUEST_SYNC_COUNT, DS4_SOURCE
 from ds4py.reserve_settlement import ReserveSettlement
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Sequence
+    from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Sequence
 
     from pydantic_ai.messages import (
         FinishReason,
@@ -142,11 +142,13 @@ class DS4Model(Model):
         max_tokens: int = 50_000,
         stop_sequences: Sequence[bytes] = (),
         note_provider: DS4SystemNotes | None = None,
+        sampling_provider: Callable[[], SamplingPolicy] | None = None,
     ) -> None:
         super().__init__()
         self.session = session
         self.binder = binder or MessageBinder(session)
         self.sampling = sampling
+        self._sampling_provider = sampling_provider
         self.max_tokens = max_tokens
         self.stop_sequences = stop_sequences
         if note_provider is not None:
@@ -200,12 +202,14 @@ class DS4Model(Model):
         settings: ModelSettings | None,
     ) -> tuple[SamplingPolicy, int, tuple[bytes, ...]]:
         settings = settings or {}
+        base = self._sampling_provider() if self._sampling_provider is not None else self.sampling
         policy = SamplingPolicy(
-            temperature=_finite(settings.get("temperature", self.sampling.temperature), "temperature"),
-            top_p=_finite(settings.get("top_p", self.sampling.top_p), "top_p"),
-            min_p=_finite(settings.get("min_p", self.sampling.min_p), "min_p"),
-            top_k=_integer(settings.get("top_k", self.sampling.top_k), "top_k"),
-            seed=settings.get("seed", self.sampling.seed),
+            temperature=_finite(settings.get("temperature", base.temperature), "temperature"),
+            top_p=_finite(settings.get("top_p", base.top_p), "top_p"),
+            min_p=_finite(settings.get("min_p", base.min_p), "min_p"),
+            top_k=_integer(settings.get("top_k", base.top_k), "top_k"),
+            seed=settings.get("seed", base.seed),
+            presence_penalty=_finite(settings.get("presence_penalty", base.presence_penalty), "presence_penalty"),
         )
         max_tokens = _integer(settings.get("max_tokens", self.max_tokens), "max_tokens")
         stops = settings.get("stop_sequences", self.stop_sequences)

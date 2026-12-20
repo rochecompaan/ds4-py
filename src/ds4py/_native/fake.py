@@ -4,14 +4,18 @@ import struct
 import threading
 import zlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import asdict, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
 if TYPE_CHECKING:
     import ctypes as C
 
+    from ds4py.engine.sampling import SamplingPolicy
+
 from ds4py.errors import EmptyPromptError, EngineError, MissingBinding
 
-from . import fake_chat
+from . import fake_chat, structs
 from .bindings import all_bindings
 from .protocol import (
     CancelFn,
@@ -19,6 +23,7 @@ from .protocol import (
     EngineInfo,
     LibraryIdentity,
     ProgressFn,
+    SamplingOptionsInput,
     Snapshot,
     SyncStatus,
     ThinkMode,
@@ -98,6 +103,21 @@ class FakeClock:
 _DEFAULT_REPLY = reply(b"ok")
 
 
+def _apply_qwen4_sampling_defaults(_engine: int, mode: int, options: Any) -> None:
+    # FakeEngine passes the structure directly; NativeEngine supplies byref at C.
+    thinking = mode != ThinkMode.NONE
+    if not options.temperature_set:
+        options.temperature = 1.0 if thinking else 0.7
+    if not options.top_p_set:
+        options.top_p = 0.95 if thinking else 0.8
+    if not options.top_k_set:
+        options.top_k = 20
+    if not options.min_p_set:
+        options.min_p = 0.0
+    if not options.presence_penalty_set:
+        options.presence_penalty = 0.0 if thinking else 1.5
+
+
 class FakeNative:
     backend = "cpu"
 
@@ -114,6 +134,7 @@ class FakeNative:
         info: EngineInfo | None = None,
         payload_support: bool | None = None,
         library_identity: LibraryIdentity | None = None,
+        speculative: Callable[..., Sequence[int]] | None = None,
     ) -> None:
         if chunk <= 0:
             raise ValueError("chunk must be positive")
@@ -121,6 +142,7 @@ class FakeNative:
         self.clock = clock if clock is not None else FakeClock()
         self.chunk_seconds = chunk_seconds
         self.bindings, self.absent = dict(bindings), set(absent)
+        self.bindings.setdefault("ds4_apply_qwen4_sampling_defaults", _apply_qwen4_sampling_defaults)
         self.restore_enabled = restore_enabled
         self.library_identity = (
             library_identity
@@ -128,6 +150,7 @@ class FakeNative:
             else LibraryIdentity(source_commit="fake", library_sha256="0" * 64)
         )
         self.payload_support = payload_support
+        self.speculative = speculative
         self.payload_support_threads: list[int] = []
         self._info = (
             info
@@ -147,7 +170,7 @@ class FakeNative:
         )
 
     def open_engine(self, config: EngineConfig) -> FakeEngine:
-        return FakeEngine(self)
+        return FakeEngine(self, config)
 
     def bind(self, name: str) -> Callable[..., Any]:
         if name not in {binding.name for binding in all_bindings()}:
@@ -186,20 +209,38 @@ class _Handle:
 
 
 class FakeEngine(_Handle):
-    def __init__(self, native: FakeNative) -> None:
+    def __init__(self, native: FakeNative, config: EngineConfig | None = None) -> None:
         super().__init__()
+        config = config or EngineConfig(Path("f"))
         self._native = native
+        self._info = replace(
+            native._info,
+            has_qwen4_sampling_defaults="ds4_apply_qwen4_sampling_defaults" not in native.absent,
+        )
         self._sessions: set[FakeSession] = set()
 
     def info(self) -> EngineInfo:
         self._check()
-        return self._native._info
+        return self._info
 
     def tokenize(self, text: str, *, rendered: bool = False) -> list[int]:
         self._check()
         if rendered:
             return fake_chat.tokenize_rendered(text)
         return [byte + 1 for byte in text.encode()]
+
+    def apply_qwen4_sampling_defaults(self, mode: int, options: SamplingOptionsInput) -> SamplingOptionsInput:
+        self._check()
+        native = structs.SamplingOptions(**asdict(options))
+        self._native.bind("ds4_apply_qwen4_sampling_defaults")(self.raw, mode, native)
+        return replace(
+            options,
+            temperature=native.temperature,
+            top_p=native.top_p,
+            min_p=native.min_p,
+            top_k=native.top_k,
+            presence_penalty=native.presence_penalty,
+        )
 
     def token_text(self, token: int) -> bytes:
         self._check()
@@ -226,7 +267,7 @@ class FakeEngine(_Handle):
 
     def qwen_reasoning_effort(self, mode: int) -> str | None:
         self._check()
-        return fake_chat.qwen_reasoning_effort(mode)
+        return fake_chat.qwen_reasoning_effort(self, mode)
 
     def eos(self) -> int:
         self._check()
@@ -408,6 +449,52 @@ class FakeSession(_Handle):
         self._tokens.append(token)
         self._logits = None
         self.calls.append(("eval", token))
+
+    def eval_speculative(
+        self,
+        first_token: int,
+        max_tokens: int,
+        eos_token: int,
+        sampling: SamplingPolicy,
+        rng: Any,
+    ) -> list[int]:
+        self._check()
+        provider = self._native.speculative
+        tokens = list(
+            provider(
+                first_token,
+                max_tokens,
+                eos_token,
+                sampling,
+                rng,
+            )
+            if provider is not None
+            else [first_token]
+        )
+        self._tokens.extend(tokens)
+        self._valid = True
+        self._logits = None
+        self.calls.append(("eval_speculative", first_token, max_tokens, tuple(tokens)))
+        return tokens
+
+    def presence_penalty_supported(self) -> bool:
+        return {
+            "ds4_session_begin_sampling",
+            "ds4_session_note_output",
+        }.isdisjoint(self._native.absent)
+
+    def begin_sampling(self, presence_penalty: float) -> None:
+        self._check()
+        if "ds4_session_begin_sampling" in self._native.absent:
+            if presence_penalty:
+                raise EngineError("presence penalty is not supported by this legacy libds4")
+            return
+        self.calls.append(("begin_sampling", presence_penalty))
+
+    def note_output(self, token: int) -> None:
+        self._check()
+        if "ds4_session_note_output" not in self._native.absent:
+            self.calls.append(("note_output", token))
 
     def rewind(self, pos: int) -> None:
         self._check()

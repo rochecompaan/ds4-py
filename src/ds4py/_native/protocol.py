@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Protocol
 if TYPE_CHECKING:
     import ctypes
 
+    from ds4py.engine.sampling import SamplingPolicy
+
 
 class ThinkMode(IntEnum):
     NONE = 0
@@ -30,11 +32,28 @@ class EngineConfig:
     threads: int = 0
     mtp_path: Path | None = None
     mtp_draft_tokens: int = 1
+    mtp: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "model", Path(self.model).absolute())
         if self.mtp_path is not None:
             object.__setattr__(self, "mtp_path", Path(self.mtp_path).absolute())
+
+
+@dataclass(frozen=True)
+class SamplingOptionsInput:
+    """Plain scalar/flag values exchanged with the native sampling helper."""
+
+    temperature: float = 0.0
+    top_p: float = 0.0
+    min_p: float = 0.0
+    presence_penalty: float = 0.0
+    top_k: int = 0
+    temperature_set: bool = False
+    top_p_set: bool = False
+    min_p_set: bool = False
+    presence_penalty_set: bool = False
+    top_k_set: bool = False
 
 
 @dataclass(frozen=True)
@@ -58,6 +77,10 @@ class EngineInfo:
     mtp_draft_tokens: int
     vocab_size: int
     is_mellum: bool = False
+    is_qwen4_35b: bool = False
+    mtp_exact_sampling: bool = False
+    has_speculative: bool = False
+    has_qwen4_sampling_defaults: bool = False
 
 
 def family_of(*, deepseek41: bool, glm: bool, qwen: bool, mellum: bool = False) -> str:
@@ -110,6 +133,17 @@ class SessionHandle(Protocol):
     def copy_logits(self, out: Any) -> None: ...
     def set_logits(self, values: Sequence[float]) -> None: ...
     def eval(self, token: int) -> None: ...
+    def eval_speculative(
+        self,
+        first_token: int,
+        max_tokens: int,
+        eos_token: int,
+        sampling: SamplingPolicy,
+        rng: ctypes.c_uint64,
+    ) -> list[int]: ...
+    def presence_penalty_supported(self) -> bool: ...
+    def begin_sampling(self, presence_penalty: float) -> None: ...
+    def note_output(self, token: int) -> None: ...
     def rewind(self, pos: int) -> None: ...
     def pos(self) -> int: ...
     def ctx(self) -> int: ...
@@ -136,6 +170,7 @@ class EngineHandle(Protocol):
     def render_message(self, prefix: Sequence[int], role: str, content: str) -> list[int]: ...
     def assistant_prefix(self, prefix: Sequence[int], mode: int) -> list[int]: ...
     def qwen_reasoning_effort(self, mode: int) -> str | None: ...
+    def apply_qwen4_sampling_defaults(self, mode: int, options: SamplingOptionsInput) -> SamplingOptionsInput: ...
     def token_text(self, token: int) -> bytes: ...
     def eos(self) -> int: ...
     def is_stop(self, token: int) -> bool: ...

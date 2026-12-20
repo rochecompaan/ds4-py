@@ -126,8 +126,13 @@ def test_cli_passes_the_flags_through(opened: Any, monkeypatch: pytest.MonkeyPat
                 "0",
                 "--top-p",
                 "0.9",
+                "--top-k",
+                "7",
                 "--seed",
                 "1",
+                "--presence-penalty",
+                "1.25",
+                "--embedded-mtp",
                 "--cpu",
                 "-t",
                 "2",
@@ -142,10 +147,11 @@ def test_cli_passes_the_flags_through(opened: Any, monkeypatch: pytest.MonkeyPat
         "seed": 1,
         "threads": 2,
         "lib": None,
+        "mtp": True,
     }
     ((prompt, kw),) = ran
     assert (prompt, kw["max_tokens"], kw["trace"]) == ("hi", 5, None)
-    assert kw["sampling"] == SamplingPolicy(temperature=0.0, top_p=0.9, seed=1)
+    assert kw["sampling"] == SamplingPolicy(temperature=0.0, top_p=0.9, top_k=7, seed=1, presence_penalty=1.25)
 
 
 def test_cli_defaults_and_prompt_sources(
@@ -161,6 +167,7 @@ def test_cli_defaults_and_prompt_sources(
         "seed": None,
         "threads": 0,
         "lib": None,
+        "mtp": False,
     }
     with pytest.raises(SystemExit):
         cli.main(["raw", "hi", "-p", "hi"])  # exactly one prompt source

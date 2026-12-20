@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Literal, Protocol, Self, runtime_checkable
 
 from ds4py import ThinkMode
 from ds4py._native.protocol import THINK_LEVEL_BASE
-from ds4py.engine.sampling import SamplingPolicy
 
 type ToolProfile = Literal["auto", "native", "pi"]
 
@@ -42,6 +41,7 @@ if TYPE_CHECKING:
     from pydantic_ai_pax.ui.rendering.status import StatusSegment
 
     from ds4py.capabilities.context import ContextComposition
+    from ds4py.engine.sampling import SamplingPolicy
     from ds4py.engine.session import Session
     from ds4py.runtime import AgentRuntime
     from ds4py.store import SessionStore
@@ -66,6 +66,8 @@ class EngineOpenOptions:
     top_p: float | None
     min_p: float | None
     tool_profile: ToolProfile = "auto"
+    presence_penalty: float | None = None
+    mtp: bool = False
 
 
 @dataclass(frozen=True)
@@ -75,6 +77,7 @@ class ConfiguredSession:
     session: Session
     sampling: SamplingPolicy
     close: Callable[[], None]
+    sampling_provider: Callable[[], SamplingPolicy] | None = None
 
     def __enter__(self) -> Self:
         return self
@@ -139,18 +142,24 @@ class DefaultAgentExtension:
                     seed=options.seed,
                     threads=options.threads,
                     lib=options.lib,
+                    mtp=options.mtp,
                 )
             )
-            session = engine.session()
-            sampling = SamplingPolicy.for_engine(
-                engine.info,
+            sampling = engine.configure_sampling(
                 temperature=options.temperature,
                 top_k=options.top_k,
                 top_p=options.top_p,
                 min_p=options.min_p,
+                presence_penalty=options.presence_penalty,
                 seed=options.seed,
             )
-            return ConfiguredSession(session=session, sampling=sampling, close=stack.pop_all().close)
+            session = engine.session()
+            return ConfiguredSession(
+                session=session,
+                sampling=sampling,
+                close=stack.pop_all().close,
+                sampling_provider=lambda: engine.sampling_defaults,
+            )
 
     def configure_commands(
         self,
@@ -212,7 +221,12 @@ def compose_runtime(  # noqa: PLR0913 - Runtime composition mirrors the public r
     stack = ExitStack()
     try:
         configured = stack.enter_context(extension.open_session(options, Path(project_dir), extension_config))
-        model = DS4Model(configured.session, sampling=configured.sampling, max_tokens=options.tokens)
+        model = DS4Model(
+            configured.session,
+            sampling=configured.sampling,
+            max_tokens=options.tokens,
+            sampling_provider=configured.sampling_provider,
+        )
         runtime = AgentRuntime(
             model,
             project_dir,

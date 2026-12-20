@@ -113,6 +113,20 @@ def test_chat_tool_calls_stop_and_emit_before_stopped(
     assert stream.finalized and not stream.parser.wants_greedy_sampling()
 
 
+def test_qwen4_35b_does_not_switch_to_structural_greedy_sampling(workers: Any) -> None:
+    native = native_for("qwen", QWEN)
+    native._info = replace(native._info, is_qwen4_35b=True)
+    policy = SamplingPolicy(temperature=0.6, top_k=4, top_p=0.9, min_p=0.03)
+    events, _, _, worker = run_native(workers, native, policy=policy)
+    samples = worker.call(lambda e, s: s.samples).result()
+    assert events[-1] == Stopped("tool_call_complete")
+    assert samples == [(0.6, 4, 0.9, 0.03)] * len(samples)
+
+    qwen38 = native_for("qwen", QWEN)
+    _, _, _, worker38 = run_native(workers, qwen38, policy=policy)
+    assert (0.0, 0, 1.0, 0.0) in worker38.call(lambda e, s: s.samples).result()
+
+
 def test_parser_terminal_overrides_simultaneous_caller_limit(workers: Any) -> None:
     ids = tokenize_rendered(DSML)
     events, _, _, _ = run_native(workers, native_for("deepseek4", DSML), max_tokens=len(ids))
@@ -188,10 +202,13 @@ def test_raw_round_has_no_parser_or_display_events(workers: Any) -> None:
 
 class StopEngine:
     def __init__(self, texts: Any = None) -> None:
-        self.info = FakeNative()._info
+        self._info = FakeNative()._info
         self.texts = texts or {}
         self.raw_stops = []
         self.chat_stops = []
+
+    def info(self) -> Any:
+        return self._info
 
     def is_stop(self, token: Any) -> Any:
         self.raw_stops.append(token)
@@ -222,11 +239,17 @@ class StopSession:
     def eval(self, token: Any) -> None:
         self.seen.append(("eval", token))
 
+    def begin_sampling(self, presence_penalty: float) -> None:
+        pass
+
+    def note_output(self, token: int) -> None:
+        pass
+
 
 def test_raw_and_chat_use_their_respective_stop_bindings() -> None:
     for chat in (False, True):
         engine, session, transcript = StopEngine(), StopSession([0]), Transcript()
-        stream = RoundStream(engine.info, ThinkMode.HIGH) if chat else None
+        stream = RoundStream(engine.info(), ThinkMode.HIGH) if chat else None
         reason = generate(
             cast("Any", engine),
             cast("Any", session),
@@ -279,7 +302,7 @@ def test_stream_observe_snapshots_once_per_token() -> None:
 def test_commit_order_is_eval_transcript_token_then_stream_events() -> None:
     engine = StopEngine({7: b"<think>", 8: b"x"})
     session, transcript, observed = StopSession([7, 8, 0]), Transcript(), []
-    stream = RoundStream(engine.info, ThinkMode.NONE)
+    stream = RoundStream(engine.info(), ThinkMode.NONE)
     reason = generate(
         cast("Any", engine),
         cast("Any", session),
@@ -306,7 +329,7 @@ def test_commit_order_is_eval_transcript_token_then_stream_events() -> None:
 
 def test_interruption_does_not_finalize_stream_or_publish_calls() -> None:
     engine, session, transcript = StopEngine(), StopSession([7, 8, 0]), Transcript()
-    stream = RoundStream(engine.info, ThinkMode.NONE)
+    stream = RoundStream(engine.info(), ThinkMode.NONE)
     answers = iter([False, False, True, True])
     events = []
     reason = generate(

@@ -41,6 +41,7 @@ def inspect_model(lib: Path, config: EngineConfig, lock_file: Path) -> None:
             str(lib),
             str(config.model),
             config.backend,
+            str(int(config.mtp)),
         ],
         env={**os.environ, "DS4_LOCK_FILE": str(lock_file)},
         capture_output=True,
@@ -58,7 +59,11 @@ def main(argv: list[str]) -> int:
         from .loader import load_library  # noqa: PLC0415 - Keep child-only imports out of the parent.
 
         lib = load_library(Path(argv[0]))
-        options = engine_options(EngineConfig(Path(argv[1]), backend=argv[2]), inspect_only=True)
+        options = engine_options(
+            EngineConfig(Path(argv[1]), backend=argv[2], mtp=argv[3] == "1"),
+            inspect_only=True,
+            profile=lib.manifest.abi_profile,
+        )
         raw = ctypes.c_void_p()
         if lib.fn("ds4_engine_open")(ctypes.byref(raw), ctypes.byref(options)):
             return NATIVE_REFUSED

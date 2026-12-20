@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, cast, override
+from typing import TYPE_CHECKING, Any, cast, override
 
 import pytest
 from fake_steps import FakeMultiTokenStep
@@ -65,6 +65,12 @@ class TransactionSession:
         del self.tokens[position:]
         self.calls.append(("rewind", position))
 
+    def begin_sampling(self, presence_penalty: float) -> None:
+        pass
+
+    def note_output(self, token: int) -> None:
+        self.calls.append(("note_output", token))
+
 
 def make_context(
     chat: bool,
@@ -107,6 +113,13 @@ def make_context(
     session.eval(7)
     assert ctx.commit(7) is Verdict.CONTINUE
     return ctx, session, job, events, seen
+
+
+def test_remaining_budget_is_public_and_read_only() -> None:
+    ctx, _, _, _, _ = make_context(False, limit=3)
+    assert ctx.remaining == 2
+    with pytest.raises(AttributeError):
+        cast("Any", ctx).remaining = 1
 
 
 @pytest.mark.parametrize("chat", [False, True], ids=["raw", "chat"])
@@ -157,6 +170,9 @@ def test_staging_publishes_exact_prefix_and_preserves_canonical_identities(chat:
             TextDelta("<function=", False),
         ]
     assert events == [*prefix_events, *expected_tail]
+    assert [call for call in session.calls if call[0] == "note_output"] == [
+        ("note_output", token) for token in (7, 8, 9)
+    ]
 
     ctx.before_sample()
     assert seen[-1].position == 5
@@ -168,6 +184,7 @@ def test_staging_publishes_exact_prefix_and_preserves_canonical_identities(chat:
     ctx.stage(10, verdict)
     ctx.discard()
     assert (job.transcript.tokens, job.transcript.segments, sampled, events) == canonical_after_publish
+    assert len([call for call in session.calls if call[0] == "note_output"]) == 3
 
 
 @pytest.mark.parametrize("eval_before_stage", [False, True], ids=["stage-before-eval", "eval-before-stage"])

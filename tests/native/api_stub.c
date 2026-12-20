@@ -66,6 +66,26 @@ int ds4_session_set_logits(ds4_session *s, const float *logits, int n) {
 int ds4_session_eval(ds4_session *s, int token, char *err, size_t n) {
     (void)s; (void)token; snprintf(err, n, "eval rejected"); return 1;
 }
+static int speculative_status = 3;
+static char speculative_call[256];
+void stub_speculative_status(int status) { speculative_status = status; }
+const char *stub_speculative_call(void) { return speculative_call; }
+int ds4_session_eval_speculative(ds4_session *s, int first_token,
+        int max_tokens, int eos_token, float temperature, int top_k,
+        float top_p, float min_p, uint64_t *rng, int *accepted,
+        int accepted_cap, char *err, size_t errlen) {
+    (void)s;
+    snprintf(speculative_call, sizeof(speculative_call),
+             "%d,%d,%d,%.2f,%d,%.2f,%.2f,%llu,%d", first_token, max_tokens,
+             eos_token, temperature, top_k, top_p, min_p,
+             (unsigned long long)*rng, accepted_cap);
+    if (speculative_status < 0) {
+        snprintf(err, errlen, "speculative rejected");
+        return speculative_status;
+    }
+    for (int i = 0; i < speculative_status; i++) accepted[i] = first_token + i;
+    return speculative_status;
+}
 int ds4_session_save_snapshot(ds4_session *s, ds4_session_snapshot *snap, char *err, size_t n) {
     (void)s; snap->ptr = malloc(4); snap->cap = 4;
     if (fail_snapshot) { snprintf(err, n, "snapshot write rejected"); return 1; }
@@ -113,6 +133,10 @@ bool ds4_engine_is_qwen4(ds4_engine *e) {
 }
 #ifdef STUB_MELLUM
 bool ds4_engine_is_mellum(ds4_engine *e) { (void)e; return true; }
+#endif
+#ifdef STUB_QWEN4
+bool ds4_engine_is_qwen4_35b(ds4_engine *e) { (void)e; return true; }
+bool ds4_engine_mtp_exact_sampling(ds4_engine *e) { (void)e; return true; }
 #endif
 bool ds4_engine_has_vision(ds4_engine *e) { (void)e; return false; }
 int ds4_engine_routed_quant_bits(ds4_engine *e) { (void)e; return 4; }

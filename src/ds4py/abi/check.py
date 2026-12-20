@@ -19,7 +19,7 @@ from ds4py.engine.transcript import Transcript
 from ds4py.engine.worker import CheckpointJob, EngineWorker, GenerateJob, SyncJob
 from ds4py.errors import AbiError, EngineError
 
-from .manifest import Manifest, Validation, manifest_path
+from .manifest import Manifest, Validation, binding_required, manifest_path
 
 
 @dataclass
@@ -67,12 +67,12 @@ def format_report(r: CheckReport) -> str:
             f"          warning: {warning.replace(': ', ' ', 1)}; "
             "bindings and layouts were checked, but this tree is not a tested pin"
         )
-    required = sum(m.bindings[name].required for name in v.available)
+    required = sum(binding_required(m, name) for name in v.available)
     lines.extend(["layouts:  ok", f"bindings: {required} required ok"])
     optional = [
         name
         for name in m.bindings
-        if name in v.available | v.absent and (not m.bindings[name].required or name in r.extensions)
+        if name in v.available | v.absent and (not binding_required(m, name) or name in r.extensions)
     ]
     for name in optional:
         status = "absent" if name in v.absent else "present"
@@ -82,10 +82,10 @@ def format_report(r: CheckReport) -> str:
         lines.append("optional: none")
     if "sync_plans" in m.live_checks:
         sync = m.live_checks["sync_plans"]
-        lines.append(f"sync:     {'ok' if bool(sync['ok']) else 'failed'} ({sync['message']})")
+        lines.append(f"sync:     {'ok' if bool(sync['ok']) else 'failed'} ({sync.get('message', '')})")
     if "restore" in m.live_checks:
         restore = m.live_checks["restore"]
-        lines.append(f"restore:  {'ok' if bool(restore['ok']) else 'disabled'} ({restore['message']})")
+        lines.append(f"restore:  {'ok' if bool(restore['ok']) else 'disabled'} ({restore.get('message', '')})")
     else:
         lines.append("restore:  not verified (run `ds4py check --live --model PATH`)")
     return "\n".join(lines)

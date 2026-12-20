@@ -15,7 +15,14 @@ from uuid import uuid4
 
 from ds4py._native.api import LibNative
 from ds4py._native.loader import load_library
-from ds4py._native.protocol import EngineConfig, Native, ThinkMode
+from ds4py._native.protocol import (
+    THINK_LEVEL_BASE,
+    EngineConfig,
+    EngineInfo,
+    Native,
+    SamplingOptionsInput,
+    ThinkMode,
+)
 from ds4py.errors import EngineError
 from ds4py.store import SessionStore
 
@@ -43,7 +50,7 @@ if TYPE_CHECKING:
     from .plan import Plan
     from .prefix import PrefixTurn
     from .tool_prompt import ToolDefinition
-from .sampling import Rng, SamplingPolicy
+from .sampling import Rng, SamplingOverrides, SamplingPolicy
 from .transcript import Segment, Transcript, TranscriptReplacement, TranscriptView, validate_segment_coverage
 from .worker import (
     EngineWorker,
@@ -56,6 +63,11 @@ from .worker import (
 )
 
 
+def _reject_numeric_qwen4(mode: int, info: EngineInfo) -> None:
+    if mode >= THINK_LEVEL_BASE and info.is_qwen4_35b:
+        raise EngineError("numeric think levels are supported only for DeepSeek V4.1, not Qwen4-35B")
+
+
 def open(  # noqa: PLR0913 - Engine construction mirrors the public CLI options.
     model: str | Path = "ds4flash.gguf",
     *,
@@ -66,6 +78,7 @@ def open(  # noqa: PLR0913 - Engine construction mirrors the public CLI options.
     threads: int = 0,
     mtp_path: str | Path | None = None,
     mtp_draft_tokens: int = 1,
+    mtp: bool = False,
     lib: str | Path | None = None,
     native: Native | None = None,
     cancel: threading.Event | None = None,
@@ -97,20 +110,24 @@ def open(  # noqa: PLR0913 - Engine construction mirrors the public CLI options.
         threads=threads,
         mtp_path=Path(mtp_path) if mtp_path is not None else None,
         mtp_draft_tokens=mtp_draft_tokens,
+        mtp=mtp,
     )
     worker = EngineWorker(native, config, cancel=cancel)
     try:
+        _reject_numeric_qwen4(think, worker.info)
         think = worker.call(lambda e, s: native.think_mode_for_context(think, ctx)).result()
-        return Engine(
+        engine = Engine(
             native,
             worker,
             config,
             think,
-            SamplingPolicy.for_engine(worker.info, seed=seed),
+            SamplingOverrides(seed=seed),
         )
     except BaseException:
         worker.close()
         raise
+    else:
+        return engine
 
 
 class Engine:
@@ -120,13 +137,78 @@ class Engine:
         worker: EngineWorker,
         config: EngineConfig,
         think: int,
-        sampling_defaults: SamplingPolicy,
+        sampling_overrides: SamplingOverrides,
     ) -> None:
         self.native, self._worker = native, worker
         self.info, self.config, self.think = worker.info, config, think
-        self.sampling_defaults = sampling_defaults
+        self.sampling_defaults = SamplingPolicy(seed=sampling_overrides.seed)
+        self._sampling_overrides = sampling_overrides
         self._session: Session | None = None
         self._session_lock = threading.Lock()
+        self._refresh_sampling()
+
+    def _resolve_sampling(self, *, think: int | None = None) -> SamplingPolicy:
+        overrides = self._sampling_overrides
+        if not self.info.is_qwen4_35b or not self.info.has_qwen4_sampling_defaults:
+            return SamplingPolicy.for_engine(
+                self.info,
+                temperature=overrides.temperature,
+                top_p=overrides.top_p,
+                min_p=overrides.min_p,
+                top_k=overrides.top_k,
+                seed=overrides.seed,
+                presence_penalty=overrides.presence_penalty,
+            )
+        options = SamplingOptionsInput(
+            temperature=overrides.temperature or 0.0,
+            top_p=overrides.top_p or 0.0,
+            min_p=overrides.min_p or 0.0,
+            top_k=overrides.top_k or 0,
+            presence_penalty=overrides.presence_penalty or 0.0,
+            temperature_set=overrides.temperature is not None,
+            top_p_set=overrides.top_p is not None,
+            min_p_set=overrides.min_p is not None,
+            top_k_set=overrides.top_k is not None,
+            presence_penalty_set=overrides.presence_penalty is not None,
+        )
+        options = self._worker.call(
+            lambda e, s: e.apply_qwen4_sampling_defaults(self.think if think is None else think, options)
+        ).result()
+        return SamplingPolicy(
+            temperature=options.temperature,
+            top_p=options.top_p,
+            min_p=options.min_p,
+            top_k=options.top_k,
+            seed=overrides.seed,
+            presence_penalty=options.presence_penalty,
+        )
+
+    def _refresh_sampling(self) -> SamplingPolicy:
+        self.sampling_defaults = self._resolve_sampling()
+        return self.sampling_defaults
+
+    def configure_sampling(  # noqa: PLR0913 - Configuration mirrors the CLI's explicit sampling options.
+        self,
+        *,
+        temperature: float | None = None,
+        top_p: float | None = None,
+        min_p: float | None = None,
+        top_k: int | None = None,
+        presence_penalty: float | None = None,
+        seed: int | None = None,
+    ) -> SamplingPolicy:
+        """Replace sampling overrides; a seed change requires an unopened session."""
+        if seed is not None and seed != self._sampling_overrides.seed and self._session is not None:
+            raise EngineError("seed must be configured before creating the session")
+        self._sampling_overrides = SamplingOverrides(
+            temperature=temperature,
+            top_p=top_p,
+            min_p=min_p,
+            top_k=top_k,
+            presence_penalty=presence_penalty,
+            seed=self._sampling_overrides.seed if seed is None else seed,
+        )
+        return self._refresh_sampling()
 
     def tokenize(self, text: str, *, rendered: bool = False) -> list[int]:
         return self._worker.call(lambda e, s: e.tokenize(text, rendered=rendered)).result()
@@ -323,22 +405,29 @@ class Session:
             self._lifecycle.set_id(new)
             return new
 
+    def _reject_paused_round(self, operation: str) -> None:
+        if self._history.paused_stream is not None or self._history.paused_control is not None:
+            raise EngineError(f"cannot change {operation} during a paused round")
+
     def set_think(self, mode: int) -> None:
-        """Set the think mode between rounds; bound prefixes rebuild next request."""
+        """Set think mode and re-resolve only defaults not explicitly overridden."""
         with self._history.edit():
+            self._reject_paused_round("think mode")
+            _reject_numeric_qwen4(mode, self._engine.info)
             normalized = self._worker.call(
                 lambda e, s: self._engine.native.think_mode_for_context(
                     mode,
                     self._engine.config.ctx,
                 )
             ).result()
+            resolved = self._engine._resolve_sampling(think=normalized)
             self._engine.think = normalized
+            self._engine.sampling_defaults = resolved
 
     def set_decode_step(self, step: DecodeStep | None) -> None:
         """Install the decode step between rounds; ``None`` restores the default."""
         with self._history.edit():
-            if self._history.paused_stream is not None or self._history.paused_control is not None:
-                raise EngineError("cannot change decode step during a paused round")
+            self._reject_paused_round("decode step")
             self._decode_step = step
 
     def close(self) -> None:
@@ -537,10 +626,11 @@ class Session:
         chat_ops.append_prefix(self, turns)
 
     def append_tool_results(self, results: Iterable[str]) -> Segment:
-        """Append results joined by two newlines as one tool message in initialized chat.
+        """Append one grouped tool message using the active family's native template.
 
-        Between rounds only; closes a paused assistant before appending. Worker
-        rendering escapes the matching tool-result closing delimiter.
+        Between rounds only; closes a paused assistant before appending. Legacy
+        paths retain their escaping and separators. Qwen4-35B uses the native
+        tool role with C-compatible body and final newlines.
         """
         self._require_idle_before_chat()
         return chat_ops.append_tool_results(self, results)

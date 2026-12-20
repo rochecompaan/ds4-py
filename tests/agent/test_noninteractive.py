@@ -294,6 +294,10 @@ def test_agent_cli_maps_engine_sampling_policy_history_and_workspace(
         def session(self) -> object:
             return SimpleNamespace(engine=self)
 
+        def configure_sampling(self, **kwargs: Any) -> SamplingPolicy:
+            self.sampling_defaults = SamplingPolicy.for_engine(cast("Any", self.info), **kwargs)
+            return self.sampling_defaults
+
     class Runtime:
         def __init__(self, model: Any, project_dir: Any, **kwargs: Any) -> None:
             self.model = model
@@ -395,12 +399,12 @@ def test_agent_cli_maps_engine_sampling_policy_history_and_workspace(
         "seed": 1,
         "threads": 2,
         "lib": tmp_path / "libds4.dylib",
+        "mtp": False,
     }
     made = next(item for item in created if item.kind == "model").model
-    assert made.kwargs == {
-        "sampling": SamplingPolicy(temperature=0.0, top_k=0, top_p=0.8, min_p=0.0, seed=1),
-        "max_tokens": 123,
-    }
+    assert made.kwargs["sampling"] == SamplingPolicy(temperature=0.0, top_k=0, top_p=0.8, min_p=0.0, seed=1)
+    assert made.kwargs["max_tokens"] == 123
+    assert made.kwargs["sampling_provider"]() == made.kwargs["sampling"]
     runtime = next(item for item in created if isinstance(item, Runtime))
     assert runtime.kwargs == {
         "store": None,
@@ -448,6 +452,9 @@ def test_agent_cli_interactive_constructs_and_runs_tui(
 
         def session(self) -> object:
             return object()
+
+        def configure_sampling(self, **kwargs: Any) -> SamplingPolicy:
+            return SamplingPolicy.for_engine(cast("Any", self.info), **kwargs)
 
     class Runtime:
         def __init__(self, model: Any, project_dir: Any, **kwargs: Any) -> None:

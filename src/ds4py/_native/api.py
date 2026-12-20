@@ -6,11 +6,14 @@ import os
 import threading
 import weakref
 from contextlib import contextmanager
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Protocol, Self, cast
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Sequence
+
+    from ds4py.engine.sampling import SamplingPolicy
 
     from .loader import Library
 
@@ -27,6 +30,7 @@ from .protocol import (
     EngineInfo,
     LibraryIdentity,
     ProgressFn,
+    SamplingOptionsInput,
     Snapshot,
     SyncStatus,
     family_of,
@@ -109,19 +113,28 @@ def _open_environment(second: Path, sources: dict[str, str]) -> Generator[None]:
                 os.environ[key] = value
 
 
-def engine_options(config: EngineConfig, *, inspect_only: bool = False) -> structs.EngineOptions:
+def engine_options(
+    config: EngineConfig, *, inspect_only: bool = False, profile: str
+) -> structs.EngineOptions | structs.LegacyEngineOptions:
     if config.backend not in BACKENDS:
         raise ValueError(f"unknown backend: {config.backend}")
-    return structs.EngineOptions(
-        model_path=os.fsencode(config.model),
-        backend=BACKENDS[config.backend],
-        n_threads=config.threads,
-        context_size=config.ctx,
-        placement_ctx_hint=config.ctx,
-        mtp_path=os.fsencode(config.mtp_path) if config.mtp_path is not None else None,
-        mtp_draft_tokens=config.mtp_draft_tokens,
-        mtp_margin=3.0,
-        inspect_only=inspect_only,
+    if profile not in structs.PROFILE_STRUCTS:
+        raise ValueError(f"unknown ABI profile: {profile}")
+    cls = structs.PROFILE_STRUCTS[profile]["ds4_engine_options"]
+    return cast(
+        "structs.EngineOptions | structs.LegacyEngineOptions",
+        cls(
+            model_path=os.fsencode(config.model),
+            backend=BACKENDS[config.backend],
+            n_threads=config.threads,
+            context_size=config.ctx,
+            placement_ctx_hint=config.ctx,
+            mtp_path=os.fsencode(config.mtp_path) if config.mtp_path is not None else None,
+            mtp_draft_tokens=config.mtp_draft_tokens,
+            glm_mtp=config.mtp,
+            mtp_margin=3.0,
+            inspect_only=inspect_only,
+        ),
     )
 
 
@@ -170,7 +183,7 @@ class LibNative:
                     else {}
                 )
                 inspect_model(self.lib.path, config, second)
-                options = engine_options(config)
+                options = engine_options(config, profile=self.lib.manifest.abi_profile)
                 raw = C.c_void_p()
                 with _open_environment(second, sources):
                     status = self.bind("ds4_engine_open")(C.byref(raw), C.byref(options))
@@ -210,7 +223,7 @@ class NativeEngine(_Handle):
         self,
         lib: Library,
         raw: int,
-        options: structs.EngineOptions,
+        options: structs.EngineOptions | structs.LegacyEngineOptions,
         lock: InstanceLock,
     ) -> None:
         super().__init__(lib, raw)
@@ -245,6 +258,10 @@ class NativeEngine(_Handle):
             get("mtp_draft_tokens"),
             get("vocab_size"),
             mellum,
+            is_qwen4_35b=get("is_qwen4_35b") if self._lib.has("ds4_engine_is_qwen4_35b") else False,
+            mtp_exact_sampling=(get("mtp_exact_sampling") if self._lib.has("ds4_engine_mtp_exact_sampling") else False),
+            has_speculative=self._lib.has("ds4_session_eval_speculative"),
+            has_qwen4_sampling_defaults=self._lib.has("ds4_apply_qwen4_sampling_defaults"),
         )
 
     def tokenize(self, text: str, *, rendered: bool = False) -> list[int]:
@@ -285,6 +302,18 @@ class NativeEngine(_Handle):
     def qwen_reasoning_effort(self, mode: int) -> str | None:
         """Copy borrowed effort text to Python, or return None; worker only."""
         return chat.qwen_reasoning_effort(self, mode)
+
+    def apply_qwen4_sampling_defaults(self, mode: int, options: SamplingOptionsInput) -> SamplingOptionsInput:
+        native = structs.SamplingOptions(**asdict(options))
+        self._call("ds4_apply_qwen4_sampling_defaults", mode, C.byref(native))
+        return replace(
+            options,
+            temperature=native.temperature,
+            top_p=native.top_p,
+            min_p=native.min_p,
+            top_k=native.top_k,
+            presence_penalty=native.presence_penalty,
+        )
 
     def token_text(self, token: int) -> bytes:
         length = C.c_size_t()
@@ -454,6 +483,49 @@ class NativeSession(_Handle):
 
     def eval(self, token: int) -> None:
         self._error_call("ds4_session_eval", token)
+
+    def eval_speculative(
+        self,
+        first_token: int,
+        max_tokens: int,
+        eos_token: int,
+        sampling: SamplingPolicy,
+        rng: C.c_uint64,
+    ) -> list[int]:
+        accepted = (C.c_int * 17)()
+        error = C.create_string_buffer(512)
+        status = self._call(
+            "ds4_session_eval_speculative",
+            first_token,
+            max_tokens,
+            eos_token,
+            sampling.temperature,
+            sampling.top_k,
+            sampling.top_p,
+            sampling.min_p,
+            C.byref(rng),
+            accepted,
+            17,
+            error,
+            len(error),
+        )
+        if status < 0:
+            raise EngineError(error.value.decode(errors="replace"))
+        return list(accepted[:status])
+
+    def presence_penalty_supported(self) -> bool:
+        return self._lib.has("ds4_session_begin_sampling") and self._lib.has("ds4_session_note_output")
+
+    def begin_sampling(self, presence_penalty: float) -> None:
+        if not self._lib.has("ds4_session_begin_sampling"):
+            if presence_penalty:
+                raise EngineError("presence penalty is not supported by this legacy libds4")
+            return
+        self._call("ds4_session_begin_sampling", presence_penalty)
+
+    def note_output(self, token: int) -> None:
+        if self._lib.has("ds4_session_note_output"):
+            self._call("ds4_session_note_output", token)
 
     def rewind(self, pos: int) -> None:
         self._call("ds4_session_rewind", pos)

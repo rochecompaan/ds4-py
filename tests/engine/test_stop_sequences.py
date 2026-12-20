@@ -36,6 +36,12 @@ class ScriptedSession:
         self.rewinds.append(pos)
         del self.tokens[pos:]
 
+    def begin_sampling(self, presence_penalty: float) -> None:
+        pass
+
+    def note_output(self, token: int) -> None:
+        pass
+
     def pos(self) -> int:
         return len(self.tokens)
 
@@ -46,6 +52,9 @@ class ScriptedSession:
 class TextEngine:
     def __init__(self, texts: Any = None) -> None:
         self.texts = texts or {}
+
+    def info(self) -> EngineInfo:
+        return INFO
 
     def token_text(self, token: Any) -> bytes:
         return bytes(self.texts.get(token, b"" if token == 0 else bytes([token])))

@@ -100,57 +100,89 @@ class TpOptions(ctypes.Structure):
     ]
 
 
+_ENGINE_OPTIONS_BEFORE_NGRAMS = [
+    ("model_path", c_char_p),
+    ("mtp_path", c_char_p),
+    ("vision_path", c_char_p),
+    ("backend", c_int),
+    ("n_threads", c_int),
+    ("context_size", c_int),
+    ("prefill_chunk", c_uint32),
+    ("mtp_draft_tokens", c_int),
+    ("mtp_margin", c_float),
+    ("dspark_confidence_threshold", c_float),
+    ("directional_steering_file", c_char_p),
+    ("expert_profile_path", c_char_p),
+    ("directional_steering_attn", c_float),
+    ("directional_steering_ffn", c_float),
+    ("power_percent", c_int),
+    ("ssd_streaming_cache_experts", c_uint32),
+    ("ssd_streaming_cache_bytes", c_uint64),
+    ("ssd_streaming_full_layers", c_uint32),
+    ("ssd_streaming_preload_experts", c_uint32),
+    ("simulate_used_memory_bytes", c_uint64),
+    ("warm_weights", c_bool),
+    ("quality", c_bool),
+    ("glm_mtp", c_bool),
+    ("glm_mtp_timing", c_bool),
+    ("dspark", c_bool),
+    ("dspark_strict", c_bool),
+    ("dspark_exact_sampling", c_bool),
+    ("dspark_confidence_threshold_set", c_bool),
+    ("cuda_tensor_parallel", c_bool),
+]
+_ENGINE_OPTIONS_AFTER_NGRAMS = [
+    ("ssd_streaming", c_bool),
+    ("ssd_streaming_cold", c_bool),
+    ("ssd_streaming_full_layers_set", c_bool),
+    ("inspect_only", c_bool),
+    ("placement_ctx_hint", c_int),
+    ("placement_session_count_hint", c_int),
+    ("share_session_prefill_workspace", c_bool),
+    ("first_token_test", c_bool),
+    ("metal_graph_test", c_bool),
+    ("load_slice", c_bool),
+    ("load_layer_start", c_uint32),
+    ("load_layer_end", c_uint32),
+    ("load_output", c_bool),
+    ("distributed", DistributedOptions),
+    ("tp", TpOptions),
+]
+
+
+class LegacyEngineOptions(ctypes.Structure):
+    _c_name_ = "ds4_engine_options"
+    _fields_ = [*_ENGINE_OPTIONS_BEFORE_NGRAMS, *_ENGINE_OPTIONS_AFTER_NGRAMS]
+
+
 class EngineOptions(ctypes.Structure):
     _c_name_ = "ds4_engine_options"
     _fields_ = [
-        ("model_path", c_char_p),
-        ("mtp_path", c_char_p),
-        ("vision_path", c_char_p),
-        ("backend", c_int),
-        ("n_threads", c_int),
-        ("context_size", c_int),
-        ("prefill_chunk", c_uint32),
-        ("mtp_draft_tokens", c_int),
-        ("mtp_margin", c_float),
-        ("dspark_confidence_threshold", c_float),
-        ("directional_steering_file", c_char_p),
-        ("expert_profile_path", c_char_p),
-        ("directional_steering_attn", c_float),
-        ("directional_steering_ffn", c_float),
-        ("power_percent", c_int),
-        ("ssd_streaming_cache_experts", c_uint32),
-        ("ssd_streaming_cache_bytes", c_uint64),
-        ("ssd_streaming_full_layers", c_uint32),
-        ("ssd_streaming_preload_experts", c_uint32),
-        ("simulate_used_memory_bytes", c_uint64),
-        ("warm_weights", c_bool),
-        ("quality", c_bool),
-        ("glm_mtp", c_bool),
-        ("glm_mtp_timing", c_bool),
-        ("dspark", c_bool),
-        ("dspark_strict", c_bool),
-        ("dspark_exact_sampling", c_bool),
-        ("dspark_confidence_threshold_set", c_bool),
-        ("cuda_tensor_parallel", c_bool),
-        ("ssd_streaming", c_bool),
-        ("ssd_streaming_cold", c_bool),
-        ("ssd_streaming_full_layers_set", c_bool),
-        ("inspect_only", c_bool),
-        ("placement_ctx_hint", c_int),
-        ("placement_session_count_hint", c_int),
-        ("share_session_prefill_workspace", c_bool),
-        ("first_token_test", c_bool),
-        ("metal_graph_test", c_bool),
-        ("load_slice", c_bool),
-        ("load_layer_start", c_uint32),
-        ("load_layer_end", c_uint32),
-        ("load_output", c_bool),
-        ("distributed", DistributedOptions),
-        ("tp", TpOptions),
+        *_ENGINE_OPTIONS_BEFORE_NGRAMS,
+        ("ngrams_in_ram", c_bool),
+        *_ENGINE_OPTIONS_AFTER_NGRAMS,
     ]
 
 
-STRUCTS: dict[str, type[ctypes.Structure]] = {
+class SamplingOptions(ctypes.Structure):
+    _c_name_ = "ds4_sampling_options"
+    _fields_ = [
+        ("temperature", c_float),
+        ("top_p", c_float),
+        ("min_p", c_float),
+        ("presence_penalty", c_float),
+        ("top_k", c_int),
+        ("temperature_set", c_bool),
+        ("top_p_set", c_bool),
+        ("min_p_set", c_bool),
+        ("presence_penalty_set", c_bool),
+        ("top_k_set", c_bool),
+    ]
+
+
+ABI_PROFILE_V1 = "ds4-v1"
+ABI_PROFILE_V2 = "ds4-v2-qwen4"
+_COMMON_STRUCTS: dict[str, type[ctypes.Structure]] = {
     "ds4_tokens": Tokens,
     "ds4_token_score": TokenScore,
     "ds4_session_snapshot": SessionSnapshot,
@@ -158,7 +190,28 @@ STRUCTS: dict[str, type[ctypes.Structure]] = {
     "ds4_distributed_layers": DistributedLayers,
     "ds4_distributed_options": DistributedOptions,
     "ds4_tp_options": TpOptions,
+}
+STRUCTS: dict[str, type[ctypes.Structure]] = {
+    **_COMMON_STRUCTS,
     "ds4_engine_options": EngineOptions,
+    "ds4_sampling_options": SamplingOptions,
+}
+PROFILE_STRUCTS: dict[str, dict[str, type[ctypes.Structure]]] = {
+    ABI_PROFILE_V1: {**_COMMON_STRUCTS, "ds4_engine_options": LegacyEngineOptions},
+    ABI_PROFILE_V2: STRUCTS,
+}
+PROFILE_REQUIRED_BINDINGS: dict[str, frozenset[str]] = {
+    ABI_PROFILE_V1: frozenset(),
+    ABI_PROFILE_V2: frozenset(
+        {
+            "ds4_engine_is_qwen4_35b",
+            "ds4_apply_qwen4_sampling_defaults",
+            "ds4_session_begin_sampling",
+            "ds4_session_note_output",
+            "ds4_session_eval_speculative",
+            "ds4_engine_mtp_exact_sampling",
+        }
+    ),
 }
 
 

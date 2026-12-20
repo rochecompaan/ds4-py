@@ -10,6 +10,16 @@ from ds4py.abi.check import check_library, check_live, format_report
 from ds4py.errors import Ds4pyError
 
 
+def _add_raw_sampling_options(raw: argparse.ArgumentParser) -> None:
+    raw.add_argument("--temp", type=float)
+    raw.add_argument("--top-p", type=float)
+    raw.add_argument("--top-k", type=int)
+    raw.add_argument("--min-p", type=float)
+    raw.add_argument("--presence-penalty", type=float)
+    raw.add_argument("--embedded-mtp", action="store_true")
+    raw.add_argument("--seed", type=int)
+
+
 def _core_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="ds4py")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -31,10 +41,7 @@ def _core_main(argv: list[str]) -> int:
     raw.add_argument("-m", dest="model", default="ds4flash.gguf")
     raw.add_argument("-c", dest="ctx", type=int, default=100_000)
     raw.add_argument("-n", dest="tokens", type=int, default=50_000)
-    raw.add_argument("--temp", type=float)
-    raw.add_argument("--top-p", type=float)
-    raw.add_argument("--min-p", type=float)
-    raw.add_argument("--seed", type=int)
+    _add_raw_sampling_options(raw)
     backends = raw.add_mutually_exclusive_group()
     backends.add_argument("--backend")
     for backend in ("cpu", "metal", "cuda"):
