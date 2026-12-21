@@ -6,7 +6,7 @@ from types import MappingProxyType
 from typing import Any, cast
 
 import pytest
-from pydantic_ai.messages import ModelRequest, UserPromptPart
+from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 
 import ds4py
 from ds4py import ThinkMode
@@ -14,9 +14,11 @@ from ds4py._native.fake import FakeNative, FakeSession
 from ds4py._native.fake_chat import IMAGE_TOKEN, VOCAB_SIZE
 from ds4py._native.protocol import EngineInfo
 from ds4py.binding import MessageBinder
+from ds4py.capabilities.compaction_tail import plan_tail
 from ds4py.engine.events import Interrupted, Token
 from ds4py.engine.transcript import Segment, TranscriptReplacement
 from ds4py.engine.vision import VisionImage, VisionSpan
+from ds4py.engine.worker import SyncJob
 from ds4py.errors import CheckpointError, EngineError, VisionUnsupported
 
 
@@ -233,3 +235,88 @@ def test_vision_span_shifted_and_validation() -> None:
         validate_vision_spans([span], 13)  # exceeds token range
     with pytest.raises(ValueError, match="overlap"):
         validate_vision_spans([span, VisionSpan(12, 4, 1, 4, 1, 1, 1, 1, 1, b"g" * 32)], 20)  # overlap
+
+
+def test_partial_encode_failure_closes_earlier_embeddings() -> None:
+    native = vision_native()
+    native.encode_fail_after = 1  # the second image encode fails
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=native) as engine:
+        session = engine.session()
+        with pytest.raises(VisionUnsupported, match="encode rejected"):
+            session.append_user([VisionImage(b"a", "image/png"), VisionImage(b"b", "image/png")])
+        # The first embedding was closed synchronously, not by GC/off-thread __del__.
+        assert not native._vision_live
+
+
+def test_summary_bottom_before_image_uses_multimodal_sync() -> None:
+    def script(prompt: Sequence[int], generated: Sequence[int]) -> int:
+        return 98 if not generated else 0
+
+    native = vision_native(script=script)
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=native) as engine:
+        session = engine.session()
+        session.append_user([VisionImage(b"a", "image/png"), "describe"])
+        before = len(session._worker.call(lambda e, s: cast("FakeSession", s).calls).result())
+        result = session.prepare_summary(2)  # bottom is before the image
+        assert result.summary == "a"
+        calls = session._worker.call(lambda e, s: cast("FakeSession", s).calls).result()
+        new_calls = calls[before:]
+        # An image-conditioned summary never falls back to the text-only sync.
+        assert any(call[0] == "sync_multimodal" for call in new_calls)
+        assert not any(call[0] == "sync" for call in new_calls)
+
+
+def test_unsynced_append_keeps_payloads_and_plan_guarded() -> None:
+    with vision_engine() as engine:
+        session = engine.session()
+        session.append_user([VisionImage(b"a", "image/png"), "hello"])
+        # No sync yet: Python spans exist but native has no image state.
+        assert not session.file_payloads_supported()
+        assert session.plan().kind != "restore"
+
+
+def test_truncate_with_native_image_keeps_payloads_disabled() -> None:
+    with vision_engine() as engine:
+        session = engine.session()
+        session.append_user([VisionImage(b"a", "image/png"), "hello"])
+        image_start = session.vision_spans[0].token_start
+        list(session._job_events(SyncJob(session.transcript.tokens, vision_spans=session.vision_spans)))
+        session.truncate(image_start)
+        assert session.vision_spans == ()
+        # Stale native image state must keep the payload guard closed.
+        assert not session.file_payloads_supported()
+
+
+def test_sync_chat_replays_system_prefix_without_cache_or_error() -> None:
+    native = vision_native()
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=native) as engine:
+        session = engine.session()
+        # First chat start writes the text-only system-prefix cache.
+        session.append_user([VisionImage(b"a", "image/png"), "hello"])
+        list(session._job_events(SyncJob(session.transcript.tokens, vision_spans=session.vision_spans)))
+        session.truncate(0)
+        assert session.vision_spans == ()
+        assert session._worker.call(lambda e, s: cast("FakeSession", s).has_vision_state()).result()
+        # Re-initializing chat must replay the prefix (no KV cache reuse) and
+        # must not fail on stale native image state.
+        session.append_user("next")
+        assert session.transcript.chat
+
+
+def test_compaction_tail_preserves_vision_spans() -> None:
+    with vision_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        messages = [
+            user("old"),
+            ModelResponse([TextPart("a" * 20_000)]),  # large -> forces a cut
+            user("recent"),
+        ]
+        binder.prepare(messages)
+        # Inject an image span into the retained tail (after the cut).
+        span = VisionSpan(len(session.transcript) - 1, 1, 1, 1, 1, 1, 1, 1, 1, b"f" * 32)
+        session.history.append_vision_spans([span])
+        tail = plan_tail(binder, messages)
+        assert tail.bottom_tokens < len(session.transcript)  # a real cut happened
+        assert tail.retained.vision_spans
+        assert tail.retained.vision_spans[0].fingerprint == span.fingerprint
