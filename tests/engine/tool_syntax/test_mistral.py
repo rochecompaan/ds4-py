@@ -152,6 +152,14 @@ def test_excess_nesting_is_rejected() -> None:
     assert snapshot.calls == ()
 
 
+def test_oversized_integer_is_a_parser_error_not_an_exception() -> None:
+    digits = "9" * 4301
+    snapshot = parse('[TOOL_CALLS]x[ARGS]{"n":' + digits + "}")
+    assert snapshot.state == "ERROR"
+    assert snapshot.error is not None
+    assert snapshot.calls == ()
+
+
 def test_valid_nesting_under_limit_is_accepted() -> None:
     nested = "[" * 100 + "]" * 100
     snapshot = parse('[TOOL_CALLS]bash[ARGS]{"deep":' + nested + "}")
