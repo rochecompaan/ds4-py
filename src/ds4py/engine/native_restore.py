@@ -8,6 +8,8 @@ from ds4py.errors import EngineError
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
+    from .vision import VisionSpan
+
 
 def restore_native_tokens(
     native: SessionHandle,
@@ -15,6 +17,7 @@ def restore_native_tokens(
     *,
     valid: bool,
     poison: Callable[[BaseException], None],
+    vision_spans: Sequence[VisionSpan] = (),
 ) -> None:
     """Rebuild without cancellation or events; poison if restoration is uncertain."""
     try:
@@ -23,7 +26,7 @@ def restore_native_tokens(
         if not tokens:
             native.rewind(0)
         else:
-            _sync_tokens(native, tokens)
+            _sync_tokens(native, tokens, vision_spans)
         if not valid:
             native.invalidate()
     except BaseException as error:
@@ -31,9 +34,18 @@ def restore_native_tokens(
         raise
 
 
-def _sync_tokens(native: SessionHandle, tokens: Sequence[int]) -> None:
+def _sync_tokens(
+    native: SessionHandle,
+    tokens: Sequence[int],
+    vision_spans: Sequence[VisionSpan],
+) -> None:
     full = len(tokens) == native.ctx()
-    status = native.sync(tokens[:-1] if full else tokens)
+    target = tokens[:-1] if full else tokens
+    if vision_spans:
+        native.set_vision_spans(vision_spans)
+        status = native.sync_multimodal(target)
+    else:
+        status = native.sync(target)
     if status is not SyncStatus.DONE:
         raise EngineError("native token restoration did not complete")
     if full:

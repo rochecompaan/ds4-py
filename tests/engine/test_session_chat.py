@@ -181,10 +181,10 @@ def test_all_chat_helpers_refuse_to_mutate_during_an_active_round() -> None:
             rnd.close()
 
 
-def test_nonempty_images_fail_before_chat_initialization() -> None:
+def test_invalid_image_input_fails_before_chat_initialization() -> None:
     with fake_engine() as engine:
         session = engine.session()
-        with pytest.raises(EngineError, match="image input requires M5 vision support"):
+        with pytest.raises(TypeError, match="images must be VisionImage or bytes"):
             session.append_user("look", images=[object()])
         assert not session.transcript.chat and len(session.transcript) == 0
         session.append_user("text", images=())

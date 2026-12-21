@@ -131,11 +131,15 @@ class MessageBinder:
     def render_request(self, message: ModelRequest, *, prefix: TranscriptReplacement) -> TranscriptReplacement:
         """Render a keyed request after an exact prefix, without an assistant prefix."""
         scratch = ScratchSession(self.session.engine)
-        scratch._transcript.replace(prefix.tokens, prefix.segments)
+        scratch._transcript.replace(prefix.tokens, prefix.segments, prefix.vision_spans)
         request = deepcopy(message)
         key = _ensure_key(request)
         self._renderer.append(scratch, request, key, _content_hash(request))
-        return TranscriptReplacement(scratch.transcript.tokens, scratch.transcript.segments)
+        return TranscriptReplacement(
+            scratch.transcript.tokens,
+            scratch.transcript.segments,
+            scratch.transcript.vision_spans,
+        )
 
     def forget(self) -> None:
         """Drop binding state so the next request renders the message list fresh."""
@@ -603,7 +607,11 @@ class MessageBinder:
         effective = self.instructions_for_request(prepared.targets, params)
         config = self._configured_config(params.declared_tool_defs.values(), effective)
         plan = self._plan(prepared, config, self.note_provider, system_changed=self._system_changed(config))
-        current = TranscriptReplacement(self.session.transcript.tokens, self.session.transcript.segments)
+        current = TranscriptReplacement(
+            self.session.transcript.tokens,
+            self.session.transcript.segments,
+            self.session.transcript.vision_spans,
+        )
         parts = [current.slice(0, plan.change.start), plan.initial.appends]
         if plan.reset_chat:
             scratch = ScratchSession(self.session.engine)

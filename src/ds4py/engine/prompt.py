@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
     from .session import Engine
+    from .vision import VisionImage, VisionSpan
 
 
 @dataclass(frozen=True)
@@ -195,6 +196,16 @@ class PromptBuilder:
     def assistant_prefix(self, prefix: Sequence[int]) -> list[int]:
         """Build the family/mode assistant opener through the worker."""
         return self.engine._assistant_prefix(prefix, self.engine.think)
+
+    def multimodal_message(
+        self,
+        prefix: Sequence[int],
+        role: str,
+        text_parts: Sequence[str],
+        images: Sequence[VisionImage],
+    ) -> tuple[list[int], tuple[VisionSpan, ...]]:
+        """Append one ordered text/image message; returns the delta and spans."""
+        return self.engine._append_multimodal(prefix, role, text_parts, images)
 
     def _hermes_tool_results(self, results: Iterable[str]) -> list[int]:
         tokens = self._qwen_open("user")

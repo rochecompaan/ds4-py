@@ -1,5 +1,7 @@
 """Serial job execution and native resource ownership on one daemon thread."""
 
+from __future__ import annotations
+
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -26,6 +28,7 @@ from ds4py.errors import (
     EngineError,
     PayloadLoadError,
     PayloadMismatch,
+    VisionUnsupported,
     WorkerPoisonedError,
 )
 
@@ -46,6 +49,7 @@ from .plan import Plan, plan_sync
 
 if TYPE_CHECKING:
     from .transcript import Transcript
+    from .vision import VisionSpan
 
 SYSTEM = "system"
 _END = sentinel("_END")
@@ -55,6 +59,7 @@ _STOP = sentinel("_STOP")
 @dataclass(frozen=True)
 class SyncJob:
     tokens: tuple[int, ...]
+    vision_spans: tuple[VisionSpan, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -221,7 +226,7 @@ class EngineWorker:
 
     def plan(self, tokens: Sequence[int]) -> Plan:
         target = tuple(tokens)
-        return self.call(lambda e, s: self._plan(s, target)).result()
+        return self.call(lambda e, s: self._plan(s, target, has_vision=s.has_vision_state())).result()
 
     def _poison(self, error: BaseException) -> None:
         self._poisoned_by = error
@@ -280,14 +285,14 @@ class EngineWorker:
                         item.events.finished.set()
                 del item
 
-    def _plan(self, session: SessionHandle, tokens: Sequence[int]) -> Plan:
+    def _plan(self, session: SessionHandle, tokens: Sequence[int], *, has_vision: bool = False) -> Plan:
         return plan_sync(
             tokens,
             live=session.tokens(),
             live_valid=session.checkpoint_valid(),
             checkpoints={key: tokens for key, (tokens, _) in self._checkpoints.items()},
             ctx=session.ctx(),
-            restore_enabled=self._native.restore_enabled,
+            restore_enabled=self._native.restore_enabled and not has_vision,
         )
 
     def _execute(
@@ -298,7 +303,7 @@ class EngineWorker:
         emit: Callable[[Event], None],
     ) -> None:
         if isinstance(job, SyncJob):
-            self._sync(session, job.tokens, emit)
+            self._sync(session, job.tokens, emit, vision_spans=job.vision_spans)
         elif isinstance(job, CheckpointJob):
             self._checkpoint(session, job, emit)
         elif isinstance(job, ResetJob):
@@ -342,8 +347,11 @@ class EngineWorker:
         session: SessionHandle,
         tokens: Sequence[int],
         emit: Callable[[Event], None],
+        *,
+        vision_spans: Sequence[VisionSpan] = (),
     ) -> SyncStatus:
-        plan = self._plan(session, tokens)
+        has_vision = bool(vision_spans) or session.has_vision_state()
+        plan = self._plan(session, tokens, has_vision=has_vision)
         if not plan.fits:
             raise EngineError(f"prompt of {len(tokens)} tokens does not fit a context of {session.ctx()}")
         if plan.kind == "restore":
@@ -372,7 +380,11 @@ class EngineWorker:
             emit(Prefill(done, prefilled, cached, done / elapsed if elapsed > 0 else 0.0))
             last_emit = now
 
-        status = session.sync(tokens, cancel=self.cancel_event.is_set, progress=progress)
+        if has_vision:
+            session.set_vision_spans(vision_spans)
+            status = session.sync_multimodal(tokens, cancel=self.cancel_event.is_set, progress=progress)
+        else:
+            status = session.sync(tokens, cancel=self.cancel_event.is_set, progress=progress)
         if status == SyncStatus.INTERRUPTED:
             self.cancel_event.clear()
             emit(Interrupted(session.pos()))
@@ -386,6 +398,8 @@ class EngineWorker:
         job: SavePayloadJob,
         emit: Callable[[Event], None],
     ) -> None:
+        if session.has_vision_state():
+            raise VisionUnsupported("image-conditioned transcripts cannot save payloads")
         if not job.already_synced:
             status = self._sync(session, job.tokens, emit)
             if status is not SyncStatus.DONE:
@@ -409,6 +423,8 @@ class EngineWorker:
         job: LoadPayloadJob,
         emit: Callable[[Event], None],
     ) -> None:
+        if session.has_vision_state():
+            raise VisionUnsupported("image-conditioned transcripts cannot load payloads")
         try:
             session.load_payload(job.file, job.payload_bytes)
         except EngineError as error:
@@ -440,6 +456,7 @@ class EngineWorker:
             if status == SyncStatus.INTERRUPTED:
                 self.cancel_event.clear()
                 raise EngineError("session reset was interrupted")
+        session.clear_vision_spans()
         self._close_checkpoints()
 
     def _checkpoint(
@@ -458,6 +475,8 @@ class EngineWorker:
         budget = self._checkpoint_budget_bytes
         if budget == 0:
             raise CheckpointError("checkpoint creation is disabled (checkpoint_budget_bytes=0)")
+        if session.has_vision_state():
+            raise CheckpointError("image-conditioned transcripts cannot be checkpointed")
         if not session.checkpoint_valid() or session.pos() <= 0:
             raise CheckpointError("no valid state to checkpoint")
         retained = sum(snapshot.nbytes for key, (_, snapshot) in self._checkpoints.items() if key != job.key)

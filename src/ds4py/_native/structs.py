@@ -55,6 +55,30 @@ class SessionPayloadFile(ctypes.Structure):
     ]
 
 
+class VisionEmbedding(ctypes.Structure):
+    _c_name_ = "ds4_vision_embedding"
+    _fields_ = [
+        ("data", POINTER(c_float)),
+        ("token_count", c_uint32),
+        ("layout", c_uint32),
+        ("grid_width", c_uint32),
+        ("grid_height", c_uint32),
+        ("width", c_uint32),
+        ("height", c_uint32),
+        ("content_width", c_uint32),
+        ("content_height", c_uint32),
+        ("fingerprint", c_uint8 * 32),
+    ]
+
+
+class VisionSpan(ctypes.Structure):
+    _c_name_ = "ds4_vision_span"
+    _fields_ = [
+        ("token_start", c_uint32),
+        ("embedding", VisionEmbedding),
+    ]
+
+
 class DistributedLayers(ctypes.Structure):
     _c_name_ = "ds4_distributed_layers"
     _fields_ = [
@@ -190,6 +214,8 @@ _COMMON_STRUCTS: dict[str, type[ctypes.Structure]] = {
     "ds4_distributed_layers": DistributedLayers,
     "ds4_distributed_options": DistributedOptions,
     "ds4_tp_options": TpOptions,
+    "ds4_vision_embedding": VisionEmbedding,
+    "ds4_vision_span": VisionSpan,
 }
 STRUCTS: dict[str, type[ctypes.Structure]] = {
     **_COMMON_STRUCTS,

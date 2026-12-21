@@ -8,6 +8,8 @@ if TYPE_CHECKING:
 from threading import Lock
 from types import MappingProxyType
 
+from .vision import VisionSpan, validate_vision_spans
+
 KINDS = (
     "system",
     "user",
@@ -50,10 +52,12 @@ class TranscriptReplacement:
 
     tokens: tuple[int, ...]
     segments: tuple[Segment, ...]
+    vision_spans: tuple[VisionSpan, ...] = ()
 
     def slice(self, start_tokens: int, end_tokens: int | None = None) -> TranscriptReplacement:
         """Return a relative token slice, clipping provenance at its boundaries."""
         validate_segment_coverage(self.segments, len(self.tokens))
+        validate_vision_spans(self.vision_spans, len(self.tokens))
         end = len(self.tokens) if end_tokens is None else end_tokens
         if not 0 <= start_tokens <= end <= len(self.tokens):
             raise ValueError("slice positions are outside the transcript")
@@ -66,6 +70,11 @@ class TranscriptReplacement:
                 for segment in self.segments
                 if segment.end > start_tokens and segment.start < end and start_tokens < end
             ),
+            tuple(
+                span.shifted(-start_tokens)
+                for span in self.vision_spans
+                if span.token_start >= start_tokens and span.token_start + span.token_count <= end
+            ),
         )
 
     @staticmethod
@@ -73,11 +82,14 @@ class TranscriptReplacement:
         """Join relative, fully covered values without touching live history."""
         tokens: list[int] = []
         segments: list[Segment] = []
+        spans: list[VisionSpan] = []
         for part in parts:
             validate_segment_coverage(part.segments, len(part.tokens))
+            validate_vision_spans(part.vision_spans, len(part.tokens))
             segments.extend(segment.shifted(len(tokens)) for segment in part.segments)
+            spans.extend(span.shifted(len(tokens)) for span in part.vision_spans)
             tokens.extend(part.tokens)
-        return TranscriptReplacement(tuple(tokens), tuple(segments))
+        return TranscriptReplacement(tuple(tokens), tuple(segments), tuple(spans))
 
 
 class TranscriptView:
@@ -93,6 +105,10 @@ class TranscriptView:
     @property
     def segments(self) -> tuple[Segment, ...]:
         return self._transcript.segments
+
+    @property
+    def vision_spans(self) -> tuple[VisionSpan, ...]:
+        return self._transcript.vision_spans
 
     @property
     def chat(self) -> bool:
@@ -111,6 +127,7 @@ class Transcript:
         self._lock = Lock()
         self._tokens: list[int] = []
         self._segments: list[Segment] = []
+        self._vision_spans: list[VisionSpan] = []
         self._chat = False
         self._revision = 0
 
@@ -134,6 +151,11 @@ class Transcript:
     def segments(self) -> tuple[Segment, ...]:
         with self._lock:
             return tuple(self._segments)
+
+    @property
+    def vision_spans(self) -> tuple[VisionSpan, ...]:
+        with self._lock:
+            return tuple(self._vision_spans)
 
     @property
     def chat(self) -> bool:
@@ -167,6 +189,11 @@ class Transcript:
             self._segments.append(segment)
             self._revision += 1
             return segment
+
+    def append_vision_spans(self, spans: Sequence[VisionSpan]) -> None:
+        """Record absolute image spans that a multimodal append just committed."""
+        with self._lock:
+            self._vision_spans.extend(spans)
 
     def extend(self, tokens: Sequence[int]) -> None:
         with self._lock:
@@ -204,13 +231,18 @@ class Transcript:
             ]
             self._revision += 1
 
-    def replace(self, tokens: Sequence[int], segments: Sequence[Segment]) -> None:
+    def replace(
+        self, tokens: Sequence[int], segments: Sequence[Segment], vision_spans: Sequence[VisionSpan] = ()
+    ) -> None:
         """Atomically replace all tokens and provenance with a validated chat history."""
         with self._lock:
             replacement_tokens, replacement_segments = list(tokens), list(segments)
+            replacement_spans = list(vision_spans)
             validate_segment_coverage(replacement_segments, len(replacement_tokens))
+            validate_vision_spans(replacement_spans, len(replacement_tokens))
             self._tokens = replacement_tokens
             self._segments = replacement_segments
+            self._vision_spans = replacement_spans
             self._chat = True
             self._revision += 1
 
@@ -233,6 +265,7 @@ class Transcript:
         with self._lock:
             self._tokens.clear()
             self._segments.clear()
+            self._vision_spans.clear()
             self._chat = False
             self._revision += 1
 
@@ -245,6 +278,7 @@ class Transcript:
         with self._lock:
             tokens, segments = list(replacement.tokens), list(replacement.segments)
             validate_segment_coverage(segments, len(tokens))
+            validate_vision_spans(replacement.vision_spans, len(tokens))
             for segment in segments:
                 if segment.kind not in KINDS:
                     raise ValueError(f"unknown segment kind: {segment.kind}")
@@ -262,6 +296,7 @@ class Transcript:
                 return
             self._tokens.extend(tokens)
             self._segments.extend(installed)
+            self._vision_spans.extend(span.shifted(start) for span in replacement.vision_spans)
             self._revision += 1
 
     def rollback(self, length: int) -> None:
@@ -281,6 +316,7 @@ class Transcript:
         if not 0 <= n <= len(self._tokens):
             raise ValueError("truncate position is outside the transcript")
         del self._tokens[n:]
+        self._vision_spans = [span for span in self._vision_spans if span.token_start + span.token_count <= n]
         while self._segments and self._segments[-1].start >= n:
             self._segments.pop()
         if self._segments and self._segments[-1].end > n:

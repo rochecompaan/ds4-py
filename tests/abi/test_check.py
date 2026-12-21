@@ -76,6 +76,17 @@ def test_report_known_headers_and_optional_core_binding() -> None:
         "optional: ds4_engine_is_mistral5  present  (core)",
         "optional: ds4_engine_mistral5_model_id  present  (core)",
         "optional: ds4_session_supports_payload  present  (core)",
+        "optional: ds4_engine_vision_encode_file  present  (core)",
+        "optional: ds4_engine_vision_encode_memory  present  (core)",
+        "optional: ds4_vision_embedding_free  present  (core)",
+        "optional: ds4_prompt_append_vision  present  (core)",
+        "optional: ds4_chat_append_multimodal_message  present  (core)",
+        "optional: ds4_session_sync_multimodal  present  (core)",
+        "optional: ds4_session_vision_prefix_matches  present  (core)",
+        "optional: ds4_session_vision_state_matches  present  (core)",
+        "optional: ds4_session_vision_fingerprint_prefix_matches  present  (core)",
+        "optional: ds4_session_rebase_vision_state  present  (core)",
+        "optional: ds4_session_has_vision_state  present  (core)",
         "restore:  not verified (run `ds4py check --live --model PATH`)",
     ]
 
