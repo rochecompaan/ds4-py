@@ -75,6 +75,7 @@ def test_report_known_headers_and_optional_core_binding() -> None:
         "optional: ds4_engine_is_mellum  present  (core)",
         "optional: ds4_engine_is_mistral5  present  (core)",
         "optional: ds4_engine_mistral5_model_id  present  (core)",
+        "optional: ds4_engine_embd_dim  present  (core)",
         "optional: ds4_session_supports_payload  present  (core)",
         "optional: ds4_engine_vision_encode_file  present  (core)",
         "optional: ds4_engine_vision_encode_memory  present  (core)",

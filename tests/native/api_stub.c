@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <math.h>
 #include <pthread.h>
 
 struct ds4_session {
@@ -219,8 +220,10 @@ int ds4_session_load_payload(ds4_session *s, FILE *fp, uint64_t payload_bytes,
 /* ---- Vision boundary double ---- */
 static int vision_allocs, vision_frees;
 static int fail_encode, empty_encode;
+static int nonfinite_encode;  /* 0 = finite, 1 = NaN, 2 = +Inf */
 static int fail_append_image = -1;
 static int sync_multimodal_calls;
+#define STUB_EMBD_DIM 2
 
 void ds4_tokens_push(ds4_tokens *tv, int token) {
     if (tv->cap <= tv->len) {
@@ -232,11 +235,14 @@ void ds4_tokens_push(ds4_tokens *tv, int token) {
 }
 
 void stub_fail_encode(int fail, int empty) { fail_encode = fail; empty_encode = empty; }
+void stub_nonfinite_encode(int mode) { nonfinite_encode = mode; }
 void stub_fail_append_image(int index) { fail_append_image = index; }
 int stub_vision_allocs(void) { return vision_allocs; }
 int stub_vision_frees(void) { return vision_frees; }
 int stub_vision_live(void) { return vision_allocs - vision_frees; }
 int stub_sync_multimodal_calls(void) { return sync_multimodal_calls; }
+
+int ds4_engine_embd_dim(ds4_engine *e) { (void)e; return STUB_EMBD_DIM; }
 
 int ds4_engine_vision_encode_memory(ds4_engine *e, const uint8_t *encoded,
                                     size_t encoded_len, ds4_vision_embedding *out,
@@ -246,8 +252,13 @@ int ds4_engine_vision_encode_memory(ds4_engine *e, const uint8_t *encoded,
     memset(out, 0, sizeof(*out));
     if (empty_encode) return 1;  /* Success with a non-finite/empty result. */
     out->token_count = 4;
-    out->data = malloc((size_t)out->token_count * sizeof(float));
-    for (uint32_t i = 0; i < out->token_count; i++) out->data[i] = (float)(i + 1);
+    size_t count = (size_t)out->token_count * STUB_EMBD_DIM;
+    out->data = malloc(count * sizeof(float));
+    for (size_t i = 0; i < count; i++) {
+        if (nonfinite_encode == 1) out->data[i] = NAN;
+        else if (nonfinite_encode == 2) out->data[i] = INFINITY;
+        else out->data[i] = (float)(i + 1);
+    }
     for (int i = 0; i < 32; i++) out->fingerprint[i] = (uint8_t)(vision_allocs + i);
     vision_allocs++;
     return 1;
