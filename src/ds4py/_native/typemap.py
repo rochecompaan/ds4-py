@@ -55,9 +55,12 @@ class CType:
     base: str
     pointers: int
     const: bool
+    raw: str | None = None
 
     @override
     def __str__(self) -> str:
+        if self.raw is not None:
+            return self.raw
         return ("const " if self.const else "") + self.base + (" " + "*" * self.pointers if self.pointers else "")
 
 
@@ -79,6 +82,17 @@ def _declaration(proto: CPrototype, name: str) -> str:
 
 
 def _parse_type(text: str, *, parameter: bool) -> CType:
+    # `const char *const *` (with or without a trailing parameter name) is the
+    # pinned header's string-array spelling used by multimodal append. Keep its
+    # exact spelling so the compiled probe matches the header, and map it to a
+    # char pointer-to-pointer at the ctypes boundary.
+    match = re.fullmatch(
+        r"(const\s+)?char\s*\*\s*const\s*\*(\s*[A-Za-z_]\w*)?",
+        " ".join(text.split()),
+    )
+    if match:
+        raw = "const char *const *" if match.group(1) is not None else "char *const *"
+        return CType("char", 2, const=False, raw=raw)
     tokens = re.findall(r"[A-Za-z_]\w*|\*", text)
     if re.sub(r"\s+", "", text) != "".join(tokens) or not tokens:
         raise TypeMapError(f"invalid C type {text!r}")
@@ -139,6 +153,8 @@ def _ctypes_type(  # noqa: PLR0911 - C declaration mapping is intentionally flat
             return ctypes.POINTER(_SCALARS[base])
     if pointers == _DOUBLE_POINTER and base in ("ds4_engine", "ds4_session") and not ctype.const:
         return ctypes.POINTER(ctypes.c_void_p)
+    if pointers == _DOUBLE_POINTER and base == "char":
+        return ctypes.POINTER(ctypes.c_char_p)
     raise TypeMapError(f"unknown C type '{ctype}' in {function}; add it to ds4py/_native/typemap.py")
 
 

@@ -11,6 +11,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
     from concurrent.futures import Future
     from contextlib import AbstractContextManager
+
+    from .vision import ChatPart, VisionImage, VisionSpan
 from uuid import uuid4
 
 from ds4py._native.api import LibNative
@@ -18,12 +20,14 @@ from ds4py._native.loader import load_library
 from ds4py._native.protocol import (
     THINK_LEVEL_BASE,
     EngineConfig,
+    EngineHandle,
     EngineInfo,
     Native,
     SamplingOptionsInput,
+    SessionHandle,
     ThinkMode,
 )
-from ds4py.errors import EngineError
+from ds4py.errors import CheckpointError, EngineError, VisionUnsupported
 from ds4py.store import SessionStore
 
 from . import chat as chat_ops
@@ -242,6 +246,27 @@ class Engine:
     def _render_message(self, prefix: Sequence[int], role: str, content: str) -> list[int]:
         return self._worker.call(lambda e, s: e.render_message(prefix, role, content)).result()
 
+    def _append_multimodal(
+        self,
+        prefix: Sequence[int],
+        role: str,
+        text_parts: Sequence[str],
+        images: Sequence[VisionImage],
+    ) -> tuple[list[int], tuple[VisionSpan, ...]]:
+        """Encode and append one multimodal message on the worker thread."""
+        datas = [image.data for image in images]
+
+        def fn(e: EngineHandle, s: SessionHandle) -> tuple[list[int], tuple[VisionSpan, ...]]:
+            embeddings = [e.encode_vision(data) for data in datas]
+            try:
+                return s.append_multimodal(role, text_parts, embeddings, prefix)
+            except BaseException:
+                for embedding in embeddings:
+                    embedding.close()
+                raise
+
+        return self._worker.call(fn).result()
+
     def _assistant_prefix(self, prefix: Sequence[int], mode: int) -> list[int]:
         return self._worker.call(lambda e, s: e.assistant_prefix(prefix, mode)).result()
 
@@ -312,6 +337,11 @@ class Session:
     def transcript(self) -> TranscriptView:
         """Read-only history; append_tokens is the guarded caller mutation path."""
         return self._history.transcript
+
+    @property
+    def vision_spans(self) -> tuple[VisionSpan, ...]:
+        """Immutable image-span snapshots currently bound to this transcript."""
+        return self._history.vision_spans
 
     @property
     def paused(self) -> bool:
@@ -494,12 +524,12 @@ class Session:
     def append_message(
         self,
         role: str,
-        text: str,
+        text: str | Sequence[ChatPart],
         *,
         images: Sequence[object] = (),
         meta: Mapping[str, object] | None = None,
     ) -> Segment:
-        """Append one plain-payload chat message with optional provenance metadata."""
+        """Append one chat message; ``text`` may be ordered text/image parts."""
         self._require_idle_before_chat()
         return chat_ops.append_message(self, role, text, images=images, meta=meta)
 
@@ -610,7 +640,12 @@ class Session:
             if not 0 <= bottom <= len(self._history.transcript):
                 raise ValueError("summary position is outside the transcript")
             prefix = self._history.transcript.tokens[:bottom]
-            job = SummaryJob(prefix + summary_suffix(self._engine, prefix))
+            job = SummaryJob(
+                prefix + summary_suffix(self._engine, prefix),
+                vision_spans=tuple(
+                    span for span in self._history.vision_spans if span.token_start + span.token_count <= bottom
+                ),
+            )
             for _ in self._job_events(job):
                 pass
             return job.result.result()
@@ -626,12 +661,12 @@ class Session:
             self._worker.call(lambda engine, native: native.rewind(token_count)).result()
             self.clear_cancellation()
 
-    def append_user(self, text: str, images: Sequence[object] = ()) -> Segment:
+    def append_user(self, text: str | Sequence[ChatPart], images: Sequence[object] = ()) -> Segment:
         """Append a user turn between rounds, initializing an empty chat if needed.
 
-        A stop-sequence-paused assistant is closed first; the next run_round
-        starts a fresh assistant prefix/parser. Nonempty images require M5.
-        Rendering/tokenization is dispatched to the worker.
+        ``text`` may be ordered text/image parts. A stop-sequence-paused
+        assistant is closed first; the next run_round starts a fresh assistant
+        prefix/parser. Rendering/tokenization is dispatched to the worker.
         """
         self._require_idle_before_chat()
         return chat_ops.append_user(self, text, images)
@@ -779,7 +814,7 @@ class Session:
             raise AssertionError("paused raw round requires sampled tokens")
         try:
             tokens = self._history.transcript.tokens
-            if bool((yield from self._job_events(SyncJob(tokens)))):
+            if bool((yield from self._job_events(SyncJob(tokens, vision_spans=self._history.vision_spans)))):
                 return
             job = GenerateJob(
                 sampling or self._engine.sampling_defaults,
@@ -834,6 +869,8 @@ class Session:
 
     def checkpoint(self, key: str) -> Checkpointed:
         """Snapshot native state between rounds under an exclusive claim."""
+        if self._history.vision_spans:
+            raise CheckpointError("image-conditioned transcripts cannot be checkpointed")
         return self._history.checkpoint(key)
 
     def drop_checkpoint(self, key: str) -> None:
@@ -848,6 +885,8 @@ class Session:
     def file_payloads_supported(self) -> bool:
         """Return the native file-payload policy on the owning worker."""
         self._history.require_open()
+        if self._history.vision_spans:
+            return False
         return self._worker.call(lambda e, s: s.file_payloads_supported()).result()
 
     def _save_payload_events(
@@ -878,6 +917,8 @@ class Session:
         """
         with self._history.mutation_lock:
             self._history.require_idle()
+            if self._history.vision_spans:
+                raise VisionUnsupported("image-conditioned transcripts cannot save payloads")
             return self._save_payload_events(
                 file,
                 tokens=self._history.transcript.tokens,
@@ -917,6 +958,8 @@ class Session:
             raise ValueError("payload byte count cannot be negative")
         with self._history.mutation_lock:
             self._history.require_idle()
+            if self._history.vision_spans:
+                raise VisionUnsupported("image-conditioned transcripts cannot load payloads")
             self._load_payload_events(
                 file,
                 payload_bytes=payload_bytes,

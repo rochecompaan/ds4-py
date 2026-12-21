@@ -9,7 +9,7 @@ from ds4py._native import bindings, typemap
 
 def test_core_bindings_include_the_optional_probes() -> None:
     names = [b.name for b in bindings.CORE_BINDINGS]
-    assert len(names) == len(set(names)) == 62
+    assert len(names) == len(set(names)) == 73
     optional = {
         "ds4_engine_is_mellum",
         "ds4_session_supports_payload",
@@ -21,10 +21,21 @@ def test_core_bindings_include_the_optional_probes() -> None:
         "ds4_session_note_output",
         "ds4_session_eval_speculative",
         "ds4_engine_mtp_exact_sampling",
+        "ds4_engine_vision_encode_file",
+        "ds4_engine_vision_encode_memory",
+        "ds4_vision_embedding_free",
+        "ds4_prompt_append_vision",
+        "ds4_chat_append_multimodal_message",
+        "ds4_session_sync_multimodal",
+        "ds4_session_vision_prefix_matches",
+        "ds4_session_vision_state_matches",
+        "ds4_session_vision_fingerprint_prefix_matches",
+        "ds4_session_rebase_vision_state",
+        "ds4_session_has_vision_state",
     }
     assert all(b.required for b in bindings.CORE_BINDINGS if b.name not in optional)
     probes = [b for b in bindings.CORE_BINDINGS if b.name in optional]
-    assert len(probes) == 10
+    assert len(probes) == 21
     assert all(not probe.required and probe.source == "core" for probe in probes)
     assert {
         "ds4_session_sync",

@@ -1,0 +1,224 @@
+"""Engine-level multimodal append, span propagation, and image-state guards."""
+
+import threading
+from collections.abc import Sequence
+from types import MappingProxyType
+from typing import Any, cast
+
+import pytest
+from pydantic_ai.messages import ModelRequest, UserPromptPart
+
+import ds4py
+from ds4py import ThinkMode
+from ds4py._native.fake import FakeNative, FakeSession
+from ds4py._native.fake_chat import IMAGE_TOKEN, VOCAB_SIZE
+from ds4py._native.protocol import EngineInfo
+from ds4py.binding import MessageBinder
+from ds4py.engine.events import Interrupted, Token
+from ds4py.engine.transcript import Segment, TranscriptReplacement
+from ds4py.engine.vision import VisionImage, VisionSpan
+from ds4py.errors import CheckpointError, EngineError, VisionUnsupported
+
+
+def vision_info() -> EngineInfo:
+    return EngineInfo(
+        "mistral5-mini",
+        10,
+        "mistral5",
+        False,
+        False,
+        False,
+        True,
+        4,
+        1,
+        VOCAB_SIZE,
+        is_mistral5=True,
+        mistral5_model_id="mistral-5-mini",
+    )
+
+
+def vision_native(**kwargs: Any) -> FakeNative:
+    return FakeNative(info=vision_info(), **kwargs)
+
+
+def vision_engine(*, cancel: threading.Event | None = None, **kwargs: Any) -> ds4py.Engine:
+    return ds4py.open(
+        "f.gguf",
+        ctx=8192,
+        think=ThinkMode.NONE,
+        native=vision_native(**kwargs),
+        cancel=cancel,
+    )
+
+
+def user(text: str) -> ModelRequest:
+    return ModelRequest([UserPromptPart(text)])
+
+
+def replacement(tokens: Sequence[int], *segments: tuple[int, int, str]) -> TranscriptReplacement:
+    return TranscriptReplacement(
+        tuple(tokens),
+        tuple(Segment(start, end, kind, MappingProxyType({})) for start, end, kind in segments),
+    )
+
+
+def test_ordered_chat_parts_append() -> None:
+    with vision_engine() as engine:
+        session = engine.session()
+        img1 = VisionImage(b"aaa", "image/png")
+        img2 = VisionImage(b"bbbb", "image/jpeg")
+        session.append_user(["before", img1, "middle", img2, "after"])
+        spans = session.vision_spans
+        assert len(spans) == 2
+        assert spans[0].token_start < spans[1].token_start
+        assert spans[0].token_count == (len(b"aaa") % 16) + 1
+        assert spans[1].token_count == (len(b"bbbb") % 16) + 1
+        assert spans[0].fingerprint != spans[1].fingerprint
+        tokens = session.transcript.tokens
+        assert tokens.count(IMAGE_TOKEN) == spans[0].token_count + spans[1].token_count
+        assert not session.file_payloads_supported()
+
+
+def test_append_message_chat_parts() -> None:
+    with vision_engine() as engine:
+        session = engine.session()
+        img = VisionImage(b"aaa", "image/png")
+        session.append_message("user", ["hello", img])
+        assert len(session.vision_spans) == 1
+        # Legacy text signature remains byte-identical.
+        session.append_message("assistant", "ok")
+        assert len(session.vision_spans) == 1
+
+
+def test_rewind_and_append_suffix_drop_spans() -> None:
+    with vision_engine() as engine:
+        session = engine.session()
+        session.append_user([VisionImage(b"a", "image/png"), "first"])
+        session.append_user("second")
+        assert len(session.vision_spans) == 1
+        # Truncate back before the image-bearing message.
+        first_end = session.transcript.segments[0].end
+        session.truncate(first_end)
+        assert session.vision_spans == ()
+
+
+def test_run_round_uses_multimodal_sync() -> None:
+    with vision_engine() as engine:
+        session = engine.session()
+        session.append_user([VisionImage(b"a", "image/png"), "describe"])
+        events = list(session.run_round(max_tokens=4))
+        assert any(isinstance(event, Token) for event in events)
+        calls = session._worker.call(lambda e, s: cast("FakeSession", s).calls).result()
+        # The image-bearing round syncs multimodally; the text system prefix
+        # (start_chat) legitimately used the text-only sync fast path.
+        assert any(call[0] == "sync_multimodal" for call in calls)
+
+
+def test_plan_never_selects_native_restore() -> None:
+    with vision_engine() as engine:
+        session = engine.session()
+        session.append_user([VisionImage(b"a", "image/png"), "hello"])
+        plan = session.plan()
+        assert plan.kind != "restore"
+
+
+def test_summary_with_images_before_and_after() -> None:
+    def script(prompt: Sequence[int], generated: Sequence[int]) -> int:
+        return 98 if not generated else 0
+
+    with ds4py.open("f.gguf", ctx=4096, think=ThinkMode.NONE, native=vision_native(script=script)) as engine:
+        session = engine.session()
+        # Text-only summary uses the existing native snapshot fast path.
+        session.append_user("hello")
+        result = session.prepare_summary(2)
+        assert result.summary == "a"
+        # After an image is present, summary replays the multimodal prefix.
+        session.append_user([VisionImage(b"a", "image/png"), "describe"])
+        result = session.prepare_summary(2)
+        assert result.summary == "a"
+        assert len(session.vision_spans) == 1
+
+
+def test_replacement_propagates_spans() -> None:
+    with vision_engine() as engine:
+        session = engine.session()
+        session.append_user([VisionImage(b"a", "image/png"), "hello"])
+        spans = session.vision_spans
+        assert len(spans) == 1
+        tokens = session.transcript.tokens
+        segments = session.transcript.segments
+        session.replace_transcript(TranscriptReplacement(tokens, segments, spans), reason="test")
+        assert session.vision_spans == spans
+
+
+def test_failed_replacement_rollback_restores_spans() -> None:
+    with vision_engine() as engine:
+        session = engine.session()
+        session.append_user([VisionImage(b"a", "image/png"), "hello"])
+        spans = session.vision_spans
+        tokens = session.transcript.tokens
+        segments = session.transcript.segments
+        native = cast("FakeNative", engine.native)
+        native.sync_fail = True
+        with pytest.raises(EngineError, match="sync rejected"):
+            session.replace_transcript(TranscriptReplacement(tokens, segments, spans), reason="test")
+        native.sync_fail = False
+        assert session.vision_spans == spans
+        assert session.transcript.tokens == tokens
+
+
+def test_binder_render_request_preserves_spans() -> None:
+    with vision_engine() as engine:
+        session = engine.session()
+        session.append_user([VisionImage(b"a", "image/png"), "hello"])
+        spans = session.vision_spans
+        prefix = TranscriptReplacement(
+            session.transcript.tokens,
+            session.transcript.segments,
+            spans,
+        )
+        binder = MessageBinder(session)
+        rendered = binder.render_request(user("next"), prefix=prefix)
+        assert rendered.vision_spans == spans
+
+
+def test_checkpoint_raises_for_image_state() -> None:
+    with vision_engine() as engine:
+        session = engine.session()
+        session.append_user([VisionImage(b"a", "image/png"), "hello"])
+        with pytest.raises(CheckpointError, match="image-conditioned"):
+            session.checkpoint("k")
+
+
+def test_save_load_payload_raise_for_image_state() -> None:
+    import io
+
+    with vision_engine() as engine:
+        session = engine.session()
+        session.append_user([VisionImage(b"a", "image/png"), "hello"])
+        with pytest.raises(VisionUnsupported, match="image-conditioned"):
+            session.save_payload(io.BytesIO(), header=b"h")
+        with pytest.raises(VisionUnsupported, match="image-conditioned"):
+            session.load_payload(io.BytesIO(), payload_bytes=0)
+
+
+def test_multimodal_sync_cancellation() -> None:
+    cancel = threading.Event()
+    with vision_engine(cancel=cancel) as engine:
+        session = engine.session()
+        session.append_user([VisionImage(b"a", "image/png"), "describe"])
+        cancel.set()
+        events = list(session.run_round(max_tokens=4))
+        assert any(isinstance(event, Interrupted) for event in events)
+
+
+def test_vision_span_shifted_and_validation() -> None:
+    span = VisionSpan(10, 4, 1, 4, 1, 1, 1, 1, 1, b"f" * 32)
+    assert span.shifted(5).token_start == 15
+    from ds4py.engine.vision import validate_vision_spans
+
+    validate_vision_spans([span], 20)
+    with pytest.raises(ValueError, match="fit within"):
+        validate_vision_spans([span], 13)  # exceeds token range
+    with pytest.raises(ValueError, match="overlap"):
+        validate_vision_spans([span, VisionSpan(12, 4, 1, 4, 1, 1, 1, 1, 1, b"g" * 32)], 20)  # overlap
