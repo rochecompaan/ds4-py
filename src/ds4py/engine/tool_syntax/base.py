@@ -253,17 +253,21 @@ class ToolParser:
     def _think_diagnostic(self) -> str:
         return f"tool calling is not allowed inside {self.think_open.decode()}{self.think_close.decode()}"
 
-    def finish(self) -> Snapshot:
-        """Finalize end-of-generation syntax, rejecting unfinished active calls."""
+    def finish(self, *, end_of_turn: bool = False) -> Snapshot:
+        """Finalize end-of-generation syntax, rejecting unfinished active calls.
+
+        ``end_of_turn`` reports whether generation ended with a true native EOS.
+        Old parsers ignore it; Mistral commits calls only for true native EOS.
+        """
         if self.state in ("DONE", "ERROR"):
             return self._snapshot()
         if self._active:
-            self._finish_active()
+            self._finish_active(end_of_turn=end_of_turn)
         elif len(self._pending) > 1 and any(form[0].startswith(self._pending) for form in self._forms):
             self._fail("incomplete tool-call opening marker")
         return self._snapshot()
 
-    def _finish_active(self) -> None:
+    def _finish_active(self, *, end_of_turn: bool = False) -> None:
         self._fail("incomplete tool-call stanza")
 
     def wants_greedy_sampling(self) -> bool:
