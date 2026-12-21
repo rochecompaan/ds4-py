@@ -39,6 +39,7 @@ def fake_engine(*, family: str = "deepseek4", script: Any = None, think: ThinkMo
         is_deepseek41=family == "deepseek41",
         is_glm_dsa=family == "glm",
         is_qwen4=family == "qwen",
+        is_mistral5=family == "mistral5",
     )
     native = FakeNative(info=info) if script is None else FakeNative(info=info, script=script)
     return ds4py.open("f.gguf", ctx=8192, think=think, native=native)
@@ -298,6 +299,53 @@ def test_real_agent_executes_function_tool_and_samples_its_result_next_round() -
 
     async def scenario() -> None:
         with fake_engine(family="qwen", script=script) as engine:
+            model = make_model(engine.session())
+            agent = Agent(model)
+            calls = []
+
+            @agent.tool_plain
+            def add(a: int, b: int) -> int:
+                calls.append((a, b))
+                return a + b
+
+            result = await agent.run("add two and three")
+            assert result.output == "sum=5"
+            assert calls == [(2, 3)]
+            responses = [m for m in result.all_messages() if isinstance(m, ModelResponse)]
+            assert len(responses) == 2
+            assert isinstance(responses[0].parts[0], ToolCallPart)
+            returns = [
+                part
+                for message in result.all_messages()
+                if isinstance(message, ModelRequest)
+                for part in message.parts
+                if isinstance(part, ToolReturnPart)
+            ]
+            assert len(returns) == 1
+            assert returns[0].tool_name == "add"
+            assert returns[0].content == 5
+            assert result.usage.requests == 2
+
+    asyncio.run(scenario())
+
+
+def test_real_mistral_agent_executes_function_tool_and_samples_its_result_next_round() -> None:
+    raw = '[TOOL_CALLS]add[ARGS]{"a":2,"b":3}'
+    tool_tokens = tuple(tokenize_rendered(raw))
+    answer_tokens = tuple(tokenize_rendered("sum=5"))
+    result_marker = tuple(byte + 1 for byte in b"Tool result 1 (add):")
+
+    def contains(prompt: Any, marker: Any) -> bool:
+        return any(
+            tuple(prompt[index : index + len(marker)]) == marker for index in range(len(prompt) - len(marker) + 1)
+        )
+
+    def script(prompt: Any, generated: Any) -> Any:
+        tokens = answer_tokens if contains(prompt, result_marker) else tool_tokens
+        return tokens[len(generated)] if len(generated) < len(tokens) else FAKE_EOS
+
+    async def scenario() -> None:
+        with fake_engine(family="mistral5", script=script) as engine:
             model = make_model(engine.session())
             agent = Agent(model)
             calls = []

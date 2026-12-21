@@ -386,3 +386,97 @@ def test_non_eos_think_control_stop_does_not_commit_mistral_calls() -> None:
     assert reason == "parser_error"
     assert stream.snapshot.state == "ERROR"
     assert stream.snapshot.error == "missing end of turn after tool call"
+
+
+def test_mistral_cancellation_mid_stanza_discards_the_partial_call() -> None:
+    partial = b'[TOOL_CALLS]read[ARGS]{"path":"README'
+    ids = [byte + 1 for byte in partial]
+    transcript = Transcript()
+    stream = RoundStream(_ThinkControlEngine().info(), ThinkMode.NONE)
+    remaining = iter([False] * len(ids) + [True])
+    events: list[Any] = []
+    reason = generate(
+        cast("Any", _ThinkControlEngine()),
+        cast("Any", _ThinkControlSession(ids)),
+        GenerateJob(
+            SamplingPolicy(),
+            Rng(1),
+            1000,
+            transcript,
+            think_mode=ThinkMode.NONE,
+            stream=stream,
+            control=stream.control,
+        ),
+        cancelled=lambda: next(remaining, True),
+        emit=events.append,
+    )
+    assert reason == "interrupted"
+    assert not stream.finalized
+    assert event_calls(events) == []
+
+
+def _observe_bytes(stream: Any, data: bytes, events: list[Any]) -> None:
+    for byte in data:
+        stream.observe(byte, bytes([byte]), events.append)
+
+
+def _finish_stream(stream: Any, events: list[Any]) -> None:
+    stream.finalize(parser=True, end_of_turn=True, emit=events.append)
+    stream.emit_calls(events.append)
+
+
+def test_mistral_round_stream_fork_matches_uninterrupted_reference() -> None:
+    data = ("before " + MISTRAL_CALL).encode()
+    reference = RoundStream(mistral_info(), ThinkMode.NONE)
+    reference_events: list[Any] = []
+    _observe_bytes(reference, data, reference_events)
+    _finish_stream(reference, reference_events)
+
+    stream = RoundStream(mistral_info(), ThinkMode.NONE)
+    events: list[Any] = []
+    _observe_bytes(stream, data[:16], events)
+    captured = stream.capture()
+    fork = stream.fork()
+    fork_events = list(events)
+    _observe_bytes(fork, data[16:], fork_events)
+    _finish_stream(fork, fork_events)
+
+    assert fork.snapshot == reference.snapshot
+    assert fork.sampled_tokens == reference.sampled_tokens
+    assert fork_events == reference_events
+
+    # Replay: restoring the captured prefix must match the uninterrupted run.
+    stream.restore(captured)
+    replay_events = list(events)
+    _observe_bytes(stream, data[16:], replay_events)
+    _finish_stream(stream, replay_events)
+    assert stream.snapshot == reference.snapshot
+    assert stream.sampled_tokens == reference.sampled_tokens
+    assert replay_events == reference_events
+
+
+def test_mistral_large_write_content_round_trips_exactly() -> None:
+    content = "".join(f"line {index}\n" for index in range(2000))
+    args = {"path": "/tmp/big.txt", "content": content}
+    rendered = render_tool_call("mistral5", "write_file", args)
+    parser = make_parser(mistral_info())
+    parser.feed(rendered.encode())
+    snapshot = parser.finish(end_of_turn=True)
+    assert snapshot.state == "DONE", snapshot.error
+    assert len(snapshot.calls) == 1
+    assert snapshot.calls[0].name == "write_file"
+    assert dict(snapshot.calls[0].args) == args
+    assert snapshot.calls[0].raw == rendered
+
+
+def test_mistral_large_edit_string_with_delimiters_round_trips() -> None:
+    old_text = "before [TOOL_CALLS] [ARGS] " + "x" * 5000
+    new_text = "after </s> [TOOL_RESULTS] " + "y" * 5000
+    args = {"path": "/tmp/a.py", "old_string": old_text, "new_string": new_text}
+    rendered = render_tool_call("mistral5", "edit", args)
+    parser = make_parser(mistral_info())
+    for byte in rendered.encode():
+        parser.feed(bytes([byte]))
+    snapshot = parser.finish(end_of_turn=True)
+    assert snapshot.state == "DONE", snapshot.error
+    assert dict(snapshot.calls[0].args) == args

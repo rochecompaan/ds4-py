@@ -11,7 +11,7 @@ import anyio
 import anyio.lowlevel
 import pytest
 from pydantic_ai import Agent, AgentRunResult
-from pydantic_ai.messages import BinaryContent, ModelMessage
+from pydantic_ai.messages import BinaryContent, ModelMessage, ModelResponse
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai_harness.step_persistence import FileStepStore, StepEvent, StepPersistence
 from pydantic_ai_harness.step_persistence.conversations import SqliteSessionStore
@@ -60,6 +60,38 @@ def test_hosted_run_adopts_history_and_records_once(tmp_path: Path) -> None:
             assert snapshot is not None
             assert snapshot.state == "complete"
             assert local_snapshot is None
+
+        try:
+            asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
+def test_mistral_hosted_agent_executes_tool_and_answers_second_round(tmp_path: Path) -> None:
+    tool = '[TOOL_CALLS]add[ARGS]{"a":2,"b":3}'
+    with fake_engine(family="mistral5", script=scripted_rounds(tool, "sum=5")) as engine:
+        runtime = AgentRuntime(make_model(engine), project_dir(tmp_path))
+        host_store = FileStepStore(tmp_path / "host-steps")
+        calls: list[tuple[int, int]] = []
+        toolset = FunctionToolset()
+
+        @toolset.tool_plain
+        def add(a: int, b: int) -> int:
+            calls.append((a, b))
+            return a + b
+
+        async def scenario() -> None:
+            result = await runtime.components.agent.run(
+                "add two and three",
+                conversation_id=runtime.session_id,
+                run_id="mistral-tool",
+                capabilities=runtime.hosted_capabilities(host_store),
+                toolsets=[toolset],
+            )
+            assert result.output == "sum=5"
+            assert calls == [(2, 3)]
+            responses = [m for m in result.all_messages() if isinstance(m, ModelResponse)]
+            assert len(responses) == 2
 
         try:
             asyncio.run(scenario())
