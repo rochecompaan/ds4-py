@@ -400,11 +400,11 @@ class NativeEngine(_Handle):
         return vision.encode_file(self, os.fsdecode(data))
 
     def has_vision_encoder(self) -> bool:
-        """True when the engine reports vision and exposes the encode symbol."""
+        """True only when every symbol a vision session needs is present."""
         self._assert_thread()
         if not self.raw:
             raise EngineError("native handle is closed")
-        return self._info.has_vision and self._lib.has("ds4_engine_vision_encode_memory")
+        return self._info.has_vision and all(self._lib.has(name) for name in vision.REQUIRED_VISION_SYMBOLS)
 
     def eos(self) -> int:
         return int_result(self._call("ds4_token_eos"))

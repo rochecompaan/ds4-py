@@ -394,6 +394,26 @@ def test_nonfinite_encode_does_not_commit_image() -> None:
         assert not native._vision_live
 
 
+@pytest.mark.parametrize(
+    "absent",
+    [
+        ("ds4_engine_embd_dim",),
+        ("ds4_chat_append_multimodal_message", "ds4_session_sync_multimodal"),
+    ],
+)
+def test_partial_vision_library_rejected_before_chat_init(absent: tuple[str, ...]) -> None:
+    native = vision_native(absent=list(absent))
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=native) as engine:
+        session = engine.session()
+        with pytest.raises(VisionUnsupported, match="image input requires M5 vision support"):
+            session.append_user([VisionImage(b"a", "image/png"), "hello"])
+        # Rejected before chat init: no transcript, no native prefill, no leak.
+        assert not session.transcript.chat
+        assert len(session.transcript) == 0
+        assert session._worker.call(lambda e, s: s.pos()).result() == 0
+        assert not native._vision_live
+
+
 def test_out_of_range_restore_span_raises() -> None:
     from ds4py.engine.native_restore import restore_native_tokens
 

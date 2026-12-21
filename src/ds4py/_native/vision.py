@@ -19,6 +19,18 @@ if TYPE_CHECKING:
 
 _EMBEDDING_ERROR_CAP = 512
 
+# The complete native ABI surface a vision session needs. Both pinned headers
+# (upstream and FORK) provide every symbol, so a partial library is rejected
+# before chat initialization rather than allowed to fail mid-transcript.
+REQUIRED_VISION_SYMBOLS: tuple[str, ...] = (
+    "ds4_engine_vision_encode_memory",
+    "ds4_engine_vision_encode_file",
+    "ds4_vision_embedding_free",
+    "ds4_chat_append_multimodal_message",
+    "ds4_session_sync_multimodal",
+    "ds4_engine_embd_dim",
+)
+
 
 def snapshot(span: structs.VisionSpan) -> VisionSpan:
     """Derive an immutable public snapshot from one native span."""
@@ -85,22 +97,24 @@ def _finalize_embedding(engine: NativeEngine, out: structs.VisionEmbedding) -> N
 
     The native buffer holds ``token_count`` rows of the engine embedding width;
     every float is checked so a NaN/Inf result never reaches the transcript.
-    Old libraries without ``ds4_engine_embd_dim`` skip the finite check because
-    the exact width cannot be known safely.
+    A missing ``ds4_engine_embd_dim`` fails closed: the exact width is required
+    to validate safely, and both pinned headers provide it.
     """
     if not out.data or out.token_count == 0:
         engine._lib.fn("ds4_vision_embedding_free")(C.byref(out))
         raise VisionUnsupported("vision encoder produced an empty embedding")
-    if engine._lib.has("ds4_engine_embd_dim"):
-        width = int_result(engine._call("ds4_engine_embd_dim"))
-        if width <= 0:
+    if not engine._lib.has("ds4_engine_embd_dim"):
+        engine._lib.fn("ds4_vision_embedding_free")(C.byref(out))
+        raise VisionUnsupported("this native library does not expose ds4_engine_embd_dim")
+    width = int_result(engine._call("ds4_engine_embd_dim"))
+    if width <= 0:
+        engine._lib.fn("ds4_vision_embedding_free")(C.byref(out))
+        raise VisionUnsupported("vision encoder reported an invalid embedding width")
+    count = int(out.token_count) * width
+    for index in range(count):
+        if not math.isfinite(out.data[index]):
             engine._lib.fn("ds4_vision_embedding_free")(C.byref(out))
-            raise VisionUnsupported("vision encoder reported an invalid embedding width")
-        count = int(out.token_count) * width
-        for index in range(count):
-            if not math.isfinite(out.data[index]):
-                engine._lib.fn("ds4_vision_embedding_free")(C.byref(out))
-                raise VisionUnsupported("vision encoder produced a non-finite embedding")
+            raise VisionUnsupported("vision encoder produced a non-finite embedding")
     return NativeVisionEmbedding(engine._lib, out)
 
 

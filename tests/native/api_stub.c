@@ -242,7 +242,9 @@ int stub_vision_frees(void) { return vision_frees; }
 int stub_vision_live(void) { return vision_allocs - vision_frees; }
 int stub_sync_multimodal_calls(void) { return sync_multimodal_calls; }
 
+#ifndef STUB_HIDE_EMBD_DIM
 int ds4_engine_embd_dim(ds4_engine *e) { (void)e; return STUB_EMBD_DIM; }
+#endif
 
 int ds4_engine_vision_encode_memory(ds4_engine *e, const uint8_t *encoded,
                                     size_t encoded_len, ds4_vision_embedding *out,
@@ -270,6 +272,7 @@ void ds4_vision_embedding_free(ds4_vision_embedding *embedding) {
     memset(embedding, 0, sizeof(*embedding));
 }
 
+#ifndef STUB_HIDE_APPEND
 int ds4_chat_append_multimodal_message(ds4_engine *e, ds4_tokens *tokens,
         const char *role, const char *const *text_parts,
         ds4_vision_embedding *embeddings, size_t image_count,
@@ -308,7 +311,9 @@ int ds4_chat_append_multimodal_message(ds4_engine *e, ds4_tokens *tokens,
     }
     return 1;
 }
+#endif
 
+#ifndef STUB_HIDE_SYNC_MM
 int ds4_session_sync_multimodal(ds4_session *s, const ds4_tokens *prompt,
                                 const ds4_vision_span *images, size_t image_count,
                                 char *err, size_t errlen) {
@@ -316,6 +321,7 @@ int ds4_session_sync_multimodal(ds4_session *s, const ds4_tokens *prompt,
     sync_multimodal_calls++;
     return ds4_session_sync(s, prompt, err, errlen);
 }
+#endif
 
 bool ds4_session_has_vision_state(const ds4_session *s) {
     (void)s; return sync_multimodal_calls != 0;

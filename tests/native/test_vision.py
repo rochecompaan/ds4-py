@@ -76,6 +76,13 @@ def test_encode_nonfinite_rejected_and_freed(stub_engine: Any, mode: int, label:
     assert handle.stub_vision_live() == 0
 
 
+def test_encode_fails_closed_without_embd_dim(stub_engine_no_embd_dim: Any) -> None:
+    engine, handle = stub_engine_no_embd_dim
+    with pytest.raises(VisionUnsupported, match="ds4_engine_embd_dim"):
+        engine.encode_vision(b"image")
+    assert handle.stub_vision_live() == 0
+
+
 def test_append_transfers_ownership_then_session_frees(stub_engine: Any) -> None:
     engine, handle = stub_engine
     session = engine.create_session(64)
