@@ -12,7 +12,8 @@ from ds4py.engine.chat import append_assistant_prefix
 from ds4py.engine.events import Prefill, Stopped, Synced, Token, ToolCalls
 from ds4py.engine.prefix import PrefixTurn
 from ds4py.engine.session import Engine
-from ds4py.errors import EngineError
+from ds4py.engine.vision import VisionImage
+from ds4py.errors import EngineError, VisionUnsupported
 
 
 def fake_engine(family: Any = "deepseek4", script: Any = None, cancel: Any = None) -> Engine:
@@ -188,6 +189,19 @@ def test_invalid_image_input_fails_before_chat_initialization() -> None:
             session.append_user("look", images=[object()])
         assert not session.transcript.chat and len(session.transcript) == 0
         session.append_user("text", images=())
+        assert session.transcript.chat
+
+
+def test_unsupported_images_fail_before_chat_initialization() -> None:
+    with fake_engine() as engine:  # non-vision engine
+        session = engine.session()
+        with pytest.raises(VisionUnsupported, match="image input requires M5 vision support"):
+            session.append_user([VisionImage(b"a", "image/png")])
+        # The rejected append left no chat state and no native prefill.
+        assert not session.transcript.chat
+        assert len(session.transcript) == 0
+        assert session._worker.call(lambda e, s: s.pos()).result() == 0
+        session.append_user("text")
         assert session.transcript.chat
 
 
