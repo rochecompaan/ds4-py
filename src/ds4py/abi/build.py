@@ -45,11 +45,14 @@ def _preflight(src: Path, backend: str, cc: str | None) -> str:
         raise BuildError("no C compiler: set CC or put cc on PATH")
     if shutil.which("make") is None:
         raise BuildError("make not found on PATH")
-    if backend == "rocm":
-        raise BuildError("backend rocm is not supported by ds4py build yet")
     if backend == "metal" and sys.platform != "darwin":
         raise BuildError("backend metal needs macOS")
-    if backend not in ("cpu", "metal", "cuda"):
+    if backend == "rocm":
+        if sys.platform == "darwin":
+            raise BuildError("backend rocm needs Linux")
+        if shutil.which("hipcc") is None and not Path("/opt/rocm/bin/hipcc").is_file():
+            raise BuildError("backend rocm needs hipcc: set PATH or install ROCm")
+    if backend not in ("cpu", "metal", "cuda", "rocm"):
         raise BuildError(f"unknown backend: {backend}")
     return str(Path(compiler).resolve())
 

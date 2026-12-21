@@ -5,9 +5,6 @@ from dataclasses import dataclass
 
 from .events import TextDelta
 
-_THINK_OPEN = b"<think>"
-_THINK_CLOSE = b"</think>"
-_MARKERS = (_THINK_OPEN, _THINK_CLOSE)
 _PENDING_LIMIT = 16
 
 
@@ -21,8 +18,17 @@ class DecoderState:
 class Decoder:
     """Display-only UTF-8/think-marker decoding, local to one assistant round."""
 
-    def __init__(self, *, thinking: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        thinking: bool = False,
+        think_open: bytes = b"<think>",
+        think_close: bytes = b"</think>",
+    ) -> None:
         self.thinking = thinking
+        self.think_open = think_open
+        self.think_close = think_close
+        self._markers = (think_open, think_close)
         self._pending = bytearray()
         self._utf8 = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
@@ -36,7 +42,11 @@ class Decoder:
         self._utf8.setstate(state.utf8_state)
 
     def fork(self) -> Decoder:
-        decoder = Decoder(thinking=self.thinking)
+        decoder = Decoder(
+            thinking=self.thinking,
+            think_open=self.think_open,
+            think_close=self.think_close,
+        )
         decoder.restore(self.capture())
         return decoder
 
@@ -72,12 +82,12 @@ class Decoder:
             self._pending.append(byte)
             while self._pending:
                 pending = bytes(self._pending)
-                if pending in _MARKERS:
+                if pending in self._markers:
                     self._pending.clear()
                     self._marker_boundary(deltas)
-                    self.thinking = pending == _THINK_OPEN
+                    self.thinking = pending == self.think_open
                     break
-                if any(marker.startswith(pending) for marker in _MARKERS):
+                if any(marker.startswith(pending) for marker in self._markers):
                     break
                 first = bytes(self._pending[:1])
                 del self._pending[0]

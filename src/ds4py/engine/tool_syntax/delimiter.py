@@ -30,7 +30,7 @@ class DelimiterParser(ToolParser):
     _parameter_close: bytes
     _family: str
 
-    def __init__(self) -> None:
+    def __init__(self, think_open: bytes = b"<think>", think_close: bytes = b"</think>") -> None:
         self._after_call = False
         self._call_start = 0
         self._current_name: str | None = None
@@ -38,7 +38,7 @@ class DelimiterParser(ToolParser):
         self._param_name: str | None = None
         self._param_value_start = 0
         self._param_scan_pos = 0
-        super().__init__()
+        super().__init__(think_open, think_close)
 
     @override
     def _opening_forms(self) -> tuple[tuple[bytes, bool], ...]:

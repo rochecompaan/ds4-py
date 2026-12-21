@@ -23,6 +23,11 @@ class ThinkMode(IntEnum):
 THINK_LEVEL_BASE = 1000
 BACKENDS = {"metal": 0, "cuda": 1, "rocm": 1, "cpu": 2}
 
+# Reviewed upstream ds4_variant numeric IDs (ds4_engine_model_id).
+MISTRAL5_NANO_MODEL_ID = 8
+MISTRAL5_FLASH_MODEL_ID = 9
+MISTRAL5_MINI_MODEL_ID = 10
+
 
 @dataclass(frozen=True)
 class EngineConfig:
@@ -78,15 +83,27 @@ class EngineInfo:
     vocab_size: int
     is_mellum: bool = False
     is_qwen4_35b: bool = False
+    is_mistral5: bool = False
+    mistral5_model_id: str | None = None
     mtp_exact_sampling: bool = False
     has_speculative: bool = False
-    has_qwen4_sampling_defaults: bool = False
+    has_native_sampling_defaults: bool = False
+    has_qwen4_sampling_defaults: bool = False  # Deprecated alias of the shared native sampling helper capability.
 
 
-def family_of(*, deepseek41: bool, glm: bool, qwen: bool, mellum: bool = False) -> str:
+def family_of(*, deepseek41: bool, glm: bool, qwen: bool, mellum: bool = False, mistral5: bool = False) -> str:
+    if mistral5:
+        return "mistral5"
     if mellum:
         return "hermes"
     return "deepseek41" if deepseek41 else "glm" if glm else "qwen" if qwen else "deepseek4"
+
+
+@dataclass(frozen=True)
+class ModelInspection:
+    """Family identity reported by the isolated model-inspection child."""
+
+    is_mistral5: bool
 
 
 class SyncStatus(Enum):
@@ -170,6 +187,7 @@ class EngineHandle(Protocol):
     def render_message(self, prefix: Sequence[int], role: str, content: str) -> list[int]: ...
     def assistant_prefix(self, prefix: Sequence[int], mode: int) -> list[int]: ...
     def qwen_reasoning_effort(self, mode: int) -> str | None: ...
+    def apply_native_sampling_defaults(self, mode: int, options: SamplingOptionsInput) -> SamplingOptionsInput: ...
     def apply_qwen4_sampling_defaults(self, mode: int, options: SamplingOptionsInput) -> SamplingOptionsInput: ...
     def token_text(self, token: int) -> bytes: ...
     def eos(self) -> int: ...

@@ -50,6 +50,8 @@ def test_core_bindings_compile_against_both_pins(
             expected_absent.update(
                 {
                     "ds4_engine_is_qwen4_35b",
+                    "ds4_engine_is_mistral5",
+                    "ds4_engine_mistral5_model_id",
                     "ds4_apply_qwen4_sampling_defaults",
                     "ds4_session_begin_sampling",
                     "ds4_session_note_output",

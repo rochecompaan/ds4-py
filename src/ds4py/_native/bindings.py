@@ -50,6 +50,16 @@ CORE_BINDINGS: tuple[Binding, ...] = (
         "bool ds4_engine_is_mellum(ds4_engine *e)",
         required=False,
     ),
+    Binding(
+        "ds4_engine_is_mistral5",
+        "bool ds4_engine_is_mistral5(ds4_engine *e)",
+        required=False,
+    ),
+    Binding(
+        "ds4_engine_mistral5_model_id",
+        "const char *ds4_engine_mistral5_model_id(ds4_engine *e)",
+        required=False,
+    ),
     Binding("ds4_engine_has_vision", "bool ds4_engine_has_vision(ds4_engine *e)"),
     Binding(
         "ds4_engine_routed_quant_bits",

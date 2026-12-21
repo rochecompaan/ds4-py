@@ -48,6 +48,12 @@ class PromptBuilder:
                 prefix.extend(tokens)
 
         append("system", self.engine._chat_begin())
+        if self.family == "mistral5":
+            if bool(instructions):
+                append("system", self.message(prefix, "system", instructions + "\n\n"))
+            append("system", self._tool_tokens(tools))
+            append("system", self.engine._think_prefix(prefix, self.engine.think))
+            return segments
         if self.family == "hermes":
             instruction_tokens = self.engine.tokenize(instructions + "\n\n") if bool(instructions) else []
             tokens = self._qwen_open("system") + instruction_tokens + self._tool_tokens(tools) + self._qwen_close()
@@ -87,10 +93,12 @@ class PromptBuilder:
     def _qwen_close(self) -> list[int]:
         return self.engine.tokenize("<|im_end|>", rendered=True) + self.engine.tokenize("\n")
 
-    def message(self, prefix: Sequence[int], role: str, text: str) -> list[int]:
+    def message(self, prefix: Sequence[int], role: str, text: str) -> list[int]:  # noqa: PLR0911 - One native template branch per family.
         """Render one role delta against prefix, keeping text untrusted."""
         if role in ("tool", "function"):
             return self._tool_message(prefix, text)
+        if self.family == "mistral5" and role == "assistant":
+            return self._mistral_assistant(prefix, text)
         if self.family == "glm":
             if role in ("system", "developer"):
                 return self.engine._render_message(prefix, "system", "") + self.engine.tokenize(text)
@@ -119,6 +127,15 @@ class PromptBuilder:
         for span, rendered in self._without_hermes_reasoning([(text, False)]):
             tokens.extend(self.engine.tokenize(span, rendered=rendered))
         return tokens + self._qwen_close()
+
+    def _mistral_assistant(self, prefix: Sequence[int], text: str) -> list[int]:
+        # Native Mistral assistant rendering appends EOS; the caller owns the
+        # single EOS via append_assistant_end, so strip the native one here.
+        tokens = self.engine._render_message(prefix, "assistant", text)
+        eos = self.engine._eos()
+        if tokens and tokens[-1] == eos:
+            tokens = tokens[:-1]
+        return tokens
 
     def _glm_assistant(self, prefix: Sequence[int], text: str) -> list[int]:
         if text.startswith(("<think>", "</think>")):

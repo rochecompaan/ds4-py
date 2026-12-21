@@ -1252,3 +1252,49 @@ def test_switch_restore_failure_skips_after_and_records_target_error(
             asyncio.run(scenario())
         finally:
             asyncio.run(runtime.close())
+
+
+def test_build_save_record_selects_v3_only_with_a_family() -> None:
+    from pydantic_ai_harness.step_persistence import ContinuableSnapshot
+
+    from ds4py.runtime_persistence import build_save_record
+    from ds4py.store import SAVE_FORMAT_VERSION, SAVE_FORMAT_VERSION_V3, SegmentProvenance
+
+    snapshot = ContinuableSnapshot(
+        run_id="run-1",
+        step_index=0,
+        messages=[],
+        conversation_id="session-1",
+        agent_name="ds4py",
+    )
+    segments = (SegmentProvenance(0, 1, "system", "", "system-hash", "rendered"),)
+    v2 = build_save_record(
+        snapshot=snapshot,
+        session_id="session-1",
+        model_id=8,
+        quant_bits=4,
+        ctx=65536,
+        title="title",
+        created_at="2026-10-21T10:00:00+00:00",
+        last_used="2026-10-21T10:05:00+00:00",
+        payload_bytes=0,
+        tokens=[1],
+        segments=segments,
+    )
+    assert v2.version == SAVE_FORMAT_VERSION and v2.model_family is None
+
+    v3 = build_save_record(
+        snapshot=snapshot,
+        session_id="session-1",
+        model_id=8,
+        quant_bits=4,
+        ctx=65536,
+        title="title",
+        created_at="2026-10-21T10:00:00+00:00",
+        last_used="2026-10-21T10:05:00+00:00",
+        payload_bytes=0,
+        tokens=[1],
+        segments=segments,
+        family="mistral5",
+    )
+    assert v3.version == SAVE_FORMAT_VERSION_V3 and v3.model_family == "mistral5"

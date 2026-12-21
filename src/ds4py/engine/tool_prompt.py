@@ -55,6 +55,8 @@ class ToolPromptGenerator:
             ]
             return self._hermes(schemas)
         schemas = [json.dumps(payload, ensure_ascii=False, separators=(",", ":")) for payload in payloads]
+        if self.family == "mistral5":
+            return self._mistral(schemas)
         if self.family in ("deepseek4", "deepseek41"):
             return self._deepseek(schemas, v41=self.family == "deepseek41")
         if self.family == "glm":
@@ -81,6 +83,18 @@ class ToolPromptGenerator:
             if qwen:
                 spans.append(ToolPromptSpan("}", True))
         spans.append(ToolPromptSpan(suffix, True))
+        return spans
+
+    @classmethod
+    def _mistral(cls, schemas: Iterable[str]) -> list[ToolPromptSpan]:
+        spans = [ToolPromptSpan("[AVAILABLE_TOOLS]", True)]
+        for index, schema in enumerate(schemas):
+            if index:
+                spans.append(ToolPromptSpan(",", True))
+            spans.append(ToolPromptSpan('{"type":"function","function":', True))
+            spans.append(ToolPromptSpan(schema, False))
+            spans.append(ToolPromptSpan("}", True))
+        spans.append(ToolPromptSpan("[/AVAILABLE_TOOLS]", True))
         return spans
 
     @classmethod

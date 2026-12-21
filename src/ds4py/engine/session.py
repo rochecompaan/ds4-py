@@ -63,9 +63,9 @@ from .worker import (
 )
 
 
-def _reject_numeric_qwen4(mode: int, info: EngineInfo) -> None:
-    if mode >= THINK_LEVEL_BASE and info.is_qwen4_35b:
-        raise EngineError("numeric think levels are supported only for DeepSeek V4.1, not Qwen4-35B")
+def _reject_numeric_think_levels(mode: int, info: EngineInfo) -> None:
+    if mode >= THINK_LEVEL_BASE and (info.is_qwen4_35b or info.is_mistral5):
+        raise EngineError("numeric think levels are supported only for DeepSeek V4.1")
 
 
 def open(  # noqa: PLR0913 - Engine construction mirrors the public CLI options.
@@ -114,7 +114,7 @@ def open(  # noqa: PLR0913 - Engine construction mirrors the public CLI options.
     )
     worker = EngineWorker(native, config, cancel=cancel)
     try:
-        _reject_numeric_qwen4(think, worker.info)
+        _reject_numeric_think_levels(think, worker.info)
         think = worker.call(lambda e, s: native.think_mode_for_context(think, ctx)).result()
         engine = Engine(
             native,
@@ -149,7 +149,8 @@ class Engine:
 
     def _resolve_sampling(self, *, think: int | None = None) -> SamplingPolicy:
         overrides = self._sampling_overrides
-        if not self.info.is_qwen4_35b or not self.info.has_qwen4_sampling_defaults:
+        uses_native_defaults = self.info.is_qwen4_35b or self.info.is_mistral5
+        if not uses_native_defaults or not self.info.has_native_sampling_defaults:
             return SamplingPolicy.for_engine(
                 self.info,
                 temperature=overrides.temperature,
@@ -159,12 +160,15 @@ class Engine:
                 seed=overrides.seed,
                 presence_penalty=overrides.presence_penalty,
             )
+        base = SamplingPolicy.for_engine(self.info)
         options = SamplingOptionsInput(
-            temperature=overrides.temperature or 0.0,
-            top_p=overrides.top_p or 0.0,
-            min_p=overrides.min_p or 0.0,
-            top_k=overrides.top_k or 0,
-            presence_penalty=overrides.presence_penalty or 0.0,
+            temperature=overrides.temperature if overrides.temperature is not None else base.temperature,
+            top_p=overrides.top_p if overrides.top_p is not None else base.top_p,
+            min_p=overrides.min_p if overrides.min_p is not None else base.min_p,
+            top_k=overrides.top_k if overrides.top_k is not None else base.top_k,
+            presence_penalty=(
+                overrides.presence_penalty if overrides.presence_penalty is not None else base.presence_penalty
+            ),
             temperature_set=overrides.temperature is not None,
             top_p_set=overrides.top_p is not None,
             min_p_set=overrides.min_p is not None,
@@ -172,7 +176,7 @@ class Engine:
             presence_penalty_set=overrides.presence_penalty is not None,
         )
         options = self._worker.call(
-            lambda e, s: e.apply_qwen4_sampling_defaults(self.think if think is None else think, options)
+            lambda e, s: e.apply_native_sampling_defaults(self.think if think is None else think, options)
         ).result()
         return SamplingPolicy(
             temperature=options.temperature,
@@ -413,7 +417,7 @@ class Session:
         """Set think mode and re-resolve only defaults not explicitly overridden."""
         with self._history.edit():
             self._reject_paused_round("think mode")
-            _reject_numeric_qwen4(mode, self._engine.info)
+            _reject_numeric_think_levels(mode, self._engine.info)
             normalized = self._worker.call(
                 lambda e, s: self._engine.native.think_mode_for_context(
                     mode,
