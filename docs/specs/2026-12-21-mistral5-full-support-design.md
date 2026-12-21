@@ -67,8 +67,10 @@ evidence before it is described as working.
 
 ### 3.1 Full adoption in dependency-ordered stack slices — selected
 
-Land runtime identity/chat first, then tools, MTP, hook control, memory
-controls, vision core, vision agent/persistence, and TP. Each branch adds one
+Land runtime identity/chat first, then tools, basic embedded MTP, memory
+controls, vision core, vision agent/persistence, and TP. Put cooperative
+Mistral MTP/think-hook integration last so the rest of the stack can proceed
+while Qwen4 ds4-py PR #73 and Satyrn PR #72 remain open. Each branch adds one
 usable contract and retains all earlier tests. Cross-repo Satyrn adoption pins
 only the merged commit from the corresponding ds4-py slice.
 
@@ -83,14 +85,15 @@ Native protocol, media ownership, persistence, and TP require independent
 review. A single diff would hide regressions and make companion dependencies
 unmanageable. The requested `gh stack` is the delivery structure.
 
-### 3.4 Native callbacks for every speculative sampled token — rejected
+### 3.4 A separate whole-round active-hook policy or native callbacks — rejected
 
-Arbitrary Python logits hooks cannot be applied retroactively to tokens sampled
-inside one native MTP call. Adding reentrant native/Python callbacks would
-complicate error, cancellation, GIL, and native-state ownership. Instead,
-rounds with active per-token hooks use `PlainStep`; rounds without active hooks
-may use `SpeculativeStep`. Both features work, with an explicit and safe policy
-boundary rather than partial hook semantics.
+A separate Satyrn-only hook mechanism would duplicate and diverge from open
+Qwen4 ds4-py PR #73 / Satyrn PR #72. Native callbacks for every sampled token
+would additionally complicate reentrancy, cancellation, GIL, and native-state
+ownership. Reuse Qwen4's cooperative predicate after it merges: per-token hooks
+use the plain path only where their mask is required, while native speculation
+runs outside that region with rewind/publication protection. Opaque or mixed
+hooks remain conservative.
 
 ### 3.5 Extend native KV format for images — rejected for ds4-py adoption
 
@@ -205,7 +208,7 @@ surrogates, malformed second calls, cancellation, and replay/fork snapshots.
 parser, prompt, renderer, and error recovery. Family-specific compaction masks
 Mistral tool and reasoning markers without changing existing summary contracts.
 
-## 7. Embedded MTP and active-hook policy
+## 7. Embedded MTP and cooperative hooks
 
 Reuse `SpeculativeStep` and `EngineConfig.mtp`; native reports two draft rows
 for an enabled Mistral predictor. Selection still requires actual
@@ -214,17 +217,23 @@ prove multi-token returns, serial/speculative parity, retained/discarded suffix
 handling, parser state, stop tokens, tools, reserve/resume, RNG, payload replay,
 and cancellation. CPU or unsupported open modes fail as upstream does.
 
-Add a generic between-round logits-hook activation/removal contract. Hook
-registration remains forbidden during an active round. A round carrying active
-per-token hooks always uses `PlainStep`; a round with no active hooks may select
-native `SpeculativeStep`. The hook list and decode-step decision are captured
-together at round admission so slash-command changes cannot race a running
-round.
+The basic embedded-MTP PR retains the current conservative behavior for every
+hook-bearing round. It does not add a new hook-removal or Satyrn-specific
+activation API.
 
-This PR does not claim that arbitrary hooks ran for native drafted tokens.
-Satyrn uses this boundary to enable Mistral MTP only when its think-budget hook
-is absent for that round. Existing Qwen4 rejection remains unchanged unless a
-separate focused change lifts it with equivalent evidence.
+After Qwen4 ds4-py PR #73 and Satyrn PR #72 merge, rebase the final stack layer
+onto that contract and generalize it for Mistral. A cooperative hook declares
+when it needs per-token logits access. Before every native speculative block,
+the current predicate must permit speculation; otherwise the exact single-token
+plain path runs. If a native block opens a think region, publish only the safe
+prefix, restore/replay the native boundary as Qwen4 does, and continue with
+per-token hooks. Opaque hooks, mixed hook sets, custom steps, and hook-bearing
+raw rounds retain conservative `PlainStep`.
+
+The Mistral work reuses the same cooperative policy authority, retained-token
+publication, exact-sampling restart, cancellation, presence accounting, and
+fatal-state poisoning. It must not weaken Qwen4 behavior or claim that arbitrary
+hooks ran for native drafted tokens.
 
 ## 8. Prefill, sidecar vision, and SSD-streaming options
 
@@ -350,15 +359,18 @@ main
 └─ mistral5/01-runtime-foundation
    └─ mistral5/02-native-tool-calls
       └─ mistral5/03-embedded-mtp
-         └─ mistral5/04-speculative-hook-control
-            └─ mistral5/05-memory-options
-               └─ mistral5/06-vision-core
-                  └─ mistral5/07-vision-agent-persistence
-                     └─ mistral5/08-tensor-parallel
+         └─ mistral5/04-memory-options
+            └─ mistral5/05-vision-core
+               └─ mistral5/06-vision-agent-persistence
+                  └─ mistral5/07-tensor-parallel
+                     └─ mistral5/08-cooperative-mtp
 ```
 
-Each PR contains implementation, focused tests, documentation, full portable
-verification, and its own review-loop evidence. Keep mechanical formatting
+The final cooperative-MTP layer is the only layer that waits for Qwen4 ds4-py
+PR #73 and Satyrn PR #72. All lower layers can be implemented and reviewed in
+parallel with those Qwen4 PRs. Each PR contains implementation, focused tests,
+documentation, full portable verification, and its own review-loop evidence.
+Keep mechanical formatting
 separate from behavioral commits. Use `gh stack submit --open` for the stack
 and `gh stack rebase`/`sync` when lower layers change; never flatten later
 layers into the bottom PR.
