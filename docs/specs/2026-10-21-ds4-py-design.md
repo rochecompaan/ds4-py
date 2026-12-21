@@ -69,7 +69,7 @@ Each of these counts as a failure even if the code works:
 5. **ds4-py saves sessions in its own format.** KV files and their records live under `~/.ds4py/`, not in `ds4-agent`'s `~/.ds4/kvcache/`, and the two agents cannot open each other's sessions. Replay parity reads `ds4-agent --trace` output, not its KV files ([ADR 0001](../adr/0001-no-session-compatibility-with-ds4-agent.md), section 17).
 6. **One engine worker thread** makes every call into the engine. Progress and cancel callbacks re-enter Python with the GIL and only post to a queue or read an `Event`.
 7. **The native layer is ready for forks and guarded against ABI drift.** One list of C prototypes drives the ctypes types, a compile-time signature check and a struct layout check. Libraries build from any ds4 tree and load from any path. Each binding is required or optional, and extensions can add their own.
-8. **Generation is a loop over pluggable decode steps, with a hook before every sample.** ds4-py ships a plain step and, later, a speculative step. The downstream agent can add DFlash as a third step without changing the loop.
+8. **Generation is a loop over pluggable decode steps, with a logits hook before each plain sample.** ds4-py ships a plain step and, later, a speculative step. The downstream agent can add DFlash as a third step without changing the loop.
 
 ## 5. What ds4 exposes
 
@@ -366,10 +366,10 @@ The decode loop and the way tokens are produced are separate. The loop owns the 
 
 The contract:
 
-1. Before each sample, the step calls `ctx.before_sample()`, which runs the logits hooks, and uses `ctx.sampling()` for the current settings. The settings change to greedy while the parser is inside tool syntax.
+1. Before each plain sample, the step calls `ctx.before_sample()`, which runs the logits hooks, and uses `ctx.sampling()` for the current settings. The settings change to greedy while the parser is inside tool syntax.
 2. After each token, the step calls `ctx.accept(token)`. The loop answers `continue`, `stop_before` (a stop token: not kept, and not evaluated or rewound away) or `stop_after` (a tool block closed: the token is kept).
 3. When the loop says stop, or Ctrl+C is set, the step leaves the KV equal to the kept tokens before it returns. It rewinds any extra evaluated tokens and closes any open engine state.
-4. A step declares whether it calls `before_sample` before every sample. The loop only uses steps that do while a logits hook is installed.
+4. A step declares whether it calls `before_sample` before every sample. The loop only uses steps that do while an ordinary logits hook is installed. A hook exposing `CooperativeLogitsHook.requires_plain_decode` may instead opt into native multi-token blocks outside the region it selects.
 
 ds4-py ships these steps:
 
@@ -377,13 +377,13 @@ ds4-py ships these steps:
 | --- | --- | --- |
 | `PlainStep`: sample, check, eval, one token at a time | M1 | yes |
 | `FakeMultiTokenStep`, in `FakeNative` tests only, to prove the seam handles multi-token blocks | M2 | yes |
-| `SpeculativeStep` over `ds4_session_eval_speculative` | M5 | no. The engine samples the draft tokens internally (`ds4.h:578`), so while a hook is installed the loop uses `PlainStep` |
+| `SpeculativeStep` over `ds4_session_eval_speculative` | M5 | no. The engine samples the draft tokens internally (`ds4.h:578`), so while an ordinary hook is installed the loop uses `PlainStep`; a `CooperativeLogitsHook` may permit native blocks outside its selected region |
 
 The downstream agent's DFlash would be a third step. It drives `ds4_session_set_verify_mode`, `ds4_session_dflash_draft`, `ds4_session_verify`, `ds4_session_verify_select` with a sample for each row, and `ds4_session_verify_commit`. While a verify is open, the downstream fork's engine refuses eval, sync, rewind and payload save or load. Rule 3 covers this: the step closes its verify before it returns. Because `verify_select(row)` makes the logits calls act on that row, DFlash can call `before_sample` for each row and keep the hook active.
 
 ### The logits hook
 
-`session.add_logits_hook(hook)` installs a function that runs before every sample. It receives a `LogitsView` with:
+`session.add_logits_hook(hook)` installs a function that runs before every plain sample. A hook may additionally implement `CooperativeLogitsHook.requires_plain_decode(*, in_think)` to allow native multi-token blocks outside the region it selects; inside that region the ordinary one-token path still runs the hook before every sample. It receives a `LogitsView` with:
 
 - `logits()`, which copies the current logits into the facade's reusable buffer through `ds4_session_copy_logits`. Nothing is copied unless the hook asks.
 - `set_logits(values)`, through `ds4_session_set_logits`.
