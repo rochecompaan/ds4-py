@@ -205,6 +205,47 @@ def test_cli_defaults_and_prompt_sources(
         cli.main(["raw"])
 
 
+_MEMORY_DESTS = {
+    "vision_path",
+    "prefill_chunk",
+    "ssd_streaming",
+    "ssd_streaming_cold",
+    "ssd_cache_experts",
+    "ssd_cache_bytes",
+    "ssd_full_layers",
+    "ssd_preload_experts",
+}
+
+
+def _memory_actions(parser: Any) -> dict[str, tuple[tuple[str, ...], object, object]]:
+    return {
+        action.dest: (tuple(action.option_strings), action.default, action.type)
+        for action in parser._actions
+        if action.dest in _MEMORY_DESTS
+    }
+
+
+def test_raw_and_agent_parsers_expose_identical_memory_options() -> None:
+    import argparse
+
+    from ds4py import agent_cli
+
+    raw = argparse.ArgumentParser()
+    cli._configure_raw(raw)
+    expected = {
+        "vision_path": (("--vision",), None, Path),
+        "prefill_chunk": (("--prefill-chunk",), 0, int),
+        "ssd_streaming": (("--ssd-streaming",), False, None),
+        "ssd_streaming_cold": (("--ssd-streaming-cold",), False, None),
+        "ssd_cache_experts": (("--ssd-streaming-cache-experts",), 0, int),
+        "ssd_cache_bytes": (("--ssd-streaming-cache-bytes",), 0, int),
+        "ssd_full_layers": (("--ssd-streaming-full-layers",), None, int),
+        "ssd_preload_experts": (("--ssd-streaming-preload-experts",), 0, int),
+    }
+    assert _memory_actions(raw) == expected
+    assert _memory_actions(agent_cli.parser()) == expected
+
+
 def test_trace_reader_accepts_c_style_lines_and_requires_raw_run(
     tmp_path: Path,
 ) -> None:
