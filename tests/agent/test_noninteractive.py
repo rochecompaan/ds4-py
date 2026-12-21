@@ -432,6 +432,67 @@ def test_agent_cli_maps_engine_sampling_policy_history_and_workspace(
     assert kinds.index("trace-exit") < kinds.index("runtime-close") < kinds.index("engine-close")
 
 
+def test_agent_cli_forwards_embedded_mtp_to_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ds4py.model as model_module
+    import ds4py.noninteractive as noninteractive_module
+    import ds4py.runtime as runtime_module
+
+    created = []
+
+    class Engine:
+        info = SimpleNamespace(is_glm_dsa=False, model_id=0, is_mistral5=False)
+
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            created.append("engine-closed")
+
+        def session(self) -> object:
+            return SimpleNamespace(engine=self)
+
+        def configure_sampling(self, **kwargs: Any) -> SamplingPolicy:
+            return SamplingPolicy.for_engine(cast("Any", self.info), **kwargs)
+
+    class Runtime:
+        def __init__(self, model: Any, project_dir: Any, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+        async def close(self) -> None:
+            pass
+
+    def open_fake(model: Any, **kwargs: Any) -> Any:
+        created.append(SimpleNamespace(kind="open", kwargs=kwargs))
+        return Engine()
+
+    async def run_fake(runtime: Any, prompt: Any, **kwargs: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(ds4py, "open", open_fake)
+    monkeypatch.setattr(model_module, "DS4Model", lambda session, **kwargs: SimpleNamespace(session=session))
+    monkeypatch.setattr(runtime_module, "AgentRuntime", Runtime)
+    monkeypatch.setattr(noninteractive_module, "run_noninteractive", run_fake)
+
+    assert (
+        cli.main(
+            [
+                "--non-interactive",
+                "--prompt",
+                "hello",
+                "--model",
+                "m.gguf",
+                "--nothink",
+                "--embedded-mtp",
+            ]
+        )
+        == 0
+    )
+    opened = next(item for item in created if item.kind == "open")
+    assert opened.kwargs["mtp"] is True
+
+
 def test_agent_cli_interactive_constructs_and_runs_tui(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
