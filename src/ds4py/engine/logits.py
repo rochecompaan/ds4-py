@@ -106,12 +106,15 @@ class CooperativeLogitsHook(Protocol):
     """Opt-in hook that permits native speculation outside selected regions.
 
     ``requires_plain_decode`` runs synchronously on the worker thread before
-    each native block and after every staged token. Returning true selects the
-    ordinary one-token path, including ``__call__`` before every sample. If a
-    native block changes the requested region, its suffix is rewound before
-    plain decoding resumes. The predicate must not call engine, session,
-    cancellation, or blocking-I/O APIs. Exceptions poison the worker when a
-    native block has already committed tokens.
+    each native block and after each staged token that is not the final token
+    of its block. Only a return value of ``False`` permits native blocks; any
+    other value, including ``None``, keeps the ordinary one-token path, where
+    ``__call__`` runs before each block-leading sample. If a native block
+    changes the requested region, the step rewinds before the boundary token
+    and replays it so plain decoding resumes with fresh logits. The predicate
+    must not call engine, session, cancellation, or blocking-I/O APIs. A
+    predicate exception rewinds the committed block, re-raises the original
+    error, and poisons the worker only when that cleanup fails.
     """
 
     def __call__(self, view: LogitsView) -> None:
@@ -119,7 +122,7 @@ class CooperativeLogitsHook(Protocol):
         ...
 
     def requires_plain_decode(self, *, in_think: bool) -> bool:
-        """Return whether decoding must remain on the one-token hook path."""
+        """Return False to allow native blocks, or any other value to stay plain."""
         ...
 
 

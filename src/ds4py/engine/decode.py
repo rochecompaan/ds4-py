@@ -181,7 +181,9 @@ class DecodeContext:
         in_think = stream.snapshot.in_think
         for hook in self._job.logits_hooks:
             predicate = getattr(hook, "requires_plain_decode", None)
-            if not callable(predicate) or predicate(in_think=in_think):
+            # Only a literal False permits native blocks; a predicate that
+            # forgets to return (None) must not fail open.
+            if not callable(predicate) or predicate(in_think=in_think) is not False:
                 return True
         return False
 
@@ -451,7 +453,6 @@ class SpeculativeStep:
     def _run_block(self, ctx: DecodeContext, block: _SpeculativeBlock) -> bool:
         terminal = False
         restart_token = None
-        plain_boundary = False
         boundary_index = 0
         kept = 0
         try:
@@ -467,30 +468,30 @@ class SpeculativeStep:
                 if current_verdict is Verdict.STOP_AFTER:
                     terminal = True
                     break
-                if index + 1 < len(block.tokens) and ctx.requires_plain_decode():
-                    # Publish through the token that opened the masked region
-                    # and continue with one-token hook invocations.
-                    plain_boundary = True
-                    break
-                if index + 1 < len(block.tokens) and ctx.exact_sampling_restart_required(block.sampling):
+                if index + 1 < len(block.tokens) and (
+                    ctx.requires_plain_decode() or ctx.exact_sampling_restart_required(block.sampling)
+                ):
+                    # Rewind before this token and replay it so the next sample
+                    # recomputes logits at the boundary position, then continue
+                    # with one-token hook invocations or greedy sampling.
                     restart_token = current
                     boundary_index = index
                     break
-        except BaseException as error:  # noqa: BLE001 - Callback failures leave the native block uncertain.
-            ctx.poison(error)
+        except BaseException as error:
+            try:
+                if block.session.pos() > block.start:
+                    block.session.rewind(block.start)
+                ctx.discard()
+            except BaseException:  # noqa: BLE001 - Cleanup failure leaves the native block uncertain.
+                ctx.poison(error)
+            raise
 
         target = block.start + (boundary_index if restart_token is not None else kept)
         try:
             if block.session.pos() > target:
                 block.session.rewind(target)
             restored = True
-            if plain_boundary:
-                restored = self._restore_rewound_prefix(
-                    block.session,
-                    ctx.cancelled,
-                    message="speculative plain boundary was interrupted during replay",
-                )
-            elif restart_token is not None:
+            if restart_token is not None:
                 restored = self._replay_restart(block.session, restart_token, ctx.cancelled)
             if not restored:
                 if block.session.pos() > block.start:
@@ -503,25 +504,14 @@ class SpeculativeStep:
         return terminal and restart_token is None
 
     @staticmethod
-    def _restore_rewound_prefix(
-        session: SessionHandle,
-        cancelled: Callable[[], bool],
-        *,
-        message: str = "speculative restart was interrupted during replay",
-    ) -> bool:
+    def _replay_restart(session: SessionHandle, token: int, cancelled: Callable[[], bool]) -> bool:
         prefix = session.tokens()
         if session.common_prefix(prefix) != len(prefix):
             status = session.sync(prefix, cancel=cancelled)
             if status is not SyncStatus.DONE:
                 if cancelled():
                     return False
-                raise EngineError(message)
-        return True
-
-    @staticmethod
-    def _replay_restart(session: SessionHandle, token: int, cancelled: Callable[[], bool]) -> bool:
-        if not SpeculativeStep._restore_rewound_prefix(session, cancelled):
-            return False
+                raise EngineError("speculative restart was interrupted during replay")
         session.eval(token)
         return True
 

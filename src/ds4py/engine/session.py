@@ -46,7 +46,7 @@ from .pause import resolve_control
 from .reserve import ReserveAuthority, ReserveOperations, legacy_context
 
 if TYPE_CHECKING:
-    from .logits import LogitsHook, LogitsView
+    from .logits import LogitsHook
     from .plan import Plan
     from .prefix import PrefixTurn
     from .tool_prompt import ToolDefinition
@@ -270,7 +270,7 @@ class Session:
         self._system_prefix_store = SessionStore()
         self._rng = Rng(engine.sampling_defaults.seed)
         self._decode_step: DecodeStep | None = None
-        self._logits_hooks: list[Callable[[LogitsView], None]] = []
+        self._logits_hooks: list[LogitsHook] = []
         self._lifecycle = SessionLifecycle()
 
     @property
@@ -639,10 +639,9 @@ class Session:
         staging prefix, before that prefix is published to the caller. Hooks
         implementing CooperativeLogitsHook may permit native speculation
         outside regions selected by their region predicate; other hooks force
-        the ordinary one-token decode path. Hooks run on the worker thread and
-        must not call engine, session, cancellation, or blocking-I/O APIs.
-        The hook must not call engine, session, harness, cancellation, or
-        blocking-I/O APIs; those calls can deadlock the native worker.
+        the ordinary one-token decode path. Hooks run synchronously on the
+        worker thread and must not call engine, session, harness, cancellation,
+        or blocking-I/O APIs; those calls can deadlock the native worker.
         """
         history = self._history
         with history.mutation_lock:
