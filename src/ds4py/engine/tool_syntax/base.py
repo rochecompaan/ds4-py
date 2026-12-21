@@ -305,4 +305,8 @@ def make_parser(info: EngineInfo) -> ToolParser:
         from .glm import Glm  # noqa: PLC0415 - Lazy parser registration avoids family import cycles.
 
         return Glm(think_open=markers.think_open, think_close=markers.think_close)
+    if info.is_mistral5:
+        from .mistral import Mistral  # noqa: PLC0415 - Lazy parser registration avoids family import cycles.
+
+        return Mistral(think_open=markers.think_open, think_close=markers.think_close)
     return Dsml(v41=info.is_deepseek41, think_open=markers.think_open, think_close=markers.think_close)
