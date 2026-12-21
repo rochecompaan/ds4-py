@@ -13,7 +13,7 @@ from pydantic_ai.tools import RunContext, ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset, CombinedToolset, ToolsetTool, WrapperToolset
 from pydantic_ai.workspaces import WorkspaceError
 from pydantic_ai_harness import Shell
-from pydantic_ai_harness.filesystem import Replacement
+from pydantic_ai_harness.file_system import Replacement
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -182,7 +182,7 @@ class PiToolset(WrapperToolset[object]):
     def _bash_args(self, args: Mapping[str, object]) -> dict[str, object]:
         return {
             "command": _string(args, "command"),
-            "timeout_seconds": args.get("timeout"),
+            "timeout": args.get("timeout"),
         }
 
     async def _edit_args(self, args: Mapping[str, object], ctx: RunContext[object]) -> dict[str, object]:

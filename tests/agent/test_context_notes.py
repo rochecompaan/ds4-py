@@ -8,7 +8,6 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart, Use
 from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
 from pydantic_ai.tools import RunContext
 from pydantic_ai.usage import RunUsage
-from pydantic_ai_harness import HarnessDeprecationWarning
 from test_context_strategy import RecordingOwner, fake_engine, sequential_text
 
 from ds4py.agent import build_agent_components
@@ -39,8 +38,7 @@ def test_effective_pending_notes_guard_the_complete_request_boundary(
             else:
                 model = DS4Model(session, sampling=engine.sampling_defaults)
                 if configuration in {"composition", "reassigned", "cleared"}:
-                    with pytest.warns(HarnessDeprecationWarning, match="deprecated and ignored: commands/paths start"):
-                        build_agent_components(model, tmp_path)
+                    build_agent_components(model, tmp_path)
                     assert model.note_provider is not None
                     notes = model.note_provider
                     notes.hints_enabled = True

@@ -82,11 +82,11 @@ def build_agent_components(  # noqa: PLR0913 - Agent composition mirrors the run
     components: list[AbstractCapability] = [workspace]
     if tool_profile == "pi":
         profile = PiProfile(project_dir)
-        repo_context = RepoContext(workspace_dir=project_dir)
+        repo_context = RepoContext()
         components.extend([profile, repo_context])
         default_instructions = PI_CODING_AGENT_INSTRUCTIONS
     else:
-        repo_context = RepoContext(workspace_dir=project_dir)
+        repo_context = RepoContext()
         components.extend(
             [
                 DS4FileSystem(
@@ -100,13 +100,12 @@ def build_agent_components(  # noqa: PLR0913 - Agent composition mirrors the run
                         "file_info",
                     ),
                     root_dir=project_dir,
-                    cwd=project_dir,
                     content_hashes=True,
                     read_only=False,
                     max_read_lines=160,
                     max_read_chars=50_000,
                 ),
-                Shell(cwd=project_dir),
+                Shell(),
                 DS4ShellJobs(model.session, project_dir),
                 repo_context,
                 Skills(

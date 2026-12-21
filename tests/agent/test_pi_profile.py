@@ -10,7 +10,7 @@ from _helpers import expected_composed_instructions
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.tools import RunContext
-from pydantic_ai_harness.filesystem import FileReadEvent
+from pydantic_ai_harness.file_system import FileReadEvent
 from test_context_strategy import StubBinder
 
 from ds4py._pydantic_ai_compat import is_legacy_retry_prompt
@@ -86,7 +86,7 @@ def run_profile(
         original = ShellToolset.run_command
 
         async def spy(self: Any, ctx: RunContext[object], command: str, **kwargs: Any) -> Any:
-            shell_timeouts.append(kwargs.get("timeout_seconds"))
+            shell_timeouts.append(kwargs.get("timeout"))
             return await original(self, ctx, command, **kwargs)
 
         monkeypatch.setattr(ShellToolset, "run_command", spy)

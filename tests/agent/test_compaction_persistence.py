@@ -8,7 +8,6 @@ from typing import Any, Never
 
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRequest, UserPromptPart
-from pydantic_ai_harness import HarnessDeprecationWarning
 from pydantic_ai_harness.step_persistence import FileStepStore
 from test_runtime import fake_engine, fixed_clock, make_model, scripted_rounds
 
@@ -42,10 +41,7 @@ def runtime(
         script=scripted_rounds("first answer", "recent answer", "durable state", "continued"),
         payload_support=payload_support,
     ) as engine:
-        # Existing harness cwd deprecations are expected at runtime construction;
-        # capture only that warning, not new warnings from persistence operations.
-        with pytest.warns(HarnessDeprecationWarning, match="deprecated and ignored: commands/paths start"):
-            instance = AgentRuntime(make_model(engine), project, store=SessionStore(home), clock=fixed_clock)
+        instance = AgentRuntime(make_model(engine), project, store=SessionStore(home), clock=fixed_clock)
         try:
             yield instance
         finally:
