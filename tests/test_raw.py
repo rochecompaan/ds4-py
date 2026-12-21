@@ -136,6 +136,20 @@ def test_cli_passes_the_flags_through(opened: Any, monkeypatch: pytest.MonkeyPat
                 "--cpu",
                 "-t",
                 "2",
+                "--vision",
+                "vision.gguf",
+                "--prefill-chunk",
+                "2048",
+                "--ssd-streaming",
+                "--ssd-streaming-cold",
+                "--ssd-streaming-cache-experts",
+                "4",
+                "--ssd-streaming-cache-bytes",
+                "1073741824",
+                "--ssd-streaming-full-layers",
+                "0",
+                "--ssd-streaming-preload-experts",
+                "6",
             ]
         )
         == 0
@@ -148,6 +162,14 @@ def test_cli_passes_the_flags_through(opened: Any, monkeypatch: pytest.MonkeyPat
         "threads": 2,
         "lib": None,
         "mtp": True,
+        "vision_path": Path("vision.gguf"),
+        "prefill_chunk": 2048,
+        "ssd_streaming": True,
+        "ssd_streaming_cold": True,
+        "ssd_cache_experts": 4,
+        "ssd_cache_bytes": 1073741824,
+        "ssd_full_layers": 0,
+        "ssd_preload_experts": 6,
     }
     ((prompt, kw),) = ran
     assert (prompt, kw["max_tokens"], kw["trace"]) == ("hi", 5, None)
@@ -168,6 +190,14 @@ def test_cli_defaults_and_prompt_sources(
         "threads": 0,
         "lib": None,
         "mtp": False,
+        "vision_path": None,
+        "prefill_chunk": 0,
+        "ssd_streaming": False,
+        "ssd_streaming_cold": False,
+        "ssd_cache_experts": 0,
+        "ssd_cache_bytes": 0,
+        "ssd_full_layers": None,
+        "ssd_preload_experts": 0,
     }
     with pytest.raises(SystemExit):
         cli.main(["raw", "hi", "-p", "hi"])  # exactly one prompt source

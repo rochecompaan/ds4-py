@@ -20,6 +20,17 @@ def _add_raw_sampling_options(raw: argparse.ArgumentParser) -> None:
     raw.add_argument("--seed", type=int)
 
 
+def _add_memory_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--vision", dest="vision_path", type=Path)
+    parser.add_argument("--prefill-chunk", type=int, default=0)
+    parser.add_argument("--ssd-streaming", action="store_true")
+    parser.add_argument("--ssd-streaming-cold", action="store_true")
+    parser.add_argument("--ssd-streaming-cache-experts", dest="ssd_cache_experts", type=int, default=0)
+    parser.add_argument("--ssd-streaming-cache-bytes", dest="ssd_cache_bytes", type=int, default=0)
+    parser.add_argument("--ssd-streaming-full-layers", dest="ssd_full_layers", type=int)
+    parser.add_argument("--ssd-streaming-preload-experts", dest="ssd_preload_experts", type=int, default=0)
+
+
 def _core_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="ds4py")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -42,6 +53,7 @@ def _core_main(argv: list[str]) -> int:
     raw.add_argument("-c", dest="ctx", type=int, default=100_000)
     raw.add_argument("-n", dest="tokens", type=int, default=50_000)
     _add_raw_sampling_options(raw)
+    _add_memory_options(raw)
     backends = raw.add_mutually_exclusive_group()
     backends.add_argument("--backend")
     for backend in ("cpu", "metal", "cuda"):
@@ -55,7 +67,7 @@ def _core_main(argv: list[str]) -> int:
 
         try:
             return command(args)
-        except (Ds4pyError, OSError, UnicodeError) as exc:
+        except (Ds4pyError, OSError, UnicodeError, ValueError) as exc:
             print(f"ds4py: {exc}", file=sys.stderr)
             return 1
     if args.command == "check":

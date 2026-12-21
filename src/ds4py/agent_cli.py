@@ -45,6 +45,18 @@ def _positive_int(value: str) -> int:
     return number
 
 
+def _add_memory_options(parser: argparse.ArgumentParser) -> None:
+    """Add the shared prefill/SSD/vision engine options to a parser."""
+    parser.add_argument("--vision", dest="vision_path", type=Path)
+    parser.add_argument("--prefill-chunk", type=int, default=0)
+    parser.add_argument("--ssd-streaming", action="store_true")
+    parser.add_argument("--ssd-streaming-cold", action="store_true")
+    parser.add_argument("--ssd-streaming-cache-experts", dest="ssd_cache_experts", type=int, default=0)
+    parser.add_argument("--ssd-streaming-cache-bytes", dest="ssd_cache_bytes", type=int, default=0)
+    parser.add_argument("--ssd-streaming-full-layers", dest="ssd_full_layers", type=int)
+    parser.add_argument("--ssd-streaming-preload-experts", dest="ssd_preload_experts", type=int, default=0)
+
+
 def parser(extension: AgentExtension | None = None) -> argparse.ArgumentParser:
     extension = DefaultAgentExtension() if extension is None else extension
     result = argparse.ArgumentParser(prog=extension.program)
@@ -73,6 +85,7 @@ def parser(extension: AgentExtension | None = None) -> argparse.ArgumentParser:
     result.add_argument("--presence-penalty", type=float)
     result.add_argument("--embedded-mtp", action="store_true")
     result.add_argument("--seed", type=int)
+    _add_memory_options(result)
     think = result.add_mutually_exclusive_group()
     think.add_argument("--think", nargs="?", const="high", choices=tuple(THINK_MODES))
     think.add_argument("--think-level", type=_level)
@@ -154,6 +167,14 @@ def open_runtime(
         presence_penalty=args.presence_penalty,
         mtp=args.embedded_mtp,
         tool_profile=args.tool_profile,
+        vision_path=args.vision_path,
+        prefill_chunk=args.prefill_chunk,
+        ssd_streaming=args.ssd_streaming,
+        ssd_streaming_cold=args.ssd_streaming_cold,
+        ssd_cache_experts=args.ssd_cache_experts,
+        ssd_cache_bytes=args.ssd_cache_bytes,
+        ssd_full_layers=args.ssd_full_layers,
+        ssd_preload_experts=args.ssd_preload_experts,
     )
     runtime, close = compose_runtime(
         options,

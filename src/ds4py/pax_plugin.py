@@ -69,6 +69,14 @@ class DS4Settings(BaseModel):
     presence_penalty: float | None = None
     mtp: bool = False
     tool_profile: ToolProfile = "auto"
+    vision_path: Path | None = None
+    prefill_chunk: int = 0
+    ssd_streaming: bool = False
+    ssd_streaming_cold: bool = False
+    ssd_cache_experts: int = 0
+    ssd_cache_bytes: int = 0
+    ssd_full_layers: int | None = None
+    ssd_preload_experts: int = 0
     read_only: bool = False
     interactive: bool = True
     system: str | None = None
@@ -150,6 +158,14 @@ def _open_runtime(
         presence_penalty=settings.presence_penalty,
         mtp=settings.mtp,
         tool_profile=settings.tool_profile,
+        vision_path=settings.vision_path,
+        prefill_chunk=settings.prefill_chunk,
+        ssd_streaming=settings.ssd_streaming,
+        ssd_streaming_cold=settings.ssd_streaming_cold,
+        ssd_cache_experts=settings.ssd_cache_experts,
+        ssd_cache_bytes=settings.ssd_cache_bytes,
+        ssd_full_layers=settings.ssd_full_layers,
+        ssd_preload_experts=settings.ssd_preload_experts,
     )
     runtime, close = compose_runtime(
         options,
