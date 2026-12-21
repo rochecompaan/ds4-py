@@ -129,3 +129,29 @@ def test_set_vision_spans_reuses_data_without_double_free(stub_engine: Any) -> N
     assert handle.stub_vision_live() == 2  # No free during rebase.
     session.clear_vision_spans()
     assert handle.stub_vision_live() == 0
+
+
+def test_prune_vision_pool_frees_dropped_embeddings(stub_engine: Any) -> None:
+    engine, handle = stub_engine
+    session = engine.create_session(64)
+    embeddings = [engine.encode_vision(b"one"), engine.encode_vision(b"two")]
+    _, spans = session.append_multimodal("user", ["", "", ""], embeddings, [])
+    assert handle.stub_vision_live() == 2
+    # A compaction drops the second image; the commit prunes its pool entry.
+    session.set_vision_spans([spans[0]])
+    assert handle.stub_vision_live() == 2  # Not freed before the commit.
+    session.prune_vision_pool()
+    assert handle.stub_vision_live() == 1
+
+
+def test_prune_vision_pool_keeps_originals_until_commit(stub_engine: Any) -> None:
+    engine, handle = stub_engine
+    session = engine.create_session(64)
+    embeddings = [engine.encode_vision(b"one"), engine.encode_vision(b"two")]
+    _, spans = session.append_multimodal("user", ["", "", ""], embeddings, [])
+    # A failed replacement temporarily drops the second image, then rolls back.
+    session.set_vision_spans([spans[0]])
+    assert handle.stub_vision_live() == 2  # Pool retains the originals for rollback.
+    session.set_vision_spans(spans)  # rollback restores the full span set
+    session.prune_vision_pool()
+    assert handle.stub_vision_live() == 2  # Nothing was freed.

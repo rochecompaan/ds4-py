@@ -172,12 +172,15 @@ def test_failed_replacement_rollback_restores_spans() -> None:
         tokens = session.transcript.tokens
         segments = session.transcript.segments
         native = cast("FakeNative", engine.native)
-        native.sync_fail = True
+        native.sync_fail = 1  # fail the replacement sync once, then recover
         with pytest.raises(EngineError, match="sync rejected"):
             session.replace_transcript(TranscriptReplacement(tokens, segments, spans), reason="test")
-        native.sync_fail = False
+        # Python spans/tokens are unchanged, native state was restored, and the
+        # session remains usable for a subsequent plan.
         assert session.vision_spans == spans
         assert session.transcript.tokens == tokens
+        assert session._worker.call(lambda e, s: cast("FakeSession", s).has_vision_state()).result()
+        assert session.plan().kind != "restore"
 
 
 def test_binder_render_request_preserves_spans() -> None:
@@ -320,3 +323,59 @@ def test_compaction_tail_preserves_vision_spans() -> None:
         assert tail.bottom_tokens < len(session.transcript)  # a real cut happened
         assert tail.retained.vision_spans
         assert tail.retained.vision_spans[0].fingerprint == span.fingerprint
+
+
+def _drop_first_user_replacement(session: ds4py.Session) -> TranscriptReplacement:
+    """Build a replacement that drops the first user turn (and its image)."""
+    tokens = session.transcript.tokens
+    segments = session.transcript.segments
+    spans = session.vision_spans
+    first_user = next(segment for segment in segments if segment.kind == "user")
+    dropped = first_user.end - first_user.start
+    new_tokens = tokens[: first_user.start] + tokens[first_user.end :]
+    new_segments = tuple(
+        segment if segment.start < first_user.start else segment.shifted(-dropped)
+        for segment in segments
+        if segment.end <= first_user.start or segment.start >= first_user.end
+    )
+    new_spans = tuple(span.shifted(-dropped) for span in spans if span.token_start >= first_user.end)
+    return TranscriptReplacement(tuple(new_tokens), new_segments, new_spans)
+
+
+def test_pool_pruning_after_commit_frees_dropped_image() -> None:
+    native = vision_native()
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=native) as engine:
+        session = engine.session()
+        session.append_user([VisionImage(b"a", "image/png"), "one"])
+        session.append_user([VisionImage(b"b", "image/png"), "two"])
+        assert len(native._vision_live) == 2
+        # A committed replacement drops the first image and prunes its pool entry.
+        session.replace_transcript(_drop_first_user_replacement(session), reason="compaction")
+        assert len(native._vision_live) == 1
+        assert len(session.vision_spans) == 1
+    assert len(native._vision_live) == 0  # close freed the remaining image
+
+
+def test_replacement_failure_retains_originals_in_pool() -> None:
+    native = vision_native()
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=native) as engine:
+        session = engine.session()
+        session.append_user([VisionImage(b"a", "image/png"), "one"])
+        session.append_user([VisionImage(b"b", "image/png"), "two"])
+        native.sync_fail = 1  # the replacement sync fails once
+        with pytest.raises(EngineError, match="sync rejected"):
+            session.replace_transcript(_drop_first_user_replacement(session), reason="compaction")
+        # Rollback retained both pool entries for the original span set.
+        assert len(native._vision_live) == 2
+        assert len(session.vision_spans) == 2
+    assert len(native._vision_live) == 0
+
+
+def test_close_frees_all_pooled_embeddings() -> None:
+    native = vision_native()
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=native) as engine:
+        session = engine.session()
+        session.append_user([VisionImage(b"a", "image/png"), "one"])
+        session.append_user([VisionImage(b"b", "image/png"), "two"])
+        assert len(native._vision_live) == 2
+    assert len(native._vision_live) == 0
