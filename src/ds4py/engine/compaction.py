@@ -15,6 +15,7 @@ from .decode import PlainStep, Verdict
 from .events import SummaryToken
 from .native_restore import restore_native_tokens
 from .prompt import PromptBuilder
+from .vision import covered_spans
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -226,12 +227,14 @@ def summarize(  # noqa: PLR0913 - Summary execution needs native handles and wor
         return ctx.result(emit)
     finally:
         if snapshot is None:
+            # Restore only spans fully covered by the prior native prefix; a
+            # pending EOS can leave the Python span list ahead of native tokens.
             restore_native_tokens(
                 session,
                 prior,
                 valid=False,
                 poison=poison,
-                vision_spans=job.restore_vision_spans,
+                vision_spans=covered_spans(job.restore_vision_spans, len(prior)),
             )
         else:
             try:

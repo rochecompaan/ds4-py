@@ -13,7 +13,7 @@ from .events import Synced
 from .native_restore import restore_native_tokens
 from .plan import Plan
 from .transcript import validate_segment_coverage
-from .vision import validate_vision_spans
+from .vision import covered_spans, validate_vision_spans
 from .worker import ResetJob, SyncJob
 
 if TYPE_CHECKING:
@@ -38,7 +38,9 @@ def replace_transcript(
     original, valid = session._worker.call(
         lambda e, native: (tuple(native.tokens()), native.checkpoint_valid())
     ).result()
-    original_spans = tuple(history.vision_spans)
+    # The native prefix may lag the Python transcript (a pending EOS), so only
+    # spans fully inside the prefix are restored on rollback.
+    original_spans = covered_spans(history.vision_spans, len(original))
     if not replacement.tokens:
         # Native sync rejects empty prompts; reset also disposes checkpoints.
         try:
