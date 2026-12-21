@@ -576,6 +576,10 @@ def test_mistral5_info_reads_optional_bindings(stub_mistral5_engine: Any) -> Non
     assert info.is_mistral5 is True
     assert info.mistral5_model_id == "mistral-5-nano"
     assert info.family == "mistral5"
+    # The embedded Mistral predictor reports two draft rows when enabled; the
+    # decode-step selector requires mtp_draft_tokens > 1 to leave PlainStep.
+    assert info.mtp_draft_tokens == 2
+    assert info.has_speculative is True
 
 
 def test_mistral5_model_id_constants_are_pinned() -> None:
