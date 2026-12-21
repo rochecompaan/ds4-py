@@ -24,6 +24,16 @@ def test_glm_defaults_unless_set() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("model_id", "min_p"),
+    [(8, 0.05), (9, 0.05), (10, 0.005)],
+)
+def test_mistral_fallback_min_p_by_model_id(model_id: int, min_p: float) -> None:
+    mistral = replace(INFO, family="mistral5", is_mistral5=True, model_id=model_id)
+    assert SamplingPolicy.for_engine(mistral).min_p == min_p
+    assert SamplingPolicy.for_engine(mistral, min_p=0.1).min_p == 0.1
+
+
 def _qwen4_native() -> FakeNative:
     return FakeNative(
         info=replace(INFO, family="qwen", is_qwen4=True, is_qwen4_35b=True),

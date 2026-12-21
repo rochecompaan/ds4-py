@@ -28,6 +28,12 @@ MISTRAL5_NANO_MODEL_ID = 8
 MISTRAL5_FLASH_MODEL_ID = 9
 MISTRAL5_MINI_MODEL_ID = 10
 
+# Downstream native variants renumbered to 11/12 to avoid colliding with the
+# Mistral Nano/Flash IDs 8/9. Family-less v1/v2 records from the old dense
+# qwen35 (8) / Bonsai (9) remain readable by the current variants 11/12.
+RENUMBERED_DOWNSTREAM_MODEL_IDS = (11, 12)
+LEGACY_MODEL_ID_FOR_RENUMBERED = {11: 8, 12: 9}
+
 
 @dataclass(frozen=True)
 class EngineConfig:

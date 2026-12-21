@@ -6,8 +6,8 @@ import os
 import subprocess
 import sys
 import traceback
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
 
 from ds4py.errors import EngineError, EngineLockedError, ModelFileError
 
@@ -48,31 +48,31 @@ def _plain(config: EngineConfig) -> str:
     )
 
 
-def _require_int(data: dict[str, Any], name: str) -> int:
+def _require_int(data: Mapping[str, object], name: str) -> int:
     value = data[name]
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"{name} must be an integer")
-    return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    raise TypeError(f"{name} must be an integer")
 
 
-def _require_str(data: dict[str, Any], name: str) -> str:
+def _require_str(data: Mapping[str, object], name: str) -> str:
     value = data[name]
-    if not isinstance(value, str):
-        raise TypeError(f"{name} must be a string")
-    return value
+    if isinstance(value, str):
+        return value
+    raise TypeError(f"{name} must be a string")
 
 
-def _require_bool(data: dict[str, Any], name: str) -> bool:
+def _require_bool(data: Mapping[str, object], name: str) -> bool:
     value = data[name]
-    if not isinstance(value, bool):
-        raise TypeError(f"{name} must be a boolean")
-    return value
+    if isinstance(value, bool):
+        return value
+    raise TypeError(f"{name} must be a boolean")
 
 
 def _config_from_plain(raw: str) -> EngineConfig:
     """Reconstruct an EngineConfig from plain data, rejecting wrong types."""
     data = json.loads(raw)
-    if not isinstance(data, dict):
+    if not isinstance(data, Mapping):
         raise TypeError("inspection payload must be an object")
     mtp_path = data.get("mtp_path")
     return EngineConfig(

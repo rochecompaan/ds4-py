@@ -224,7 +224,7 @@ class ToolParser:
                 self._pending.clear()
                 if self.in_think:
                     self.dsml_in_think = True
-                    self._fail("tool calling is not allowed inside <think></think>")
+                    self._fail(self._think_diagnostic())
                 else:
                     self._start(form[1])
                 return
@@ -245,10 +245,13 @@ class ToolParser:
             return
         if self.in_think:
             self.dsml_in_think = True
-            self._fail("tool calling is not allowed inside <think></think>")
+            self._fail(self._think_diagnostic())
         else:
             self._fail("DSML markup outside a valid tool_calls block")
         self._pending.clear()
+
+    def _think_diagnostic(self) -> str:
+        return f"tool calling is not allowed inside {self.think_open.decode()}{self.think_close.decode()}"
 
     def finish(self) -> Snapshot:
         """Finalize end-of-generation syntax, rejecting unfinished active calls."""

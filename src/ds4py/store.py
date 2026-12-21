@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, SupportsIndex, cast
 
 from ds4py._json import is_string_key_mapping
+from ds4py._native.protocol import LEGACY_MODEL_ID_FOR_RENUMBERED
 from ds4py.errors import StoreError
 
 if TYPE_CHECKING:
@@ -559,7 +560,7 @@ class SessionStore:
                 )
             # Legacy dense qwen35/Bonsai used IDs 8/9 before downstream variants
             # were renumbered to 11/12 to avoid colliding with Mistral Nano/Flash.
-            legacy_id = {11: 8, 12: 9}.get(info.model_id, info.model_id)
+            legacy_id = LEGACY_MODEL_ID_FOR_RENUMBERED.get(info.model_id, info.model_id)
             if record.model_id != legacy_id:
                 raise StoreError(
                     f"session {record.session_id}: model id {record.model_id} does "

@@ -95,13 +95,11 @@ class _SummaryDecode:
         self._tokens: list[SummaryToken] = []
         self._text = bytearray()
         self._dsml_ids = engine.tokenize(_DSML_TEXT, rendered=True)
+        think_markers = chat_markers(engine.info())
         reasoning = (
             ()
             if not engine.info().is_mistral5
-            else tuple(
-                marker.decode()
-                for marker in (chat_markers(engine.info()).think_open, chat_markers(engine.info()).think_close)
-            )
+            else (think_markers.think_open.decode(), think_markers.think_close.decode())
         )
         markers = _TOOL_MARKERS + reasoning + (_QWEN_TOOL_MARKERS if engine.info().family == "qwen" else ())
         self._literal_markers = (_DSML, *(marker.encode() for marker in markers))

@@ -138,6 +138,10 @@ bool ds4_engine_is_mellum(ds4_engine *e) { (void)e; return true; }
 bool ds4_engine_is_qwen4_35b(ds4_engine *e) { (void)e; return true; }
 bool ds4_engine_mtp_exact_sampling(ds4_engine *e) { (void)e; return true; }
 #endif
+#ifdef STUB_MISTRAL5
+bool ds4_engine_is_mistral5(ds4_engine *e) { (void)e; return true; }
+const char *ds4_engine_mistral5_model_id(ds4_engine *e) { (void)e; return "mistral-5-nano"; }
+#endif
 bool ds4_engine_has_vision(ds4_engine *e) { (void)e; return false; }
 int ds4_engine_routed_quant_bits(ds4_engine *e) { (void)e; return 4; }
 int ds4_engine_mtp_draft_tokens(ds4_engine *e) { (void)e; return 1; }

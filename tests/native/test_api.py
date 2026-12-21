@@ -1,6 +1,7 @@
 import ctypes
 import fcntl
 import hashlib
+import json
 import os
 import re
 from collections.abc import Iterator
@@ -20,7 +21,15 @@ from ds4py._native.api import (
 )
 from ds4py._native.loader import load_library
 from ds4py._native.modelcheck import NATIVE_REFUSED, PYTHON_ERROR, exit_error
-from ds4py._native.protocol import EngineConfig, ModelInspection, ThinkMode, family_of
+from ds4py._native.protocol import (
+    MISTRAL5_FLASH_MODEL_ID,
+    MISTRAL5_MINI_MODEL_ID,
+    MISTRAL5_NANO_MODEL_ID,
+    EngineConfig,
+    ModelInspection,
+    ThinkMode,
+    family_of,
+)
 from ds4py._native.structs import ABI_PROFILE_V1, ABI_PROFILE_V2, EngineOptions, LegacyEngineOptions
 from ds4py.engine.sampling import SamplingPolicy
 from ds4py.errors import (
@@ -559,6 +568,36 @@ def test_qwen4_info_capabilities_are_read_when_symbols_exist(stub_qwen4_engine: 
     assert info.is_qwen4_35b is True
     assert info.mtp_exact_sampling is True
     assert info.has_speculative is True
+
+
+def test_mistral5_info_reads_optional_bindings(stub_mistral5_engine: Any) -> None:
+    engine, _ = stub_mistral5_engine
+    info = engine.info()
+    assert info.is_mistral5 is True
+    assert info.mistral5_model_id == "mistral-5-nano"
+    assert info.family == "mistral5"
+
+
+def test_mistral5_model_id_constants_are_pinned() -> None:
+    assert MISTRAL5_NANO_MODEL_ID == 8
+    assert MISTRAL5_FLASH_MODEL_ID == 9
+    assert MISTRAL5_MINI_MODEL_ID == 10
+
+
+def test_modelcheck_child_reports_native_mistral5(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ds4py._native import loader, modelcheck
+
+    lib = SimpleNamespace(manifest=SimpleNamespace(abi_profile="ds4-v2-qwen4"))
+    lib.fn = lambda name: (
+        lambda *args: 1 if name == "ds4_engine_is_mistral5" else (0 if name == "ds4_engine_open" else None)
+    )
+    lib.has = lambda name: name == "ds4_engine_is_mistral5"
+    monkeypatch.setattr(loader, "load_library", lambda path: lib)
+    payload = modelcheck._plain(EngineConfig(Path("model"), backend="cpu"))
+    assert modelcheck.main(["library", payload]) == 0
+    assert json.loads(capsys.readouterr().out) == {"is_mistral5": True}
 
 
 def test_stub_info_separates_qwen4_identity_from_speculative_symbol(stub_engine: Any) -> None:
