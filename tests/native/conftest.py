@@ -7,7 +7,9 @@ from typing import Any, cast
 import pytest
 
 
-def _stub_engine(cc: Any, upstream_headers: Any, tmp_path: Path, *, mellum: bool, qwen4: bool = False) -> Iterator[Any]:
+def _stub_engine(
+    cc: Any, upstream_headers: Any, tmp_path: Path, *, mellum: bool, qwen4: bool = False, mistral5: bool = False
+) -> Iterator[Any]:
     # A compiled boundary double is needed because real sessions require a model.
     import ctypes
     import subprocess
@@ -18,7 +20,8 @@ def _stub_engine(cc: Any, upstream_headers: Any, tmp_path: Path, *, mellum: bool
     from ds4py._native.loader import Library
     from ds4py._native.structs import EngineOptions
 
-    path = tmp_path / ("stub-qwen4.so" if qwen4 else "stub-mellum.so" if mellum else "stub.so")
+    suffix = "mistral5" if mistral5 else "qwen4" if qwen4 else "mellum" if mellum else "plain"
+    path = tmp_path / f"stub-{suffix}.so"
     subprocess.run(
         [
             cc,
@@ -28,6 +31,7 @@ def _stub_engine(cc: Any, upstream_headers: Any, tmp_path: Path, *, mellum: bool
             str(upstream_headers),
             *(["-DSTUB_MELLUM"] if mellum else []),
             *(["-DSTUB_QWEN4"] if qwen4 else []),
+            *(["-DSTUB_MISTRAL5"] if mistral5 else []),
             str(Path(__file__).with_name("api_stub.c")),
             "-o",
             str(path),
@@ -43,7 +47,7 @@ def _stub_engine(cc: Any, upstream_headers: Any, tmp_path: Path, *, mellum: bool
         handle,
         bindings,
     )
-    lock = InstanceLock.acquire(tmp_path / ("qwen4.lock" if qwen4 else "mellum.lock" if mellum else "lock"))
+    lock = InstanceLock.acquire(tmp_path / f"{suffix}.lock")
     engine = NativeEngine(lib, 0x1234, EngineOptions(), lock)
     yield engine, handle
     engine.close()
@@ -62,3 +66,8 @@ def stub_mellum_engine(cc: Any, upstream_headers: Any, tmp_path: Path) -> Iterat
 @pytest.fixture
 def stub_qwen4_engine(cc: Any, upstream_headers: Any, tmp_path: Path) -> Iterator[Any]:
     yield from _stub_engine(cc, upstream_headers, tmp_path, mellum=False, qwen4=True)
+
+
+@pytest.fixture
+def stub_mistral5_engine(cc: Any, upstream_headers: Any, tmp_path: Path) -> Iterator[Any]:
+    yield from _stub_engine(cc, upstream_headers, tmp_path, mellum=False, mistral5=True)

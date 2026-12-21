@@ -62,6 +62,7 @@ if TYPE_CHECKING:
     from ds4py.engine.prefix import PrefixTurn
     from ds4py.engine.session import Session
     from ds4py.model import DS4Model
+from ds4py._native.protocol import RENUMBERED_DOWNSTREAM_MODEL_IDS
 from ds4py.runtime_persistence import DS4FileStepStore, build_save_record, build_save_snapshot, validate_save_messages
 from ds4py.runtime_restore import RestoreResult, plan_restore, prepare_restore_case, restore_snapshot
 from ds4py.store import (
@@ -1150,7 +1151,7 @@ class AgentRuntime:
             tokens=tokens,
             segments=self.model.binder.export_segments(),
             request_view=request_view,
-            family=info.family if (info.is_mistral5 or info.model_id in (11, 12)) else None,
+            family=info.family if (info.is_mistral5 or info.model_id in RENUMBERED_DOWNSTREAM_MODEL_IDS) else None,
         )
         self.store.write_record_atomic(session_dir / "save.json", record)
         if not payloads_supported:

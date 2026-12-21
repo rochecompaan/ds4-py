@@ -421,3 +421,23 @@ def test_mistral_append_prefix_assistant_has_single_eos() -> None:
         transcript_tokens = list(session.transcript.tokens)
         assert transcript_tokens.count(eos) == 1
         assert transcript_tokens[-1] == eos
+
+
+def test_mistral_external_assistant_text_stays_plain() -> None:
+    with fake_engine("mistral5") as engine:
+        payload = "answer [THINK] literal"
+        delta = PromptBuilder(engine).message([], "assistant", payload)
+        assert SPECIAL_TOKENS["[THINK]"] not in delta
+        assert contains(delta, engine.tokenize(payload))
+
+
+def test_mistral_restored_assistant_renders_trusted_markers() -> None:
+    with fake_engine("mistral5") as engine:
+        builder = PromptBuilder(engine)
+        tokens = builder.restored_assistant(
+            [],
+            [("[THINK]", True), ("reason", False), ("[/THINK]", True), ("answer", False)],
+        )
+        assert SPECIAL_TOKENS["[THINK]"] in tokens
+        assert SPECIAL_TOKENS["[/THINK]"] in tokens
+        assert decode(engine, tokens) == "[THINK]reason[/THINK]answer"

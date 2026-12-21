@@ -61,9 +61,10 @@ def fake_engine(
         name="fake-ds4",
         model_id=model_id,
         family=family,
-        is_deepseek41=False,
-        is_glm_dsa=False,
-        is_qwen4=family == "qwen",
+        is_deepseek41=family == "deepseek41",
+        is_glm_dsa=family == "glm",
+        is_qwen4=family in ("qwen", "hermes"),
+        is_mellum=family == "hermes",
         is_mistral5=family == "mistral5",
     )
     if family == "mistral5":
@@ -1336,6 +1337,8 @@ def _live_save(project: Any, store: Any, *, family: str, model_id: int) -> Any:
         ("qwen", 12, "qwen"),
         ("qwen", 7, None),
         ("deepseek41", 4, None),
+        ("glm", 2, None),
+        ("hermes", 5, None),
     ],
 )
 def test_live_save_selects_v3_only_for_mistral_or_renumbered(

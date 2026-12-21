@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ds4py._native.protocol import EngineInfo
+from ds4py._native.protocol import MISTRAL5_MINI_MODEL_ID
 from ds4py._native.rng import rng_state
 
 
@@ -46,7 +47,15 @@ class SamplingPolicy:
         return cls(
             temperature=1.0 if temperature is None else temperature,
             top_p=(0.95 if info.is_glm_dsa else 1.0) if top_p is None else top_p,
-            min_p=(0.0 if info.is_glm_dsa else 0.05) if min_p is None else min_p,
+            min_p=(
+                (
+                    0.0
+                    if info.is_glm_dsa
+                    else (0.005 if getattr(info, "model_id", None) == MISTRAL5_MINI_MODEL_ID else 0.05)
+                )
+                if min_p is None
+                else min_p
+            ),
             top_k=0 if top_k is None else top_k,
             seed=seed,
             presence_penalty=0.0 if presence_penalty is None else presence_penalty,

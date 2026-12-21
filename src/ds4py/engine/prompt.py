@@ -129,13 +129,10 @@ class PromptBuilder:
         return tokens + self._qwen_close()
 
     def _mistral_assistant(self, prefix: Sequence[int], text: str) -> list[int]:
-        # Native Mistral assistant rendering appends EOS; the caller owns the
-        # single EOS via append_assistant_end, so strip the native one here.
-        tokens = self.engine._render_message(prefix, "assistant", text)
-        eos = self.engine._eos()
-        if tokens and tokens[-1] == eos:
-            tokens = tokens[:-1]
-        return tokens
+        # External assistant text stays plain; the native ds4_chat_append_message
+        # renders trusted markup, but message() is the untrusted external path.
+        # Trusted restored spans render through restored_assistant's per-span flags.
+        return self.engine.tokenize(text)
 
     def _glm_assistant(self, prefix: Sequence[int], text: str) -> list[int]:
         if text.startswith(("<think>", "</think>")):

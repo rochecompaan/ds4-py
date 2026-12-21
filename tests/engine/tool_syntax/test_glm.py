@@ -81,3 +81,13 @@ def test_literal_think_markup_inside_value_does_not_change_think_state() -> None
 def test_make_parser_selects_glm() -> None:
     info = replace(FakeNative()._info, family="glm", is_glm_dsa=True)
     assert isinstance(make_parser(info), Glm)
+
+
+def test_mistral_think_diagnostic_uses_mistral_markers() -> None:
+    info = replace(FakeNative()._info, family="mistral5", is_mistral5=True)
+    parser = make_parser(info)
+    parser.feed(b"[THINK]")
+    snapshot = parser.feed("<｜DSML｜tool_calls>".encode())
+    assert snapshot.state == "ERROR"
+    assert snapshot.error is not None
+    assert "inside [THINK][/THINK]" in snapshot.error
