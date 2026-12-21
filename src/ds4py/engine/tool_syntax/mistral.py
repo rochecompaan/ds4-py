@@ -9,10 +9,17 @@ The parser recognizes ``[TOOL_CALLS]`` only outside thinking, accumulates the
 complete adjacent group as raw bytes, and parses it atomically at end of turn.
 Consuming a complete JSON value keeps delimiters inside string arguments
 (including source code containing another ``[TOOL_CALLS]``) literal.
+
+The JSON body is parsed with ``json.JSONDecoder.raw_decode`` (``strict=True``)
+plus small post-validators for NUL, lone surrogates, nesting depth, and
+top-level duplicate/empty keys; the adjacent-call header and atomicity are kept
+on bytes.
 """
 
+import json
+import re
 from types import MappingProxyType
-from typing import override
+from typing import Never, override
 
 from .base import ToolParser
 from .model import Snapshot, ToolCall
@@ -24,48 +31,35 @@ _MAX_DEPTH = 256
 _GROUP_ERROR = "expected [TOOL_CALLS]name[ARGS] followed by one JSON object"
 _MISSING_EOS = "missing end of turn after tool call"
 
-_QUOTE = ord('"')
-_BACKSLASH = ord("\\")
 _LEFT_BRACKET = ord("[")
-_RIGHT_BRACKET = ord("]")
 _LEFT_BRACE = ord("{")
-_RIGHT_BRACE = ord("}")
-_COLON = ord(":")
-_COMMA = ord(",")
-_MINUS = ord("-")
-_DOT = ord(".")
-_PLUS = ord("+")
-_ZERO = ord("0")
-_NINE = ord("9")
-_LOWERCASE_A = ord("a")
-_LOWERCASE_F = ord("f")
-_UPPERCASE_A = ord("A")
-_UPPERCASE_F = ord("F")
-_LOWERCASE_E = ord("e")
-_UPPERCASE_E = ord("E")
-_LOWERCASE_U = ord("u")
 
-_CONTROL_MAX = 0x1F
-_MAX_CODEPOINT = 0x10FFFF
-_HIGH_SURROGATE_FIRST = 0xD800
-_HIGH_SURROGATE_LAST = 0xDBFF
-_LOW_SURROGATE_FIRST = 0xDC00
-_LOW_SURROGATE_LAST = 0xDFFF
-_REPLACEMENT_CHAR = 0xFFFD
-_UTF8_ONE_BYTE_MAX = 0x7F
-_UTF8_TWO_BYTE_MAX = 0x7FF
-_UTF8_THREE_BYTE_MAX = 0xFFFF
+# A lone surrogate in a decoded string maps to U+FFFD; valid pairs were already
+# combined by the stdlib decoder into their astral code point.
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
 
-_ESCAPES = {
-    ord('"'): ord('"'),
-    ord("\\"): ord("\\"),
-    ord("/"): ord("/"),
-    ord("b"): 0x08,
-    ord("f"): 0x0C,
-    ord("n"): 0x0A,
-    ord("r"): 0x0D,
-    ord("t"): 0x09,
-}
+
+def _reject_constant(value: str) -> Never:
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+class _Pairs(list[tuple[str, object]]):
+    """A JSON object's ordered ``(key, value)`` members, distinct from a JSON array."""
+
+
+def _object_pairs(pairs: list[tuple[str, object]]) -> _Pairs:
+    return _Pairs(pairs)
+
+
+_DECODER = json.JSONDecoder(
+    strict=True,
+    parse_constant=_reject_constant,
+    object_pairs_hook=_object_pairs,
+)
+
+
+class _Rejected(Exception):
+    """Internal: a parsed Mistral argument tree failed post-validation."""
 
 
 def _skip_space(data: bytes, position: int) -> int:
@@ -74,256 +68,38 @@ def _skip_space(data: bytes, position: int) -> int:
     return position
 
 
-def _hex4(data: bytes, position: int) -> int | None:
-    if position + 4 > len(data):
-        return None
-    value = 0
-    for index in range(position, position + 4):
-        byte = data[index]
-        if _ZERO <= byte <= _NINE:
-            digit = byte - _ZERO
-        elif _LOWERCASE_A <= byte <= _LOWERCASE_F:
-            digit = byte - _LOWERCASE_A + 10
-        elif _UPPERCASE_A <= byte <= _UPPERCASE_F:
-            digit = byte - _UPPERCASE_A + 10
-        else:
-            return None
-        value = (value << 4) | digit
+def _sanitize_string(text: str) -> str:
+    if "\x00" in text:
+        raise _Rejected
+    return _SURROGATE.sub("\ufffd", text)
+
+
+def _finalize(value: object, depth: int) -> object:
+    """Convert ``_Pairs`` to dicts and reject NUL/surrogates/deep nesting."""
+    if isinstance(value, _Pairs):
+        if depth >= _MAX_DEPTH:
+            raise _Rejected
+        return {_sanitize_string(key): _finalize(child, depth + 1) for key, child in value}
+    if isinstance(value, list):
+        if depth >= _MAX_DEPTH:
+            raise _Rejected
+        return [_finalize(child, depth + 1) for child in value]
+    if isinstance(value, str):
+        return _sanitize_string(value)
     return value
 
 
-def _utf8_put(out: bytearray, codepoint: int) -> None:
-    if codepoint > _MAX_CODEPOINT or _HIGH_SURROGATE_FIRST <= codepoint <= _LOW_SURROGATE_LAST:
-        codepoint = _REPLACEMENT_CHAR
-    if codepoint <= _UTF8_ONE_BYTE_MAX:
-        out.append(codepoint)
-    elif codepoint <= _UTF8_TWO_BYTE_MAX:
-        out.append(0xC0 | (codepoint >> 6))
-        out.append(0x80 | (codepoint & 0x3F))
-    elif codepoint <= _UTF8_THREE_BYTE_MAX:
-        out.append(0xE0 | (codepoint >> 12))
-        out.append(0x80 | ((codepoint >> 6) & 0x3F))
-        out.append(0x80 | (codepoint & 0x3F))
-    else:
-        out.append(0xF0 | (codepoint >> 18))
-        out.append(0x80 | ((codepoint >> 12) & 0x3F))
-        out.append(0x80 | ((codepoint >> 6) & 0x3F))
-        out.append(0x80 | (codepoint & 0x3F))
-
-
-def _append_escape(  # noqa: PLR0911 - Each escape/error form has one early return.
-    data: bytes,
-    position: int,
-    out: bytearray,
-) -> int | None:
-    """Append the escape at ``position`` (its backslash); return the next position."""
-    if position + 1 >= len(data):
-        return None
-    escape = data[position + 1]
-    if escape != _LOWERCASE_U:
-        mapped = _ESCAPES.get(escape)
-        if mapped is None:
-            return None
-        out.append(mapped)
-        return position + 2
-    codepoint = _hex4(data, position + 2)
-    if codepoint is None:
-        return None
-    position += 6
-    if codepoint == 0:
-        # Neither tool APIs nor request strings can represent embedded NUL.
-        return None
-    if _HIGH_SURROGATE_FIRST <= codepoint <= _HIGH_SURROGATE_LAST and _surrogate_pair_ahead(data, position):
-        low = _hex4(data, position + 2)
-        if low is None:
-            return None
-        if _LOW_SURROGATE_FIRST <= low <= _LOW_SURROGATE_LAST:
-            codepoint = 0x10000 + ((codepoint - _HIGH_SURROGATE_FIRST) << 10) + (low - _LOW_SURROGATE_FIRST)
-            position += 6
-    _utf8_put(out, codepoint)
-    return position
-
-
-def _surrogate_pair_ahead(data: bytes, position: int) -> bool:
-    return position + 1 < len(data) and data[position] == _BACKSLASH and data[position + 1] == _LOWERCASE_U
-
-
-def _json_string(data: bytes, position: int) -> tuple[int, str] | None:
-    """Decode a JSON string at ``position`` (its opening quote), per ds4_json.h."""
-    if position >= len(data) or data[position] != _QUOTE:
-        return None
-    position += 1
-    out = bytearray()
-    while True:
-        if position >= len(data):
-            return None
-        byte = data[position]
-        if byte == _QUOTE:
-            try:
-                return position + 1, out.decode("utf-8")
-            except UnicodeDecodeError:
-                return None
-        if byte <= _CONTROL_MAX:
-            return None
-        if byte != _BACKSLASH:
-            out.append(byte)
-            position += 1
-            continue
-        after = _append_escape(data, position, out)
-        if after is None:
-            return None
-        position = after
-
-
-def _json_number(  # noqa: PLR0912 - Number grammar + the oversized-int guard are one decision tree.
-    data: bytes,
-    position: int,
-) -> tuple[int, object] | None:
-    start = position
-    if position < len(data) and data[position] == _MINUS:
-        position += 1
-    if position < len(data) and data[position] == _ZERO:
-        position += 1
-    elif position < len(data) and _ZERO < data[position] <= _NINE:
-        position += 1
-        while position < len(data) and _ZERO <= data[position] <= _NINE:
-            position += 1
-    else:
-        return None
-    is_float = False
-    if position < len(data) and data[position] == _DOT:
-        is_float = True
-        position += 1
-        if position >= len(data) or not _ZERO <= data[position] <= _NINE:
-            return None
-        while position < len(data) and _ZERO <= data[position] <= _NINE:
-            position += 1
-    if position < len(data) and data[position] in (_LOWERCASE_E, _UPPERCASE_E):
-        is_float = True
-        position += 1
-        if position < len(data) and data[position] in (_PLUS, _MINUS):
-            position += 1
-        if position >= len(data) or not _ZERO <= data[position] <= _NINE:
-            return None
-        while position < len(data) and _ZERO <= data[position] <= _NINE:
-            position += 1
-    text = data[start:position].decode("ascii")
-    try:
-        return position, float(text) if is_float else int(text)
-    except ValueError:
-        # int()/float() can reject out-of-range spellings; treat them as an
-        # invalid number so the group parses to the standard JSON error.
-        return None
-
-
-def _json_object(  # noqa: PLR0911 - Distinct exits for each member boundary/error.
-    data: bytes,
-    position: int,
-    depth: int,
-) -> tuple[int, dict[str, object]] | None:
-    if depth >= _MAX_DEPTH:
-        return None
-    position += 1  # '{'
-    position = _skip_space(data, position)
-    if position < len(data) and data[position] == _RIGHT_BRACE:
-        return position + 1, {}
+def _top_level_args(value: object) -> dict[str, object]:
+    """Build the top-level args object, rejecting duplicate and empty keys."""
+    if not isinstance(value, _Pairs):
+        raise _Rejected
     result: dict[str, object] = {}
-    while True:
-        key_result = _json_string(data, position)
-        if key_result is None:
-            return None
-        position, key = key_result
-        position = _skip_space(data, position)
-        if position >= len(data) or data[position] != _COLON:
-            return None
-        position += 1
-        value_result = _json_value(data, position, depth + 1)
-        if value_result is None:
-            return None
-        position, value = value_result
-        result[key] = value
-        position = _skip_space(data, position)
-        if position < len(data) and data[position] == _RIGHT_BRACE:
-            return position + 1, result
-        if position >= len(data) or data[position] != _COMMA:
-            return None
-        position += 1
-        position = _skip_space(data, position)
-
-
-def _json_array(data: bytes, position: int, depth: int) -> tuple[int, list[object]] | None:
-    if depth >= _MAX_DEPTH:
-        return None
-    position += 1  # '['
-    position = _skip_space(data, position)
-    if position < len(data) and data[position] == _RIGHT_BRACKET:
-        return position + 1, []
-    result: list[object] = []
-    while True:
-        value_result = _json_value(data, position, depth + 1)
-        if value_result is None:
-            return None
-        position, value = value_result
-        result.append(value)
-        position = _skip_space(data, position)
-        if position < len(data) and data[position] == _RIGHT_BRACKET:
-            return position + 1, result
-        if position >= len(data) or data[position] != _COMMA:
-            return None
-        position += 1
-        position = _skip_space(data, position)
-
-
-def _json_value(data: bytes, position: int, depth: int) -> tuple[int, object] | None:  # noqa: PLR0911 - One early return per JSON value kind.
-    position = _skip_space(data, position)
-    if position >= len(data):
-        return None
-    byte = data[position]
-    if byte == _QUOTE:
-        return _json_string(data, position)
-    if byte == _LEFT_BRACE:
-        return _json_object(data, position, depth)
-    if byte == _LEFT_BRACKET:
-        return _json_array(data, position, depth)
-    if data.startswith(b"true", position):
-        return position + 4, True
-    if data.startswith(b"false", position):
-        return position + 5, False
-    if data.startswith(b"null", position):
-        return position + 4, None
-    return _json_number(data, position)
-
-
-def _parse_args(data: bytes, position: int) -> tuple[int, dict[str, object]] | None:  # noqa: PLR0911 - Distinct parse-failure exits.
-    """Parse the top-level object, rejecting duplicate and empty keys."""
-    position += 1  # '{'
-    position = _skip_space(data, position)
-    if position < len(data) and data[position] == _RIGHT_BRACE:
-        return position + 1, {}
-    args: dict[str, object] = {}
-    while True:
-        key_result = _json_string(data, position)
-        if key_result is None:
-            return None
-        position, key = key_result
-        position = _skip_space(data, position)
-        if not key or key in args:
-            return None
-        if position >= len(data) or data[position] != _COLON:
-            return None
-        position += 1
-        value_result = _json_value(data, position, 0)
-        if value_result is None:
-            return None
-        position, value = value_result
-        args[key] = value
-        position = _skip_space(data, position)
-        if position < len(data) and data[position] == _RIGHT_BRACE:
-            return position + 1, args
-        if position >= len(data) or data[position] != _COMMA:
-            return None
-        position += 1
-        position = _skip_space(data, position)
+    for raw_key, child in value:
+        key = _sanitize_string(raw_key)
+        if not key or key in result:
+            raise _Rejected
+        result[key] = _finalize(child, 0)
+    return result
 
 
 def _parse_call(  # noqa: PLR0911 - One return per header/decoding failure form.
@@ -351,10 +127,16 @@ def _parse_call(  # noqa: PLR0911 - One return per header/decoding failure form.
         name = data[name_start:name_end].decode("utf-8")
     except UnicodeDecodeError:
         return None
-    parsed = _parse_args(data, position)
-    if parsed is None:
+    try:
+        text = data[position:].decode("utf-8")
+        value, consumed = _DECODER.raw_decode(text)
+    except ValueError, RecursionError:
         return None
-    end, args = parsed
+    try:
+        args = _top_level_args(value)
+    except _Rejected:
+        return None
+    end = position + len(text[:consumed].encode("utf-8"))
     try:
         raw = data[call_start:end].decode("utf-8")
     except UnicodeDecodeError:
