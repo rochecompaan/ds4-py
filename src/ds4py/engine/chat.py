@@ -74,13 +74,13 @@ def append_message(
     with history.edit():
         retire_paused(session)
         builder = PromptBuilder(session.engine)
-        if any(isinstance(part, VisionImage) for part in parts):
-            text_parts, imgs = parts_of(parts)
+        text_parts, imgs = parts_of(parts)
+        if imgs:
             tokens, spans = builder.multimodal_message(history.transcript.tokens, role, text_parts, imgs)
             segment = history.append_segment(tokens, role, meta)
             history.append_vision_spans(spans)
             return segment
-        tokens = builder.message(history.transcript.tokens, role, cast("str", text))
+        tokens = builder.message(history.transcript.tokens, role, text_parts[0])
         return history.append_segment(tokens, role, meta)
 
 
@@ -95,8 +95,8 @@ def append_user(
     with history.edit():
         retire_paused(session)
         builder = PromptBuilder(session.engine)
-        if any(isinstance(part, VisionImage) for part in parts):
-            text_parts, imgs = parts_of(parts)
+        text_parts, imgs = parts_of(parts)
+        if imgs:
             tokens, spans = builder.multimodal_message(history.transcript.tokens, "user", text_parts, imgs)
             segment = cast("Segment", _append(session, tokens, "user"))
             history.append_vision_spans(spans)
@@ -105,7 +105,7 @@ def append_user(
             "Segment",
             _append(
                 session,
-                builder.message(history.transcript.tokens, "user", cast("str", text)),
+                builder.message(history.transcript.tokens, "user", text_parts[0]),
                 "user",
             ),
         )

@@ -645,6 +645,7 @@ class Session:
                 vision_spans=tuple(
                     span for span in self._history.vision_spans if span.token_start + span.token_count <= bottom
                 ),
+                restore_vision_spans=self._history.vision_spans,
             )
             for _ in self._job_events(job):
                 pass

@@ -85,10 +85,16 @@ class SummaryResult:
 
 @dataclass(frozen=True)
 class SummaryJob:
-    """An already-rendered caller prefix plus private summary suffix."""
+    """An already-rendered caller prefix plus private summary suffix.
+
+    ``vision_spans`` are the images within the summarized prefix (used for the
+    summary sync); ``restore_vision_spans`` are the full session images used to
+    rebuild the prior multimodal state afterward.
+    """
 
     tokens: tuple[int, ...]
     vision_spans: tuple[VisionSpan, ...] = ()
+    restore_vision_spans: tuple[VisionSpan, ...] = ()
     result: Future[SummaryResult] = field(default_factory=Future)
 
 
@@ -202,12 +208,12 @@ def summarize(  # noqa: PLR0913 - Summary execution needs native handles and wor
         raise EngineError("not enough context left to request compaction summary")
     limit = min(room, summary_budget(session.ctx()))
     prior = session.tokens()
-    has_vision = bool(job.vision_spans)
-    # Image sessions never borrow the image-unaware native snapshot; they replay
-    # the full multimodal prefix instead.
+    # An image-conditioned session never borrows the image-unaware native
+    # snapshot, even when the summarized prefix itself has no images.
+    has_vision = bool(job.restore_vision_spans)
     snapshot = None if has_vision else (session.save_snapshot() if session.checkpoint_valid() else None)
     try:
-        if has_vision:
+        if job.vision_spans:
             session.set_vision_spans(job.vision_spans)
             status = session.sync_multimodal(job.tokens, cancel=cancelled)
         else:
@@ -224,7 +230,7 @@ def summarize(  # noqa: PLR0913 - Summary execution needs native handles and wor
                 prior,
                 valid=False,
                 poison=poison,
-                vision_spans=job.vision_spans if has_vision else (),
+                vision_spans=job.restore_vision_spans,
             )
         else:
             try:
