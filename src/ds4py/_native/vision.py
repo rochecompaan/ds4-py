@@ -96,7 +96,7 @@ def encode_memory(engine: NativeEngine, data: bytes) -> NativeVisionEmbedding:
         error,
         len(error),
     )
-    if status:
+    if not status:
         raise VisionUnsupported(error.value.decode(errors="replace"))
     if not out.data or out.token_count == 0:
         # A non-finite or empty encoder result commits no transcript state.
@@ -118,7 +118,7 @@ def encode_file(engine: NativeEngine, path: str) -> NativeVisionEmbedding:
         error,
         len(error),
     )
-    if status:
+    if not status:
         raise VisionUnsupported(error.value.decode(errors="replace"))
     if not out.data or out.token_count == 0:
         engine._lib.fn("ds4_vision_embedding_free")(C.byref(out))
