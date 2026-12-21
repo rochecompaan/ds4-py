@@ -356,9 +356,9 @@ class SessionHistory:
             return
         sync_system_prefix(self._session, tokens)
         # An image-conditioned transcript cannot hold a native snapshot
-        # checkpoint; skip the internal system-prefix checkpoint instead of
-        # failing chat start (native image state is rebuilt on replay).
-        if not self._transcript.vision_spans:
+        # checkpoint. Skip it whenever Python spans or stale native image state
+        # exist, instead of failing chat start (image state is rebuilt on replay).
+        if not self._transcript.vision_spans and not self._session._native_has_vision_state():
             self._checkpoint_native(SYSTEM)
 
     def _set_chat(self) -> None:
