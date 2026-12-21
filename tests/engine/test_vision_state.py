@@ -90,6 +90,15 @@ def test_append_message_chat_parts() -> None:
         assert len(session.vision_spans) == 1
 
 
+def test_append_message_plain_string_parts() -> None:
+    with vision_engine() as engine:
+        session = engine.session()
+        # A str-only ChatPart sequence joins into one plain-payload message.
+        session.append_message("user", ["hello ", "world"])
+        assert session.vision_spans == ()
+        assert session.transcript.tokens
+
+
 def test_rewind_and_append_suffix_drop_spans() -> None:
     with vision_engine() as engine:
         session = engine.session()
@@ -137,6 +146,8 @@ def test_summary_with_images_before_and_after() -> None:
         result = session.prepare_summary(2)
         assert result.summary == "a"
         assert len(session.vision_spans) == 1
+        # The summary restored the session's image state, not a text-only prefix.
+        assert session._worker.call(lambda e, s: cast("FakeSession", s).has_vision_state()).result()
 
 
 def test_replacement_propagates_spans() -> None:
