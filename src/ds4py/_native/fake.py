@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 from ds4py.errors import EmptyPromptError, EngineError, MissingBinding, VisionUnsupported
 
-from . import fake_chat, structs
+from . import fake_chat, structs, vision
 from .bindings import all_bindings
 from .protocol import (
     MISTRAL5_MINI_MODEL_ID,
@@ -331,7 +331,7 @@ class FakeEngine(_Handle):
 
     def has_vision_encoder(self) -> bool:
         self._check()
-        return self._info.has_vision
+        return self._info.has_vision and not any(name in self._native.absent for name in vision.REQUIRED_VISION_SYMBOLS)
 
     def eos(self) -> int:
         self._check()
