@@ -399,6 +399,13 @@ class NativeEngine(_Handle):
             return vision.encode_memory(self, data)
         return vision.encode_file(self, os.fsdecode(data))
 
+    def has_vision_encoder(self) -> bool:
+        """True when the engine reports vision and exposes the encode symbol."""
+        self._assert_thread()
+        if not self.raw:
+            raise EngineError("native handle is closed")
+        return self._info.has_vision and self._lib.has("ds4_engine_vision_encode_memory")
+
     def eos(self) -> int:
         return int_result(self._call("ds4_token_eos"))
 
@@ -613,6 +620,27 @@ class NativeSession(_Handle):
             native.embedding = self._vision_pool[match].embedding
             rebuilt.append(native)
         self._vision_spans = rebuilt
+
+    def prune_vision_pool(self) -> None:
+        """Free pool embeddings no longer referenced by the active span set.
+
+        Call only after a successful commit, once rollback is impossible; the
+        pool keeps dropped data through ``set_vision_spans`` so a failed
+        replacement can still restore the original span set.
+        """
+        self._assert_thread()
+
+        def address(span: structs.VisionSpan) -> int | None:
+            return C.cast(span.embedding.data, C.c_void_p).value
+
+        active = {address(span) for span in self._vision_spans}
+        kept: list[structs.VisionSpan] = []
+        freed: list[structs.VisionSpan] = []
+        for span in self._vision_pool:
+            (kept if address(span) in active else freed).append(span)
+        self._vision_pool = kept
+        for span in freed:
+            self._lib.fn("ds4_vision_embedding_free")(C.byref(span.embedding))
 
     def clear_vision_spans(self) -> None:
         """Free every retained embedding exactly once."""

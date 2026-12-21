@@ -383,6 +383,9 @@ class EngineWorker:
         if has_vision:
             session.set_vision_spans(vision_spans)
             status = session.sync_multimodal(tokens, cancel=self.cancel_event.is_set, progress=progress)
+            if status == SyncStatus.DONE:
+                # Commit succeeded; dropped pool entries are no longer rollbackable.
+                session.prune_vision_pool()
         else:
             status = session.sync(tokens, cancel=self.cancel_event.is_set, progress=progress)
         if status == SyncStatus.INTERRUPTED:

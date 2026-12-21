@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from concurrent.futures import Future
     from contextlib import AbstractContextManager
 
-    from .vision import ChatPart, VisionImage, VisionSpan
+    from .vision import ChatPart, VisionSpan
 from uuid import uuid4
 
 from ds4py._native.api import LibNative
@@ -20,18 +20,16 @@ from ds4py._native.loader import load_library
 from ds4py._native.protocol import (
     THINK_LEVEL_BASE,
     EngineConfig,
-    EngineHandle,
     EngineInfo,
     Native,
     SamplingOptionsInput,
-    SessionHandle,
     ThinkMode,
 )
 from ds4py.errors import CheckpointError, EngineError, VisionUnsupported
 from ds4py.store import SessionStore
 
 from . import chat as chat_ops
-from . import session_operations
+from . import session_operations, vision
 from .compaction import SummaryJob, SummaryResult, summary_suffix
 from .decode import DecodeStep, GenerateJob
 from .events import (
@@ -245,29 +243,6 @@ class Engine:
 
     def _render_message(self, prefix: Sequence[int], role: str, content: str) -> list[int]:
         return self._worker.call(lambda e, s: e.render_message(prefix, role, content)).result()
-
-    def _append_multimodal(
-        self,
-        prefix: Sequence[int],
-        role: str,
-        text_parts: Sequence[str],
-        images: Sequence[VisionImage],
-    ) -> tuple[list[int], tuple[VisionSpan, ...]]:
-        """Encode and append one multimodal message on the worker thread."""
-        datas = [image.data for image in images]
-
-        def fn(e: EngineHandle, s: SessionHandle) -> tuple[list[int], tuple[VisionSpan, ...]]:
-            embeddings = []
-            try:
-                for data in datas:
-                    embeddings.append(e.encode_vision(data))
-                return s.append_multimodal(role, text_parts, embeddings, prefix)
-            except BaseException:
-                for embedding in embeddings:
-                    embedding.close()
-                raise
-
-        return self._worker.call(fn).result()
 
     def _assistant_prefix(self, prefix: Sequence[int], mode: int) -> list[int]:
         return self._worker.call(lambda e, s: e.assistant_prefix(prefix, mode)).result()
@@ -888,16 +863,12 @@ class Session:
         with self._history.edit():
             self._system_prefix_store = store
 
-    def _native_has_vision_state(self) -> bool:
-        """Return the native session's image-state flag on the owning worker."""
-        return self._worker.call(lambda e, s: s.has_vision_state()).result()
-
     def file_payloads_supported(self) -> bool:
         """Return the native file-payload policy on the owning worker."""
         self._history.require_open()
-        if self._history.vision_spans:
+        if vision.image_conditioned(self):
             return False
-        return self._worker.call(lambda e, s: (not s.has_vision_state()) and s.file_payloads_supported()).result()
+        return self._worker.call(lambda e, s: s.file_payloads_supported()).result()
 
     def _save_payload_events(
         self,

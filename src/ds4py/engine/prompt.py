@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 from ds4py.errors import EngineError
 
+from . import vision
 from .tool_prompt import ToolDefinition, ToolPromptGenerator
 from .tool_syntax.text import escape_tool_text
 
@@ -205,7 +206,7 @@ class PromptBuilder:
         images: Sequence[VisionImage],
     ) -> tuple[list[int], tuple[VisionSpan, ...]]:
         """Append one ordered text/image message; returns the delta and spans."""
-        return self.engine._append_multimodal(prefix, role, text_parts, images)
+        return vision.append_multimodal(self.engine, prefix, role, text_parts, images)
 
     def _hermes_tool_results(self, results: Iterable[str]) -> list[int]:
         tokens = self._qwen_open("user")

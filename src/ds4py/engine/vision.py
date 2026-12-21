@@ -1,16 +1,24 @@
-"""Public image parts and immutable vision-span snapshots.
+"""Public image parts, immutable vision-span snapshots, and session guards.
 
 ``VisionImage`` is the ordered image payload accepted by multimodal append;
 ``ChatPart`` is one text or image part of a message. ``VisionSpan`` snapshots
 carry the native identity of one session-owned image without the raw embedding
-data pointer, which the native session retains for its own lifetime.
+data pointer, which the native session retains for its own lifetime. The
+session-level helpers own the single image-state predicate used by the facade,
+history, and summary paths.
 """
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ds4py.errors import VisionUnsupported
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
+
+    from ds4py._native.protocol import EngineHandle, SessionHandle
+
+    from .session import Engine, Session
 
 type ChatPart = str | VisionImage
 
@@ -89,3 +97,47 @@ def parts_of(parts: Sequence[ChatPart]) -> tuple[tuple[str, ...], tuple[VisionIm
         else:
             raise TypeError(f"chat parts must be str or VisionImage, not {type(part).__name__}")
     return tuple(text_parts), tuple(images)
+
+
+def image_conditioned(session: Session) -> bool:
+    """True while the transcript has image spans or native image state remains.
+
+    The Python span list is eager (set on append) while the native flag is lazy
+    (set on sync); the union is the single predicate every guard uses so a
+    truncate that drops Python spans cannot re-enable KV/checkpoint reuse while
+    native image state lingers.
+    """
+    if session.history.vision_spans:
+        return True
+    return session._worker.call(lambda e, s: s.has_vision_state()).result()
+
+
+def require_vision_encoder(session: Session) -> None:
+    """Reject images before chat initialization when encoding is unavailable."""
+    if session._worker.call(lambda e, s: e.has_vision_encoder()).result():
+        return
+    raise VisionUnsupported("image input requires M5 vision support")
+
+
+def append_multimodal(
+    engine: Engine,
+    prefix: Sequence[int],
+    role: str,
+    text_parts: Sequence[str],
+    images: Sequence[VisionImage],
+) -> tuple[list[int], tuple[VisionSpan, ...]]:
+    """Encode and append one multimodal message on the worker thread."""
+    datas = [image.data for image in images]
+
+    def fn(e: EngineHandle, s: SessionHandle) -> tuple[list[int], tuple[VisionSpan, ...]]:
+        embeddings = []
+        try:
+            for data in datas:
+                embeddings.append(e.encode_vision(data))
+            return s.append_multimodal(role, text_parts, embeddings, prefix)
+        except BaseException:
+            for embedding in embeddings:
+                embedding.close()
+            raise
+
+    return engine._worker.call(fn).result()
