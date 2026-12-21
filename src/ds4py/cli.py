@@ -7,6 +7,7 @@ from pathlib import Path
 from ds4py._native.loader import default_lib_dir
 from ds4py.abi.build import build_library, default_backend
 from ds4py.abi.check import check_library, check_live, format_report
+from ds4py.cli_memory import add_memory_options
 from ds4py.errors import Ds4pyError
 
 
@@ -20,15 +21,24 @@ def _add_raw_sampling_options(raw: argparse.ArgumentParser) -> None:
     raw.add_argument("--seed", type=int)
 
 
-def _add_memory_options(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--vision", dest="vision_path", type=Path)
-    parser.add_argument("--prefill-chunk", type=int, default=0)
-    parser.add_argument("--ssd-streaming", action="store_true")
-    parser.add_argument("--ssd-streaming-cold", action="store_true")
-    parser.add_argument("--ssd-streaming-cache-experts", dest="ssd_cache_experts", type=int, default=0)
-    parser.add_argument("--ssd-streaming-cache-bytes", dest="ssd_cache_bytes", type=int, default=0)
-    parser.add_argument("--ssd-streaming-full-layers", dest="ssd_full_layers", type=int)
-    parser.add_argument("--ssd-streaming-preload-experts", dest="ssd_preload_experts", type=int, default=0)
+def _configure_raw(raw: argparse.ArgumentParser) -> None:
+    """Add the raw subcommand's prompt, sampling, and engine options."""
+    prompts = raw.add_mutually_exclusive_group(required=True)
+    prompts.add_argument("prompt", nargs="?")
+    prompts.add_argument("-p", dest="prompt_text")
+    prompts.add_argument("--prompt-file", type=Path)
+    raw.add_argument("-m", dest="model", default="ds4flash.gguf")
+    raw.add_argument("-c", dest="ctx", type=int, default=100_000)
+    raw.add_argument("-n", dest="tokens", type=int, default=50_000)
+    _add_raw_sampling_options(raw)
+    add_memory_options(raw)
+    backends = raw.add_mutually_exclusive_group()
+    backends.add_argument("--backend")
+    for backend in ("cpu", "metal", "cuda"):
+        backends.add_argument(f"--{backend}", dest="backend", action="store_const", const=backend)
+    raw.add_argument("-t", dest="threads", type=int, default=0)
+    raw.add_argument("--trace", type=Path)
+    raw.add_argument("--lib", type=Path)
 
 
 def _core_main(argv: list[str]) -> int:
@@ -45,22 +55,7 @@ def _core_main(argv: list[str]) -> int:
     check.add_argument("--model", type=Path)
     check.add_argument("--ctx", type=int, default=4096)
     raw = commands.add_parser("raw", help="generate from an untemplated prompt")
-    prompts = raw.add_mutually_exclusive_group(required=True)
-    prompts.add_argument("prompt", nargs="?")
-    prompts.add_argument("-p", dest="prompt_text")
-    prompts.add_argument("--prompt-file", type=Path)
-    raw.add_argument("-m", dest="model", default="ds4flash.gguf")
-    raw.add_argument("-c", dest="ctx", type=int, default=100_000)
-    raw.add_argument("-n", dest="tokens", type=int, default=50_000)
-    _add_raw_sampling_options(raw)
-    _add_memory_options(raw)
-    backends = raw.add_mutually_exclusive_group()
-    backends.add_argument("--backend")
-    for backend in ("cpu", "metal", "cuda"):
-        backends.add_argument(f"--{backend}", dest="backend", action="store_const", const=backend)
-    raw.add_argument("-t", dest="threads", type=int, default=0)
-    raw.add_argument("--trace", type=Path)
-    raw.add_argument("--lib", type=Path)
+    _configure_raw(raw)
     args = parser.parse_args(argv)
     if args.command == "raw":
         from ds4py.raw import command
