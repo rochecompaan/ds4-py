@@ -139,9 +139,9 @@ class LLMCompaction(ContextStrategy):
                 ),
                 metadata={DS4_KEY: key},
             )
-            prefix = TranscriptReplacement(session.transcript.tokens, session.transcript.segments).slice(
-                0, tail.system_end_tokens
-            )
+            prefix = TranscriptReplacement(
+                session.transcript.tokens, session.transcript.segments, session.transcript.vision_spans
+            ).slice(0, tail.system_end_tokens)
             rendered = self.binder.render_request(request, prefix=prefix)
             replacement = TranscriptReplacement.concat(rendered, tail.retained)
             await commit_compaction(

@@ -209,11 +209,12 @@ def summarize(  # noqa: PLR0913 - Summary execution needs native handles and wor
     limit = min(room, summary_budget(session.ctx()))
     prior = session.tokens()
     # An image-conditioned session never borrows the image-unaware native
-    # snapshot, even when the summarized prefix itself has no images.
-    has_vision = bool(job.restore_vision_spans)
+    # snapshot and never uses the text-only sync, even when the summarized
+    # prefix itself has no images (bottom before the first image).
+    has_vision = bool(job.restore_vision_spans) or session.has_vision_state()
     snapshot = None if has_vision else (session.save_snapshot() if session.checkpoint_valid() else None)
     try:
-        if job.vision_spans:
+        if has_vision:
             session.set_vision_spans(job.vision_spans)
             status = session.sync_multimodal(job.tokens, cancel=cancelled)
         else:
