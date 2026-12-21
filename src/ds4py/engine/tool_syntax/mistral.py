@@ -175,7 +175,10 @@ def _json_string(data: bytes, position: int) -> tuple[int, str] | None:
         position = after
 
 
-def _json_number(data: bytes, position: int) -> tuple[int, object] | None:
+def _json_number(  # noqa: PLR0912 - Number grammar + the oversized-int guard are one decision tree.
+    data: bytes,
+    position: int,
+) -> tuple[int, object] | None:
     start = position
     if position < len(data) and data[position] == _MINUS:
         position += 1
@@ -205,7 +208,12 @@ def _json_number(data: bytes, position: int) -> tuple[int, object] | None:
         while position < len(data) and _ZERO <= data[position] <= _NINE:
             position += 1
     text = data[start:position].decode("ascii")
-    return position, float(text) if is_float else int(text)
+    try:
+        return position, float(text) if is_float else int(text)
+    except ValueError:
+        # int()/float() can reject out-of-range spellings; treat them as an
+        # invalid number so the group parses to the standard JSON error.
+        return None
 
 
 def _json_object(  # noqa: PLR0911 - Distinct exits for each member boundary/error.
