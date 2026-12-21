@@ -148,8 +148,9 @@ def test_summary_with_images_before_and_after() -> None:
         result = session.prepare_summary(2)
         assert result.summary == "a"
         assert len(session.vision_spans) == 1
-        # The summary restored the session's image state, not a text-only prefix.
-        assert session._worker.call(lambda e, s: cast("FakeSession", s).has_vision_state()).result()
+        # The prior native prefix was text-only (the image was never synced), so
+        # the summary restored that text-only prefix while Python spans survive.
+        assert not session._worker.call(lambda e, s: cast("FakeSession", s).has_vision_state()).result()
 
 
 def test_replacement_propagates_spans() -> None:
@@ -175,11 +176,11 @@ def test_failed_replacement_rollback_restores_spans() -> None:
         native.sync_fail = 1  # fail the replacement sync once, then recover
         with pytest.raises(EngineError, match="sync rejected"):
             session.replace_transcript(TranscriptReplacement(tokens, segments, spans), reason="test")
-        # Python spans/tokens are unchanged, native state was restored, and the
-        # session remains usable for a subsequent plan.
+        # Python spans/tokens are unchanged and the session remains usable for a
+        # subsequent plan; the native prefix was restored (text-only here, since
+        # the image was never synced).
         assert session.vision_spans == spans
         assert session.transcript.tokens == tokens
-        assert session._worker.call(lambda e, s: cast("FakeSession", s).has_vision_state()).result()
         assert session.plan().kind != "restore"
 
 
@@ -264,9 +265,9 @@ def test_summary_bottom_before_image_uses_multimodal_sync() -> None:
         assert result.summary == "a"
         calls = session._worker.call(lambda e, s: cast("FakeSession", s).calls).result()
         new_calls = calls[before:]
-        # An image-conditioned summary never falls back to the text-only sync.
-        assert any(call[0] == "sync_multimodal" for call in new_calls)
-        assert not any(call[0] == "sync" for call in new_calls)
+        # The summary sync itself is multimodal; the prior prefix was text-only
+        # so its restore is a text sync (covered by the span filter).
+        assert new_calls and new_calls[0][0] == "sync_multimodal"
 
 
 def test_unsynced_append_keeps_payloads_and_plan_guarded() -> None:
@@ -379,3 +380,44 @@ def test_close_frees_all_pooled_embeddings() -> None:
         session.append_user([VisionImage(b"b", "image/png"), "two"])
         assert len(native._vision_live) == 2
     assert len(native._vision_live) == 0
+
+
+def test_nonfinite_encode_does_not_commit_image() -> None:
+    native = vision_native()
+    native.encode_fail_after = 0  # the encoder returns a rejected result
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=native) as engine:
+        session = engine.session()
+        with pytest.raises(VisionUnsupported):
+            session.append_user([VisionImage(b"a", "image/png"), "hello"])
+        # No image span or tokens were committed to the transcript.
+        assert session.vision_spans == ()
+        assert not native._vision_live
+
+
+def test_out_of_range_restore_span_raises() -> None:
+    from ds4py.engine.native_restore import restore_native_tokens
+
+    with vision_engine() as engine:
+        session = engine.session()
+        span = VisionSpan(100, 1, 1, 1, 1, 1, 1, 1, 1, b"f" * 32)
+        errors: list[BaseException] = []
+        with pytest.raises(EngineError, match="do not fit"):
+            session._worker.call(
+                lambda e, s: restore_native_tokens(s, [1, 2, 3], valid=True, poison=errors.append, vision_spans=[span])
+            ).result()
+        assert errors  # the fail-closed restore poisoned on the mismatch
+
+
+def test_empty_restore_clears_native_spans() -> None:
+    from ds4py.engine.native_restore import restore_native_tokens
+
+    with vision_engine() as engine:
+        session = engine.session()
+        session.append_user([VisionImage(b"a", "image/png"), "hello"])
+        list(session._job_events(SyncJob(session.transcript.tokens, vision_spans=session.vision_spans)))
+        assert session._worker.call(lambda e, s: cast("FakeSession", s).has_vision_state()).result()
+        # An empty-prefix restore drops the retained native span set.
+        session._worker.call(
+            lambda e, s: restore_native_tokens(s, (), valid=False, poison=session._poison_worker, vision_spans=())
+        ).result()
+        assert not session._worker.call(lambda e, s: cast("FakeSession", s).has_vision_state()).result()

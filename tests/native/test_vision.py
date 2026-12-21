@@ -66,6 +66,16 @@ def test_encode_empty_result_raises_without_leaking(stub_engine: Any) -> None:
     assert handle.stub_vision_live() == 0
 
 
+@pytest.mark.parametrize(("mode", "label"), [(1, "nan"), (2, "inf")])
+def test_encode_nonfinite_rejected_and_freed(stub_engine: Any, mode: int, label: str) -> None:
+    engine, handle = stub_engine
+    handle.stub_nonfinite_encode(mode)
+    with pytest.raises(VisionUnsupported, match="non-finite"):
+        engine.encode_vision(b"image")
+    # The native buffer was allocated then freed exactly once.
+    assert handle.stub_vision_live() == 0
+
+
 def test_append_transfers_ownership_then_session_frees(stub_engine: Any) -> None:
     engine, handle = stub_engine
     session = engine.create_session(64)
