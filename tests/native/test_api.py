@@ -18,6 +18,7 @@ from ds4py._native.api import (
     engine_lock_path,
     engine_options,
     lock_path,
+    validate_engine_config,
 )
 from ds4py._native.loader import load_library
 from ds4py._native.modelcheck import NATIVE_REFUSED, PYTHON_ERROR, exit_error
@@ -166,6 +167,192 @@ def test_engine_options_mtp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 def test_engine_options_mtp_draft_tokens(draft_tokens: int) -> None:
     config = EngineConfig(Path("/model.gguf"), mtp_draft_tokens=draft_tokens)
     assert engine_options(config, profile="ds4-v2-qwen4").mtp_draft_tokens == draft_tokens
+
+
+def test_engine_options_forwards_memory_and_ssd_fields(tmp_path: Path) -> None:
+    config = EngineConfig(
+        Path("/m.gguf"),
+        backend="metal",
+        vision_path=tmp_path / "vision.gguf",
+        prefill_chunk=2048,
+        ssd_streaming=True,
+        ssd_streaming_cold=True,
+        ssd_cache_experts=4,
+        ssd_cache_bytes=1 << 30,
+        ssd_full_layers=12,
+        ssd_preload_experts=6,
+    )
+    o = engine_options(config, profile="ds4-v2-qwen4")
+    assert o.vision_path == os.fsencode(tmp_path / "vision.gguf")
+    assert o.prefill_chunk == 2048
+    assert o.ssd_streaming is True
+    assert o.ssd_streaming_cold is True
+    assert o.ssd_streaming_cache_experts == 4
+    assert o.ssd_streaming_cache_bytes == 1 << 30
+    assert o.ssd_streaming_full_layers == 12
+    assert o.ssd_streaming_full_layers_set is True
+    assert o.ssd_streaming_preload_experts == 6
+
+
+def test_engine_options_ssd_full_layers_none_versus_zero() -> None:
+    o = engine_options(EngineConfig(Path("/m.gguf")), profile="ds4-v2-qwen4")
+    assert o.ssd_streaming_full_layers == 0
+    assert o.ssd_streaming_full_layers_set is False
+    o = engine_options(
+        EngineConfig(Path("/m.gguf"), backend="metal", ssd_streaming=True, ssd_full_layers=0),
+        profile="ds4-v2-qwen4",
+    )
+    assert o.ssd_streaming_full_layers == 0
+    assert o.ssd_streaming_full_layers_set is True
+
+
+def test_engine_options_explicit_zeros_survive() -> None:
+    o = engine_options(
+        EngineConfig(
+            Path("/m.gguf"),
+            backend="metal",
+            ssd_streaming=True,
+            prefill_chunk=0,
+            ssd_cache_experts=0,
+            ssd_cache_bytes=0,
+            ssd_preload_experts=0,
+        ),
+        profile="ds4-v2-qwen4",
+    )
+    assert o.prefill_chunk == 0
+    assert o.ssd_streaming_cache_experts == 0
+    assert o.ssd_streaming_cache_bytes == 0
+    assert o.ssd_streaming_preload_experts == 0
+
+
+def test_engine_options_defaults_for_new_fields() -> None:
+    o = engine_options(EngineConfig(Path("/m.gguf")), profile="ds4-v2-qwen4")
+    assert o.vision_path is None
+    assert o.prefill_chunk == 0
+    assert o.ssd_streaming is False
+    assert o.ssd_streaming_cold is False
+    assert o.ssd_streaming_cache_experts == 0
+    assert o.ssd_streaming_cache_bytes == 0
+    assert o.ssd_streaming_full_layers == 0
+    assert o.ssd_streaming_full_layers_set is False
+    assert o.ssd_streaming_preload_experts == 0
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("prefill_chunk", -1),
+        ("ssd_cache_experts", -1),
+        ("ssd_cache_bytes", -1),
+        ("ssd_preload_experts", -1),
+        ("prefill_chunk", 1 << 32),
+        ("ssd_cache_experts", 1 << 32),
+        ("ssd_full_layers", 1 << 32),
+        ("ssd_preload_experts", 1 << 32),
+    ],
+)
+def test_validate_engine_config_rejects_out_of_range(field: str, value: int) -> None:
+    overrides: dict[str, Any] = {field: value}
+    with pytest.raises(ValueError, match=field):
+        validate_engine_config(EngineConfig(Path("/m"), **overrides))
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"ssd_streaming_cold": True},
+        {"ssd_cache_experts": 4},
+        {"ssd_cache_bytes": 1024},
+        {"ssd_full_layers": 0},
+        {"ssd_full_layers": 4},
+        {"ssd_preload_experts": 2},
+    ],
+)
+def test_validate_engine_config_rejects_ssd_options_without_streaming(overrides: dict[str, Any]) -> None:
+    with pytest.raises(ValueError, match="ssd-streaming"):
+        validate_engine_config(EngineConfig(Path("/m"), **overrides))
+
+
+def test_validate_engine_config_rejects_ssd_streaming_on_cpu() -> None:
+    with pytest.raises(ValueError, match="ssd-streaming"):
+        validate_engine_config(EngineConfig(Path("/m"), backend="cpu", ssd_streaming=True))
+
+
+def test_validate_engine_config_accepts_defaults_and_metal_streaming() -> None:
+    validate_engine_config(EngineConfig(Path("/m")))
+    validate_engine_config(
+        EngineConfig(
+            Path("/m"),
+            backend="metal",
+            ssd_streaming=True,
+            ssd_streaming_cold=True,
+            ssd_cache_experts=4,
+            ssd_cache_bytes=1 << 30,
+            ssd_full_layers=0,
+            ssd_preload_experts=6,
+        )
+    )
+
+
+def test_modelcheck_plain_round_trips_memory_and_ssd_fields(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ds4py._native import modelcheck
+
+    monkeypatch.chdir(tmp_path)
+    config = EngineConfig(
+        Path("m.gguf"),
+        ctx=4096,
+        backend="metal",
+        threads=3,
+        mtp_path=Path("drafter.gguf"),
+        mtp_draft_tokens=5,
+        mtp=True,
+        vision_path=Path("vision.gguf"),
+        prefill_chunk=2048,
+        ssd_streaming=True,
+        ssd_streaming_cold=True,
+        ssd_cache_experts=4,
+        ssd_cache_bytes=1 << 30,
+        ssd_full_layers=12,
+        ssd_preload_experts=6,
+    )
+    assert modelcheck._config_from_plain(modelcheck._plain(config)) == config
+
+
+def test_modelcheck_config_from_plain_rejects_non_int_ssd_full_layers() -> None:
+    from ds4py._native import modelcheck
+
+    payload = json.loads(modelcheck._plain(EngineConfig(Path("/m"))))
+    payload["ssd_full_layers"] = "12"
+    with pytest.raises(TypeError, match="ssd_full_layers"):
+        modelcheck._config_from_plain(json.dumps(payload))
+
+
+def test_invalid_ssd_config_fails_before_parent_open(
+    stub_engine: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from ds4py._native import api
+
+    engine, _ = stub_engine
+    engine._lib.manifest = SimpleNamespace(
+        abi_profile="ds4-v2-qwen4",
+        backend="cpu",
+        live_checks={},
+        source_commit="test",
+        library_sha256="0" * 64,
+        metal_sources={},
+    )
+    inspected = []
+    monkeypatch.setattr(
+        api, "inspect_model", lambda *args: inspected.append(args) or ModelInspection(is_mistral5=False)
+    )
+    opened = []
+    monkeypatch.setitem(engine._lib._functions, "ds4_engine_open", lambda *a: opened.append(a))
+    native = LibNative(engine._lib)
+    with pytest.raises(ValueError, match="ssd-streaming"):
+        native.open_engine(EngineConfig(tmp_path / "model", backend="cpu", ssd_streaming=True))
+    assert inspected == []
+    assert opened == []
+    InstanceLock.acquire(tmp_path / "native.lock").close()
 
 
 def test_native_eval_speculative_uses_exact_native_contract(stub_engine: Any) -> None:

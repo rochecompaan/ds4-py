@@ -148,6 +148,14 @@ def command(args: argparse.Namespace) -> int:
         threads=args.threads,
         lib=args.lib,
         mtp=args.embedded_mtp,
+        vision_path=args.vision_path,
+        prefill_chunk=args.prefill_chunk,
+        ssd_streaming=args.ssd_streaming,
+        ssd_streaming_cold=args.ssd_streaming_cold,
+        ssd_cache_experts=args.ssd_cache_experts,
+        ssd_cache_bytes=args.ssd_cache_bytes,
+        ssd_full_layers=args.ssd_full_layers,
+        ssd_preload_experts=args.ssd_preload_experts,
     ) as engine:
         sampling = engine.configure_sampling(
             temperature=args.temp,

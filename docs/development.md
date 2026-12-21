@@ -526,6 +526,42 @@ the speculative symbol is available. Logits hooks retain `PlainStep`. These conf
 not prove that a native call returned multiple tokens; use the live acceptance
 evidence for that claim.
 
+### Mistral 5 memory and SSD-streaming options
+
+The raw, stock agent, and Pax surfaces all forward the same prefill, SSD, and
+vision-sidecar options to `EngineConfig`; there is no Satyrn-specific spelling.
+
+| Option | Field | Native meaning |
+| --- | --- | --- |
+| `--prefill-chunk N` | `prefill_chunk` | Graph prefill chunk size; `0` keeps the native automatic selection. |
+| `--ssd-streaming` | `ssd_streaming` | Opt in to SSD-backed routed-expert streaming (Metal/CUDA/ROCm only). |
+| `--ssd-streaming-cold` | `ssd_streaming_cold` | Skip the default popularity-based expert-cache preload. |
+| `--ssd-streaming-cache-experts N` | `ssd_cache_experts` | Request N dynamic expert cache slots. |
+| `--ssd-streaming-cache-bytes N` | `ssd_cache_bytes` | Request an expert-cache byte budget. |
+| `--ssd-streaming-full-layers N` | `ssd_full_layers` | Keep the first N routed layers fully resident; `0` disables, omitted is native auto. |
+| `--ssd-streaming-preload-experts N` | `ssd_preload_experts` | Upfront popularity preload count. |
+| `--vision FILE` | `vision_path` | Supply a vision-encoder GGUF or override the built-in encoder. |
+
+The programmatic surface is `ds4py.open(..., prefill_chunk=0, ssd_streaming=False,
+ssd_streaming_cold=False, ssd_cache_experts=0, ssd_cache_bytes=0,
+ssd_full_layers=None, ssd_preload_experts=0, vision_path=None)` with matching
+`EngineOpenOptions` fields. `ssd_full_layers=None` clears the native
+`ssd_streaming_full_layers_set` flag; an explicit `0` sets the flag and the
+value zero. Every other explicit zero retains its native meaning (for example
+`prefill_chunk=0` selects native automatic sizing).
+
+Invalid combinations are rejected before any native open: expert-cache and
+full-layer options require `--ssd-streaming`, and `--ssd-streaming` requires a
+Metal, CUDA, or ROCm backend.
+
+These options are transport and configuration only. Nano runs resident by
+default and ignores SSD-streaming controls. Flash and larger models can stream
+routed experts from SSD to stay within host memory, but a streamed layout must
+keep enough memory headroom for the fixed weights, the context KV cache, and
+the prefill workspace; a cache or full-layer request can still be reduced by
+the native memory fitter. These are placement facts, not performance or
+quality guarantees.
+
 ### Apply the Metal language-version patch
 
 On macOS with `BACKEND=metal`, apply the patch that matches the selected source pin.
