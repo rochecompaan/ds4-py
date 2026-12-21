@@ -1,6 +1,7 @@
 """ctypes adapters for native vision encoding and multimodal message append."""
 
 import ctypes as C
+import math
 import threading
 from typing import TYPE_CHECKING
 
@@ -8,7 +9,7 @@ from ds4py.engine.vision import VisionSpan
 from ds4py.errors import EngineError, VisionUnsupported
 
 from . import structs
-from ._results import bool_result
+from ._results import bool_result, int_result
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -79,6 +80,30 @@ class NativeVisionEmbedding:
             self.close()
 
 
+def _finalize_embedding(engine: NativeEngine, out: structs.VisionEmbedding) -> NativeVisionEmbedding:
+    """Validate one encoded embedding, freeing and raising on a bad result.
+
+    The native buffer holds ``token_count`` rows of the engine embedding width;
+    every float is checked so a NaN/Inf result never reaches the transcript.
+    Old libraries without ``ds4_engine_embd_dim`` skip the finite check because
+    the exact width cannot be known safely.
+    """
+    if not out.data or out.token_count == 0:
+        engine._lib.fn("ds4_vision_embedding_free")(C.byref(out))
+        raise VisionUnsupported("vision encoder produced an empty embedding")
+    if engine._lib.has("ds4_engine_embd_dim"):
+        width = int_result(engine._call("ds4_engine_embd_dim"))
+        if width <= 0:
+            engine._lib.fn("ds4_vision_embedding_free")(C.byref(out))
+            raise VisionUnsupported("vision encoder reported an invalid embedding width")
+        count = int(out.token_count) * width
+        for index in range(count):
+            if not math.isfinite(out.data[index]):
+                engine._lib.fn("ds4_vision_embedding_free")(C.byref(out))
+                raise VisionUnsupported("vision encoder produced a non-finite embedding")
+    return NativeVisionEmbedding(engine._lib, out)
+
+
 def encode_memory(engine: NativeEngine, data: bytes) -> NativeVisionEmbedding:
     """Encode in-memory PNG/JPEG bytes into an owning embedding; worker only."""
     if not engine._lib.has("ds4_engine_vision_encode_memory"):
@@ -98,11 +123,7 @@ def encode_memory(engine: NativeEngine, data: bytes) -> NativeVisionEmbedding:
     )
     if not status:
         raise VisionUnsupported(error.value.decode(errors="replace"))
-    if not out.data or out.token_count == 0:
-        # A non-finite or empty encoder result commits no transcript state.
-        engine._lib.fn("ds4_vision_embedding_free")(C.byref(out))
-        raise VisionUnsupported("vision encoder produced an empty embedding")
-    return NativeVisionEmbedding(engine._lib, out)
+    return _finalize_embedding(engine, out)
 
 
 def encode_file(engine: NativeEngine, path: str) -> NativeVisionEmbedding:
@@ -120,10 +141,7 @@ def encode_file(engine: NativeEngine, path: str) -> NativeVisionEmbedding:
     )
     if not status:
         raise VisionUnsupported(error.value.decode(errors="replace"))
-    if not out.data or out.token_count == 0:
-        engine._lib.fn("ds4_vision_embedding_free")(C.byref(out))
-        raise VisionUnsupported("vision encoder produced an empty embedding")
-    return NativeVisionEmbedding(engine._lib, out)
+    return _finalize_embedding(engine, out)
 
 
 def append_multimodal_delta(

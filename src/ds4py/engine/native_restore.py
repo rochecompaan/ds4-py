@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING
 from ds4py._native.protocol import SessionHandle, SyncStatus
 from ds4py.errors import EngineError
 
+from .vision import validate_vision_spans
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
@@ -25,6 +27,8 @@ def restore_native_tokens(
             native.invalidate()
         if not tokens:
             native.rewind(0)
+            # An empty prefix has no image state; drop any retained spans.
+            native.clear_vision_spans()
         else:
             _sync_tokens(native, tokens, vision_spans)
         if not valid:
@@ -42,6 +46,13 @@ def _sync_tokens(
     full = len(tokens) == native.ctx()
     target = tokens[:-1] if full else tokens
     if vision_spans:
+        # Validate against the exact target (including the full-context suffix
+        # eval) before any native call so a bounds-checking library cannot be
+        # handed an out-of-range or overlapping span.
+        try:
+            validate_vision_spans(vision_spans, len(target))
+        except ValueError as error:
+            raise EngineError(f"vision spans do not fit the restored native prefix: {error}") from error
         native.set_vision_spans(vision_spans)
         status = native.sync_multimodal(target)
     else:

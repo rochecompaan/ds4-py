@@ -99,6 +99,15 @@ def parts_of(parts: Sequence[ChatPart]) -> tuple[tuple[str, ...], tuple[VisionIm
     return tuple(text_parts), tuple(images)
 
 
+def covered_spans(spans: Sequence[VisionSpan], token_count: int) -> tuple[VisionSpan, ...]:
+    """Return only the spans fully inside the given token prefix.
+
+    Native restore targets may lag the Python transcript (a pending EOS), so
+    callers filter span lists down to the prefix they are about to restore.
+    """
+    return tuple(span for span in spans if span.token_start + span.token_count <= token_count)
+
+
 def image_conditioned(session: Session) -> bool:
     """True while the transcript has image spans or native image state remains.
 

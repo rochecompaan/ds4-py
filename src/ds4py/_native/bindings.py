@@ -62,6 +62,11 @@ CORE_BINDINGS: tuple[Binding, ...] = (
     ),
     Binding("ds4_engine_has_vision", "bool ds4_engine_has_vision(ds4_engine *e)"),
     Binding(
+        "ds4_engine_embd_dim",
+        "int ds4_engine_embd_dim(ds4_engine *e)",
+        required=False,
+    ),
+    Binding(
         "ds4_engine_routed_quant_bits",
         "int ds4_engine_routed_quant_bits(ds4_engine *e)",
     ),
