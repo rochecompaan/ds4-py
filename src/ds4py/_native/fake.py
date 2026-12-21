@@ -194,6 +194,10 @@ class FakeNative:
         return 1000 + level if level <= 100 else None
 
     def think_mode_for_context(self, mode: int, ctx: int) -> int:
+        # ds4_think_mode_for_context exempts Mistral from the MAX->HIGH
+        # downgrade at small context; other families keep the existing policy.
+        if self._info.is_mistral5:
+            return mode
         return ThinkMode.HIGH if mode == ThinkMode.MAX and ctx < 393216 else mode
 
 
@@ -289,12 +293,16 @@ class FakeEngine(_Handle):
 
     def is_stop_for_think_mode(self, token: int, mode: int) -> bool:
         self._check()
-        enabled = mode in (1, 2, 3, 4) or 1001 <= mode <= 1100
+        if self.is_stop(token):
+            return True
         if self._info.is_mistral5:
-            markers = (fake_chat.SPECIAL_TOKENS["[THINK]"], fake_chat.SPECIAL_TOKENS["[/THINK]"])
-        else:
-            markers = (fake_chat.SPECIAL_TOKENS["<think>"], fake_chat.SPECIAL_TOKENS["</think>"])
-        return self.is_stop(token) or (not enabled and token in markers)
+            # ds4 excludes Mistral thinking-control tokens from stop scanning.
+            return False
+        enabled = mode in (1, 2, 3, 4) or 1001 <= mode <= 1100
+        return not enabled and token in (
+            fake_chat.SPECIAL_TOKENS["<think>"],
+            fake_chat.SPECIAL_TOKENS["</think>"],
+        )
 
     def create_session(self, ctx: int) -> FakeSession:
         self._check()

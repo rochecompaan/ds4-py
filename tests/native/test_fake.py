@@ -220,6 +220,21 @@ def test_think_context() -> None:
     assert n.think_mode_for_context(ThinkMode.LOW, 64) == ThinkMode.LOW
 
 
+def test_mistral_thinking_control_is_not_a_stop_in_none() -> None:
+    info = replace(FakeNative()._info, family="mistral5", is_mistral5=True)
+    e = engine(info=info)
+    think_open = e.tokenize("[THINK]", rendered=True)[0]
+    think_close = e.tokenize("[/THINK]", rendered=True)[0]
+    assert not e.is_stop_for_think_mode(think_open, ThinkMode.NONE)
+    assert not e.is_stop_for_think_mode(think_close, ThinkMode.NONE)
+    assert e.is_stop_for_think_mode(FAKE_EOS, ThinkMode.NONE)
+
+
+def test_mistral_think_context_preserves_max() -> None:
+    mistral = FakeNative(info=replace(FakeNative()._info, family="mistral5", is_mistral5=True))
+    assert mistral.think_mode_for_context(ThinkMode.MAX, 64) == ThinkMode.MAX
+
+
 def test_thread_confinement_and_close() -> None:
     e = engine()
     s = e.create_session(64)
