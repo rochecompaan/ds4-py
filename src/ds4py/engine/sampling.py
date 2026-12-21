@@ -51,7 +51,7 @@ class SamplingPolicy:
                 (
                     0.0
                     if info.is_glm_dsa
-                    else (0.005 if getattr(info, "model_id", None) == MISTRAL5_MINI_MODEL_ID else 0.05)
+                    else (0.005 if info.is_mistral5 and info.model_id == MISTRAL5_MINI_MODEL_ID else 0.05)
                 )
                 if min_p is None
                 else min_p

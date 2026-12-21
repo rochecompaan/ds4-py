@@ -34,6 +34,18 @@ def test_mistral_fallback_min_p_by_model_id(model_id: int, min_p: float) -> None
     assert SamplingPolicy.for_engine(mistral, min_p=0.1).min_p == 0.1
 
 
+def test_mini_min_p_requires_mistral_identity() -> None:
+    # A non-Mistral variant that happens to use ID 10 keeps the normal default.
+    assert SamplingPolicy.for_engine(replace(INFO, model_id=10)).min_p == 0.05
+    # Mistral identity + ID 10 selects the tight Mini default.
+    mini = replace(INFO, family="mistral5", is_mistral5=True, model_id=10)
+    assert SamplingPolicy.for_engine(mini).min_p == 0.005
+    nano = replace(INFO, family="mistral5", is_mistral5=True, model_id=8)
+    flash = replace(INFO, family="mistral5", is_mistral5=True, model_id=9)
+    assert SamplingPolicy.for_engine(nano).min_p == 0.05
+    assert SamplingPolicy.for_engine(flash).min_p == 0.05
+
+
 def _qwen4_native() -> FakeNative:
     return FakeNative(
         info=replace(INFO, family="qwen", is_qwen4=True, is_qwen4_35b=True),

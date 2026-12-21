@@ -62,7 +62,7 @@ def test_default_open_runtime_maps_top_k(
     opened = []
 
     class Engine:
-        info = SimpleNamespace(is_glm_dsa=False)
+        info = SimpleNamespace(is_glm_dsa=False, model_id=0, is_mistral5=False)
 
         def __enter__(self) -> Any:
             return self
@@ -489,7 +489,7 @@ def test_default_open_session_closes_engine_when_sampling_setup_fails(
     failure = ValueError("sampling failed")
 
     class Engine:
-        info = SimpleNamespace(is_glm_dsa=False)
+        info = SimpleNamespace(is_glm_dsa=False, model_id=0, is_mistral5=False)
 
         def __enter__(self) -> Any:
             events.append("engine-enter")
