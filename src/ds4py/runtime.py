@@ -1150,6 +1150,7 @@ class AgentRuntime:
             tokens=tokens,
             segments=self.model.binder.export_segments(),
             request_view=request_view,
+            family=info.family if (info.is_mistral5 or info.model_id in (11, 12)) else None,
         )
         self.store.write_record_atomic(session_dir / "save.json", record)
         if not payloads_supported:
