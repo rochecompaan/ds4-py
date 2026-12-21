@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 from ds4py.errors import EngineError
 
-from . import rebind, session_operations
+from . import rebind, session_operations, vision
 from .events import Checkpointed
 from .prompt import PromptBuilder
 from .sysprompt import sync_system_prefix
@@ -358,7 +358,7 @@ class SessionHistory:
         # An image-conditioned transcript cannot hold a native snapshot
         # checkpoint. Skip it whenever Python spans or stale native image state
         # exist, instead of failing chat start (image state is rebuilt on replay).
-        if not self._transcript.vision_spans and not self._session._native_has_vision_state():
+        if not vision.image_conditioned(self._session):
             self._checkpoint_native(SYSTEM)
 
     def _set_chat(self) -> None:

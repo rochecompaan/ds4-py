@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING, cast
 
 from ds4py.errors import EngineError
 
+from . import vision
 from .decode import GenerateJob
 from .pause import resolve_control
 from .prompt import PromptBuilder
@@ -69,12 +70,14 @@ def append_message(
 ) -> Segment:
     """Append one chat message, initializing an empty chat if needed."""
     parts = _parts(text, images)
+    text_parts, imgs = parts_of(parts)
+    if imgs:
+        vision.require_vision_encoder(session)
     _start_if_empty(session)
     history = session.history
     with history.edit():
         retire_paused(session)
         builder = PromptBuilder(session.engine)
-        text_parts, imgs = parts_of(parts)
         if imgs:
             tokens, spans = builder.multimodal_message(history.transcript.tokens, role, text_parts, imgs)
             segment = history.append_segment(tokens, role, meta)
@@ -90,12 +93,14 @@ def append_user(
     images: Sequence[object] = (),
 ) -> Segment:
     parts = _parts(text, images)
+    text_parts, imgs = parts_of(parts)
+    if imgs:
+        vision.require_vision_encoder(session)
     _start_if_empty(session)
     history = session.history
     with history.edit():
         retire_paused(session)
         builder = PromptBuilder(session.engine)
-        text_parts, imgs = parts_of(parts)
         if imgs:
             tokens, spans = builder.multimodal_message(history.transcript.tokens, "user", text_parts, imgs)
             segment = cast("Segment", _append(session, tokens, "user"))

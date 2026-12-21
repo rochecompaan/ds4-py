@@ -142,7 +142,7 @@ class FakeNative:
         )
         self.payload_support = payload_support
         self.speculative = speculative
-        self.sync_fail = False
+        self.sync_fail = 0
         self.encode_fail_after: int = -1
         self._encode_calls = 0
         self.payload_support_threads: list[int] = []
@@ -329,6 +329,10 @@ class FakeEngine(_Handle):
             data = data.read_bytes()
         return self._native.encode_vision(data)
 
+    def has_vision_encoder(self) -> bool:
+        self._check()
+        return self._info.has_vision
+
     def eos(self) -> int:
         self._check()
         return FAKE_EOS
@@ -430,6 +434,12 @@ class FakeVisionEmbedding:
             self._owned = False
             self._native._free_vision(self._token)
 
+    def free(self) -> None:
+        """Free the retained buffer regardless of transfer state (pool use)."""
+        if self._token in self._native._vision_live:
+            self._native._free_vision(self._token)
+        self._owned = False
+
 
 class FakeSession(_Handle):
     def __init__(self, engine: FakeEngine, ctx: int) -> None:
@@ -440,6 +450,7 @@ class FakeSession(_Handle):
         self.logit_copies = self.logit_sets = 0
         self._prompt_length = 0
         self._valid = False
+        self._vision_pool: list[FakeVisionEmbedding] = []
         self._vision_spans: list[VisionSpan] = []
         self._vision_synced = False
         self.calls: list[tuple[Any, ...]] = []
@@ -477,7 +488,8 @@ class FakeSession(_Handle):
         cancel: CancelFn | None,
     ) -> SyncStatus:
         self._check()
-        if self._native.sync_fail:
+        if self._native.sync_fail > 0:
+            self._native.sync_fail -= 1
             raise EngineError("sync rejected")
         self._logits = None
         if not tokens:
@@ -684,6 +696,7 @@ class FakeSession(_Handle):
         delta, spans = fake_chat.multimodal_message(self._engine, prefix, role, text_parts, fake_embeddings)
         for embedding in fake_embeddings:
             embedding.transfer()
+        self._vision_pool.extend(fake_embeddings)
         self._vision_spans.extend(spans)
         return list(delta), tuple(spans)
 
@@ -691,9 +704,28 @@ class FakeSession(_Handle):
         self._check()
         self._vision_spans = list(spans)
 
+    def prune_vision_pool(self) -> None:
+        """Free pool embeddings no longer referenced by the active span set."""
+        self._check()
+        active = list(self._vision_spans)
+        remaining: dict[bytes, int] = {}
+        for span in active:
+            remaining[span.fingerprint] = remaining.get(span.fingerprint, 0) + 1
+        kept: list[FakeVisionEmbedding] = []
+        for embedding in self._vision_pool:
+            if remaining.get(embedding.fingerprint, 0) > 0:
+                remaining[embedding.fingerprint] -= 1
+                kept.append(embedding)
+            else:
+                embedding.free()
+        self._vision_pool = kept
+
     def clear_vision_spans(self) -> None:
         self._vision_spans.clear()
         self._vision_synced = False
+        for embedding in self._vision_pool:
+            embedding.free()
+        self._vision_pool.clear()
 
     def has_vision_state(self) -> bool:
         self._check()
@@ -740,3 +772,6 @@ class FakeSession(_Handle):
         self.raw = 0
         self._engine._sessions.discard(self)
         self._vision_spans.clear()
+        for embedding in self._vision_pool:
+            embedding.free()
+        self._vision_pool.clear()
