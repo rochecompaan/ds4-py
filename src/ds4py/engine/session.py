@@ -257,8 +257,10 @@ class Engine:
         datas = [image.data for image in images]
 
         def fn(e: EngineHandle, s: SessionHandle) -> tuple[list[int], tuple[VisionSpan, ...]]:
-            embeddings = [e.encode_vision(data) for data in datas]
+            embeddings = []
             try:
+                for data in datas:
+                    embeddings.append(e.encode_vision(data))
                 return s.append_multimodal(role, text_parts, embeddings, prefix)
             except BaseException:
                 for embedding in embeddings:
@@ -866,7 +868,10 @@ class Session:
             self._history.end_round()
 
     def plan(self, tokens: Sequence[int] | None = None) -> Plan:
-        return self._worker.plan(self._history.transcript.tokens if tokens is None else tokens)
+        return self._worker.plan(
+            self._history.transcript.tokens if tokens is None else tokens,
+            has_vision=bool(self._history.vision_spans),
+        )
 
     def checkpoint(self, key: str) -> Checkpointed:
         """Snapshot native state between rounds under an exclusive claim."""
@@ -883,12 +888,16 @@ class Session:
         with self._history.edit():
             self._system_prefix_store = store
 
+    def _native_has_vision_state(self) -> bool:
+        """Return the native session's image-state flag on the owning worker."""
+        return self._worker.call(lambda e, s: s.has_vision_state()).result()
+
     def file_payloads_supported(self) -> bool:
         """Return the native file-payload policy on the owning worker."""
         self._history.require_open()
         if self._history.vision_spans:
             return False
-        return self._worker.call(lambda e, s: s.file_payloads_supported()).result()
+        return self._worker.call(lambda e, s: (not s.has_vision_state()) and s.file_payloads_supported()).result()
 
     def _save_payload_events(
         self,

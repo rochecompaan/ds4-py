@@ -143,6 +143,8 @@ class FakeNative:
         self.payload_support = payload_support
         self.speculative = speculative
         self.sync_fail = False
+        self.encode_fail_after: int = -1
+        self._encode_calls = 0
         self.payload_support_threads: list[int] = []
         self._vision_live: set[int] = set()
         self._info = (
@@ -209,6 +211,10 @@ class FakeNative:
 
     def encode_vision(self, data: bytes) -> FakeVisionEmbedding:
         """Produce a deterministic fake embedding; one owner until transferred."""
+        if self.encode_fail_after >= 0 and self._encode_calls >= self.encode_fail_after:
+            self._encode_calls += 1
+            raise VisionUnsupported("encode rejected")
+        self._encode_calls += 1
         fingerprint = sha256(data).digest()
         token_count = (len(data) % 16) + 1
         token = id(fingerprint)
@@ -435,6 +441,7 @@ class FakeSession(_Handle):
         self._prompt_length = 0
         self._valid = False
         self._vision_spans: list[VisionSpan] = []
+        self._vision_synced = False
         self.calls: list[tuple[Any, ...]] = []
         self.samples: list[tuple[float, int, float, float]] = []
 
@@ -445,7 +452,10 @@ class FakeSession(_Handle):
         progress: ProgressFn | None = None,
         cancel: CancelFn | None = None,
     ) -> SyncStatus:
-        return self._sync_impl(tokens, "sync", progress=progress, cancel=cancel)
+        status = self._sync_impl(tokens, "sync", progress=progress, cancel=cancel)
+        # Native text sync stores zero image identities, clearing image state.
+        self._vision_synced = False
+        return status
 
     def sync_multimodal(
         self,
@@ -454,7 +464,9 @@ class FakeSession(_Handle):
         progress: ProgressFn | None = None,
         cancel: CancelFn | None = None,
     ) -> SyncStatus:
-        return self._sync_impl(tokens, "sync_multimodal", progress=progress, cancel=cancel)
+        status = self._sync_impl(tokens, "sync_multimodal", progress=progress, cancel=cancel)
+        self._vision_synced = bool(self._vision_spans)
+        return status
 
     def _sync_impl(
         self,
@@ -681,10 +693,11 @@ class FakeSession(_Handle):
 
     def clear_vision_spans(self) -> None:
         self._vision_spans.clear()
+        self._vision_synced = False
 
     def has_vision_state(self) -> bool:
         self._check()
-        return bool(self._vision_spans)
+        return self._vision_synced
 
     def payload_bytes(self) -> int:
         self._check()

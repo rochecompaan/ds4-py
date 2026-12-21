@@ -224,9 +224,9 @@ class EngineWorker:
         self._enqueue(_Call(fn, cast("Future[object]", future)))
         return future
 
-    def plan(self, tokens: Sequence[int]) -> Plan:
+    def plan(self, tokens: Sequence[int], *, has_vision: bool = False) -> Plan:
         target = tuple(tokens)
-        return self.call(lambda e, s: self._plan(s, target, has_vision=s.has_vision_state())).result()
+        return self.call(lambda e, s: self._plan(s, target, has_vision=has_vision or s.has_vision_state())).result()
 
     def _poison(self, error: BaseException) -> None:
         self._poisoned_by = error
