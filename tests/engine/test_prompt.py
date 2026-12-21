@@ -370,7 +370,7 @@ def test_mistral_begin_orders_bos_system_tools_settings() -> None:
     ],
 )
 def test_mistral_model_settings_match_upstream(think: ThinkMode, settings: str) -> None:
-    with fake_engine("mistral5", think=think, ctx=400_000) as engine:
+    with fake_engine("mistral5", think=think) as engine:
         decoded = decode(engine, flatten(PromptBuilder(engine).begin(())))
         assert settings in decoded
         assert "[MODEL_SETTINGS]" in decoded and "[/MODEL_SETTINGS]" in decoded
