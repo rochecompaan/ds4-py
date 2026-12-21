@@ -111,7 +111,7 @@ def test_logits_view_reuses_one_buffer_and_validates_lengths() -> None:
         assert list(session.run_round())[-1] == Stopped("stop_token")
     assert seen["buffer"][0] is seen["buffer"][1]
     assert isinstance(seen["buffer"][0], array)
-    assert seen["size"] == 292
+    assert seen["size"] == 294
 
 
 def test_bias_changes_the_actual_next_token_and_transcript() -> None:

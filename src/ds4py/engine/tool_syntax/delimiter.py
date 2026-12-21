@@ -170,7 +170,7 @@ class DelimiterParser(ToolParser):
         self.param_close_prefix = start >= 0 and self._parameter_close.startswith(tail[start:])
 
     @override
-    def _finish_active(self) -> None:
+    def _finish_active(self, *, end_of_turn: bool = False) -> None:
         trailing = self.raw[self.parse_pos :]
         if self._after_call and all(byte in _ASCII_SPACE for byte in trailing):
             self.parse_pos = len(self.raw)

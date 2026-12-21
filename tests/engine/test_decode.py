@@ -158,6 +158,9 @@ class StubEngine:
     def is_stop(self, token: Any) -> Any:
         return token == 0
 
+    def eos(self) -> int:
+        return 0
+
     def token_text(self, token: Any) -> bytes:
         return b"x"
 

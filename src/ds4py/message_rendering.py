@@ -202,6 +202,17 @@ class MessageRenderer:
     ) -> None:
         if family == "hermes" and any(text for text, _ in spans):
             spans.append(("\n", True))
+        if family == "mistral5":
+            # ``[TOOL_CALLS]name[ARGS]{json}``: only the delimiters are trusted
+            # control tokens; the name and JSON payload stay plain text so an
+            # embedded ``[TOOL_CALLS]`` inside a string cannot become a token.
+            split = markup.index("[ARGS]", len("[TOOL_CALLS]"))
+            name = markup[len("[TOOL_CALLS]") : split]
+            spans.append(("[TOOL_CALLS]", True))
+            spans.append((name, False))
+            spans.append(("[ARGS]", True))
+            spans.append((markup[split + len("[ARGS]") :], False))
+            return
         spans.append((markup, True))
 
     @staticmethod

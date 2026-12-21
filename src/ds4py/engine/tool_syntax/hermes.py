@@ -474,7 +474,7 @@ class Hermes(ToolParser):
                 return
 
     @override
-    def _finish_active(self) -> None:
+    def _finish_active(self, *, end_of_turn: bool = False) -> None:
         if self._after_call:
             self.state = "DONE"
             return
