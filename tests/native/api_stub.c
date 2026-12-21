@@ -242,15 +242,15 @@ int ds4_engine_vision_encode_memory(ds4_engine *e, const uint8_t *encoded,
                                     size_t encoded_len, ds4_vision_embedding *out,
                                     char *error, size_t error_cap) {
     (void)e; (void)encoded; (void)encoded_len;
-    if (fail_encode) { snprintf(error, error_cap, "encode rejected"); return 1; }
+    if (fail_encode) { snprintf(error, error_cap, "encode rejected"); return 0; }
     memset(out, 0, sizeof(*out));
-    if (empty_encode) return 0;  /* Non-finite/empty encoder result. */
+    if (empty_encode) return 1;  /* Success with a non-finite/empty result. */
     out->token_count = 4;
     out->data = malloc((size_t)out->token_count * sizeof(float));
     for (uint32_t i = 0; i < out->token_count; i++) out->data[i] = (float)(i + 1);
     for (int i = 0; i < 32; i++) out->fingerprint[i] = (uint8_t)(vision_allocs + i);
     vision_allocs++;
-    return 0;
+    return 1;
 }
 
 void ds4_vision_embedding_free(ds4_vision_embedding *embedding) {
