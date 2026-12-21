@@ -68,11 +68,13 @@ def report_with(
 def test_report_known_headers_and_optional_core_binding() -> None:
     assert format_report(report_with()).splitlines() == [
         f"library:  /lib/{LIB_NAME} (cpu)",
-        "ds4 tree: /src/ds4 at f9d70f7b2b96",
+        "ds4 tree: /src/ds4 at dd23541a2df7",
         "headers:  known",
         "layouts:  ok",
         f"bindings: {sum(b.required or b.name in PROFILE_REQUIRED_BINDINGS[ABI_PROFILE_V2] for b in CORE_BINDINGS)} required ok",
         "optional: ds4_engine_is_mellum  present  (core)",
+        "optional: ds4_engine_is_mistral5  present  (core)",
+        "optional: ds4_engine_mistral5_model_id  present  (core)",
         "optional: ds4_session_supports_payload  present  (core)",
         "restore:  not verified (run `ds4py check --live --model PATH`)",
     ]

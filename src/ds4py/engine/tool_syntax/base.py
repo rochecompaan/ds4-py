@@ -98,7 +98,9 @@ class ToolParser:
     Own it on the decode worker; do not feed it concurrently.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, think_open: bytes = _THINK_OPEN, think_close: bytes = _THINK_CLOSE) -> None:
+        self.think_open = think_open
+        self.think_close = think_close
         self.state = "SEARCH"
         self.raw = bytearray()
         self.parse_pos = 0
@@ -156,6 +158,8 @@ class ToolParser:
 
     def fork(self) -> ToolParser:
         parser = self._new_fork()
+        parser.think_open = self.think_open
+        parser.think_close = self.think_close
         parser.restore(self.capture())
         return parser
 
@@ -211,8 +215,8 @@ class ToolParser:
         self._pending.append(byte)
         while self._pending and self.state not in ("DONE", "ERROR"):
             pending = bytes(self._pending)
-            if pending in (_THINK_OPEN, _THINK_CLOSE):
-                self.in_think = pending == _THINK_OPEN
+            if pending in (self.think_open, self.think_close):
+                self.in_think = pending == self.think_open
                 self._pending.clear()
                 return
             form = next((form for form in self._forms if pending == form[0]), None)
@@ -224,7 +228,7 @@ class ToolParser:
                 else:
                     self._start(form[1])
                 return
-            markers = (_THINK_OPEN, _THINK_CLOSE, *(form[0] for form in self._forms))
+            markers = (self.think_open, self.think_close, *(form[0] for form in self._forms))
             if any(marker.startswith(pending) for marker in markers):
                 return
             ordinary = self._pending[0]
@@ -277,18 +281,25 @@ class ToolParser:
 
 def make_parser(info: EngineInfo) -> ToolParser:
     """Select a fresh parser from engine family flags; performs no native calls."""
+    from ds4py.engine.chat_markers import chat_markers  # noqa: PLC0415 - Avoid a parser package import cycle.
+
     from .dsml import Dsml  # noqa: PLC0415 - Lazy parser registration avoids family import cycles.
 
+    markers = chat_markers(info)
     if info.is_mellum:
         from .hermes import Hermes  # noqa: PLC0415 - Lazy parser registration avoids family import cycles.
 
-        return Hermes()
+        return Hermes(think_open=markers.think_open, think_close=markers.think_close)
     if info.is_qwen4:
         from .qwen import Qwen  # noqa: PLC0415 - Lazy parser registration avoids family import cycles.
 
-        return Qwen(structural_greedy=not info.is_qwen4_35b)
+        return Qwen(
+            structural_greedy=not info.is_qwen4_35b,
+            think_open=markers.think_open,
+            think_close=markers.think_close,
+        )
     if info.is_glm_dsa:
         from .glm import Glm  # noqa: PLC0415 - Lazy parser registration avoids family import cycles.
 
-        return Glm()
-    return Dsml(v41=info.is_deepseek41)
+        return Glm(think_open=markers.think_open, think_close=markers.think_close)
+    return Dsml(v41=info.is_deepseek41, think_open=markers.think_open, think_close=markers.think_close)

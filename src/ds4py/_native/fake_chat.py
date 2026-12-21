@@ -33,6 +33,19 @@ _SPECIAL_TEXTS = (
     "<|im_start|>",
     "<|im_end|>",
     "｜DSML｜",
+    "<s>",
+    "[INST]",
+    "[/INST]",
+    "[THINK]",
+    "[/THINK]",
+    "[SYSTEM_PROMPT]",
+    "[/SYSTEM_PROMPT]",
+    "[AVAILABLE_TOOLS]",
+    "[/AVAILABLE_TOOLS]",
+    "[MODEL_SETTINGS]",
+    "[/MODEL_SETTINGS]",
+    "[TOOL_RESULTS]",
+    "[/TOOL_RESULTS]",
 )
 SPECIAL_TOKENS = {text: 257 + index for index, text in enumerate(_SPECIAL_TEXTS)}
 _SPECIAL_TEXT_BY_ID = {token: text.encode() for text, token in SPECIAL_TOKENS.items()}
@@ -57,6 +70,15 @@ _DEEPSEEK_MAX = (
     "You MUST be very thorough in your thinking and comprehensively decompose the problem to resolve the root cause, rigorously stress-testing your logic against all potential paths, edge cases, and adversarial scenarios.\n"
     "Explicitly write out your entire deliberation process, documenting every intermediate step, considered alternative, and rejected hypothesis to ensure absolutely no assumption is left unchecked.\n\n"
 )
+
+
+def _mistral_settings(mode: int) -> str:
+    """Mirror ds4_mistral5_settings: the MODEL_SETTINGS reasoning JSON payload."""
+    if mode == ThinkMode.MAX:
+        return '{"reasoning_effort": "max"}'
+    if mode == ThinkMode.LOW:
+        return '{"reasoning_effort": "low"}'
+    return '{"reasoning_effort": "high"}'
 
 
 def tokenize_rendered(text: str) -> list[int]:
@@ -86,6 +108,8 @@ def think_enabled(mode: int) -> bool:
 
 def chat_begin(engine: FakeEngine) -> list[int]:
     info = engine.info()
+    if info.is_mistral5:
+        return engine.tokenize("<s>", rendered=True)
     if info.is_qwen4:
         return []
     if info.is_glm_dsa:
@@ -96,6 +120,14 @@ def chat_begin(engine: FakeEngine) -> list[int]:
 
 def think_prefix(engine: FakeEngine, prefix: Sequence[int], mode: int) -> list[int]:
     info = engine.info()
+    if info.is_mistral5:
+        if not think_enabled(mode):
+            return []
+        return (
+            engine.tokenize("[MODEL_SETTINGS]", rendered=True)
+            + engine.tokenize(_mistral_settings(mode))
+            + engine.tokenize("[/MODEL_SETTINGS]", rendered=True)
+        )
     if info.is_glm_dsa:
         effort = None
         if mode in (ThinkMode.LOW, ThinkMode.MEDIUM, ThinkMode.HIGH):
@@ -214,6 +246,26 @@ def _deepseek_message(
     return engine.tokenize("<｜User｜>", rendered=True) + engine.tokenize(content)
 
 
+def _mistral_message(engine: FakeEngine, role: str, content: str) -> list[int]:
+    if role in ("system", "developer"):
+        return (
+            engine.tokenize("[SYSTEM_PROMPT]", rendered=True)
+            + engine.tokenize(content)
+            + engine.tokenize("[/SYSTEM_PROMPT]", rendered=True)
+        )
+    if role == "assistant":
+        return [*engine.tokenize(content, rendered=True), engine.eos()]
+    if role in ("tool", "function"):
+        return (
+            engine.tokenize("[TOOL_RESULTS]", rendered=True)
+            + engine.tokenize(content)
+            + engine.tokenize("[/TOOL_RESULTS]", rendered=True)
+        )
+    return (
+        engine.tokenize("[INST]", rendered=True) + engine.tokenize(content) + engine.tokenize("[/INST]", rendered=True)
+    )
+
+
 def render_message(
     engine: FakeEngine,
     prefix: Sequence[int],
@@ -221,6 +273,8 @@ def render_message(
     content: str,
 ) -> list[int]:
     info = engine.info()
+    if info.is_mistral5:
+        return _mistral_message(engine, role, content)
     if info.is_qwen4:
         return _qwen_message(engine, role, content)
     if info.is_glm_dsa:
@@ -228,12 +282,14 @@ def render_message(
     return _deepseek_message(engine, prefix, role, content)
 
 
-def assistant_prefix(
+def assistant_prefix(  # noqa: PLR0911 - Each family branch is a single native template decision.
     engine: FakeEngine,
     prefix: Sequence[int],
     mode: int,
 ) -> list[int]:
     info = engine.info()
+    if info.is_mistral5:
+        return engine.tokenize("[THINK]", rendered=True) if think_enabled(mode) else []
     if info.family == "hermes":
         opening = _qwen_open(engine, "assistant")
         if think_enabled(mode):

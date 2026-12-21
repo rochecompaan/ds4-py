@@ -21,6 +21,7 @@ from pydantic_ai.messages import (
 )
 
 from ds4py._pydantic_ai_compat import LegacyRetryPromptPart, is_legacy_retry_prompt
+from ds4py.engine.chat_markers import chat_markers
 from ds4py.engine.prompt import PromptBuilder, RenderedSegment
 from ds4py.engine.tool_syntax.render import render_tool_call
 from ds4py.message_metadata import DS4_SAMPLED, DS4_SOURCE
@@ -235,8 +236,9 @@ class MessageRenderer:
         if not sampled:
             return [], False
         assistant_prefix = builder.assistant_prefix(prefix)
-        think_open = builder.engine.tokenize("<think>", rendered=True)
-        think_close = builder.engine.tokenize("</think>", rendered=True)
+        markers = chat_markers(builder.engine.info)
+        think_open = builder.engine.tokenize(markers.think_open.decode(), rendered=True)
+        think_close = builder.engine.tokenize(markers.think_close.decode(), rendered=True)
         opens_thinking = _last_subsequence_index(assistant_prefix, think_open) > _last_subsequence_index(
             assistant_prefix, think_close
         )
@@ -275,13 +277,14 @@ class MessageRenderer:
         spans: list[tuple[str, bool]] = []
         sampled = _is_sampled(message)
         family = self.engine.info.family
+        markers = chat_markers(self.engine.info)
         parts = _content_parts(message)
         assistant_prefix, in_thinking = self._assistant_prefix(builder, prefix, parts, sampled)
 
         def close_thinking() -> None:
             nonlocal in_thinking
             if sampled and in_thinking:
-                spans.append(("</think>", True))
+                spans.append((markers.think_close.decode(), True))
                 in_thinking = False
 
         index = 0
@@ -296,7 +299,13 @@ class MessageRenderer:
                     thinking_spans, in_thinking = self._sampled_thinking_spans(part.content, family)
                     spans.extend(thinking_spans)
                 else:
-                    spans.extend((("<think>", True), (part.content, False), ("</think>", True)))
+                    spans.extend(
+                        (
+                            (markers.think_open.decode(), True),
+                            (part.content, False),
+                            (markers.think_close.decode(), True),
+                        )
+                    )
                 index += 1
             elif family in DSML_FAMILIES:
                 close_thinking()

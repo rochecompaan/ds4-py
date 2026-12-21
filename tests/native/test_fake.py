@@ -37,7 +37,7 @@ def test_tokenizer_round_trips_bytes() -> None:
         "fake",
         "deepseek4",
         1,
-        279,
+        292,
     )
     custom = replace(e.info(), family="glm", is_glm_dsa=True)
     assert engine(info=custom).info() == custom

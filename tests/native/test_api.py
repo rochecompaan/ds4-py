@@ -20,7 +20,7 @@ from ds4py._native.api import (
 )
 from ds4py._native.loader import load_library
 from ds4py._native.modelcheck import NATIVE_REFUSED, PYTHON_ERROR, exit_error
-from ds4py._native.protocol import EngineConfig, ThinkMode, family_of
+from ds4py._native.protocol import EngineConfig, ModelInspection, ThinkMode, family_of
 from ds4py._native.structs import ABI_PROFILE_V1, ABI_PROFILE_V2, EngineOptions, LegacyEngineOptions
 from ds4py.engine.sampling import SamplingPolicy
 from ds4py.errors import (
@@ -94,7 +94,8 @@ def test_modelcheck_child_forwards_the_manifest_profile(monkeypatch: pytest.Monk
     monkeypatch.setattr(loader, "load_library", lambda path: lib)
     monkeypatch.setattr(api, "engine_options", spy)
     lib.fn = lambda name: lambda *args: 0 if name == "ds4_engine_open" else None
-    assert modelcheck.main(["library", "model", "cpu", "0"]) == 0
+    lib.has = lambda name: False
+    assert modelcheck.main(["library", modelcheck._plain(EngineConfig(Path("model"), backend="cpu"))]) == 0
     assert seen == [profile]
 
 
@@ -181,11 +182,12 @@ def test_modelcheck_forwards_embedded_mtp(monkeypatch: pytest.MonkeyPatch) -> No
 
     def run(command: list[str], **kwargs: Any) -> Any:
         seen.append(command)
-        return SimpleNamespace(returncode=0, stderr="")
+        return SimpleNamespace(returncode=0, stderr="", stdout='{"is_mistral5": false}')
 
     monkeypatch.setattr(modelcheck.subprocess, "run", run)
-    modelcheck.inspect_model(Path("libds4.so"), EngineConfig(Path("m.gguf"), mtp=True), Path("lock"))
-    assert seen[0][-1] == "1"
+    result = modelcheck.inspect_model(Path("libds4.so"), EngineConfig(Path("m.gguf"), mtp=True), Path("lock"))
+    assert result == ModelInspection(is_mistral5=False)
+    assert modelcheck._config_from_plain(seen[0][-1]).mtp is True
 
 
 def test_mtp_path_lifetime(stub_engine: Any, tmp_path: Path) -> None:
@@ -427,7 +429,9 @@ def test_open_environment_and_failure_cleanup(
     monkeypatch.setitem(lib._functions, "ds4_engine_open", observe)
     native = LibNative(lib)
     assert not native.restore_enabled
-    monkeypatch.setattr(api, "inspect_model", lambda *args: None)  # actual child refusal is covered by CPU build test
+    monkeypatch.setattr(
+        api, "inspect_model", lambda *args: ModelInspection(is_mistral5=False)
+    )  # actual child refusal is covered by CPU build test
     lock = tmp_path / "open.lock"
     monkeypatch.setenv("DS4_LOCK_FILE", str(lock))
     override = tmp_path / "user-override.metal"
@@ -480,7 +484,7 @@ def metal_native(stub_engine: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPat
         library_sha256="0" * 64,
         metal_sources={"metal/dense.metal": hashlib.sha256(b"first bundle").hexdigest()},
     )
-    monkeypatch.setattr(api, "inspect_model", lambda *args: None)
+    monkeypatch.setattr(api, "inspect_model", lambda *args: ModelInspection(is_mistral5=False))
     monkeypatch.setenv("DS4_LOCK_FILE", str(tmp_path / "native.lock"))
     monkeypatch.delenv("DS4_METAL_DENSE_SOURCE", raising=False)
     return LibNative(lib), shader
@@ -582,7 +586,7 @@ def test_open_engine_forwards_the_manifest_profile(
         library_sha256="0" * 64,
         metal_sources={},
     )
-    monkeypatch.setattr(api, "inspect_model", lambda *args: None)
+    monkeypatch.setattr(api, "inspect_model", lambda *args: ModelInspection(is_mistral5=False))
     original = api.engine_options
     seen = []
 
@@ -622,6 +626,38 @@ def test_existing_family_precedence_is_unchanged(deepseek41: bool, glm: bool, qw
 
 def test_mellum_family_precedes_qwen() -> None:
     assert family_of(deepseek41=False, glm=False, qwen=True, mellum=True) == "hermes"
+
+
+def test_mistral5_family_precedes_the_deepseek_fallback() -> None:
+    assert family_of(deepseek41=False, glm=False, qwen=False, mistral5=True) == "mistral5"
+    assert family_of(deepseek41=True, glm=True, qwen=True, mistral5=True) == "mistral5"
+
+
+def test_mistral_mtp_path_rejected_before_parent_open(
+    stub_engine: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from ds4py._native import api
+
+    engine, _ = stub_engine
+    monkeypatch.setenv("DS4_LOCK_FILE", str(tmp_path / "native.lock"))
+    engine._lib.manifest = SimpleNamespace(
+        abi_profile="ds4-v2-qwen4",
+        backend="cpu",
+        live_checks={},
+        source_commit="test",
+        library_sha256="0" * 64,
+        metal_sources={},
+    )
+    monkeypatch.setattr(api, "inspect_model", lambda *args: ModelInspection(is_mistral5=True))
+    opened = []
+    monkeypatch.setitem(engine._lib._functions, "ds4_engine_open", lambda *a: opened.append(a))
+    native = LibNative(engine._lib)
+    with pytest.raises(EngineError, match="embedded predictor"):
+        native.open_engine(EngineConfig(tmp_path / "model", backend="cpu", mtp_path=tmp_path / "drafter"))
+    assert opened == []
+    InstanceLock.acquire(tmp_path / "native.lock").close()
 
 
 def test_info_captured_once_on_open(stub_engine: Any) -> None:

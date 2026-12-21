@@ -1,15 +1,17 @@
 """Isolate ds4's inspection-time exits in a child process."""
 
 import ctypes
+import json
 import os
 import subprocess
 import sys
 import traceback
 from pathlib import Path
+from typing import Any
 
 from ds4py.errors import EngineError, EngineLockedError, ModelFileError
 
-from .protocol import EngineConfig
+from .protocol import EngineConfig, ModelInspection
 
 NATIVE_LOCKED = 2
 NATIVE_REFUSED = 3
@@ -31,7 +33,60 @@ def exit_error(status: int, stderr: str, model: Path, lock_file: Path) -> Engine
     return EngineError(f"model inspection exited with status {status}:\n" + "\n".join(lines[-20:]))
 
 
-def inspect_model(lib: Path, config: EngineConfig, lock_file: Path) -> None:
+def _plain(config: EngineConfig) -> str:
+    """Serialize one engine config as validated plain data for the child."""
+    return json.dumps(
+        {
+            "model": str(config.model),
+            "ctx": config.ctx,
+            "backend": config.backend,
+            "threads": config.threads,
+            "mtp_path": None if config.mtp_path is None else str(config.mtp_path),
+            "mtp_draft_tokens": config.mtp_draft_tokens,
+            "mtp": config.mtp,
+        }
+    )
+
+
+def _require_int(data: dict[str, Any], name: str) -> int:
+    value = data[name]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an integer")
+    return value
+
+
+def _require_str(data: dict[str, Any], name: str) -> str:
+    value = data[name]
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be a string")
+    return value
+
+
+def _require_bool(data: dict[str, Any], name: str) -> bool:
+    value = data[name]
+    if not isinstance(value, bool):
+        raise TypeError(f"{name} must be a boolean")
+    return value
+
+
+def _config_from_plain(raw: str) -> EngineConfig:
+    """Reconstruct an EngineConfig from plain data, rejecting wrong types."""
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise TypeError("inspection payload must be an object")
+    mtp_path = data.get("mtp_path")
+    return EngineConfig(
+        Path(_require_str(data, "model")),
+        ctx=_require_int(data, "ctx"),
+        backend=_require_str(data, "backend"),
+        threads=_require_int(data, "threads"),
+        mtp_path=None if mtp_path is None else Path(_require_str(data, "mtp_path")),
+        mtp_draft_tokens=_require_int(data, "mtp_draft_tokens"),
+        mtp=_require_bool(data, "mtp"),
+    )
+
+
+def inspect_model(lib: Path, config: EngineConfig, lock_file: Path) -> ModelInspection:
     result = subprocess.run(
         [
             sys.executable,
@@ -39,9 +94,7 @@ def inspect_model(lib: Path, config: EngineConfig, lock_file: Path) -> None:
             "-m",
             "ds4py._native.modelcheck",
             str(lib),
-            str(config.model),
-            config.backend,
-            str(int(config.mtp)),
+            _plain(config),
         ],
         env={**os.environ, "DS4_LOCK_FILE": str(lock_file)},
         capture_output=True,
@@ -51,6 +104,12 @@ def inspect_model(lib: Path, config: EngineConfig, lock_file: Path) -> None:
     error = exit_error(result.returncode, result.stderr, config.model, lock_file)
     if error is not None:
         raise error
+    try:
+        payload = json.loads(result.stdout)
+        is_mistral5 = bool(payload["is_mistral5"])
+    except (ValueError, KeyError, TypeError) as error:
+        raise EngineError(f"model inspection returned an invalid result: {error}") from error
+    return ModelInspection(is_mistral5=is_mistral5)
 
 
 def main(argv: list[str]) -> int:
@@ -59,15 +118,20 @@ def main(argv: list[str]) -> int:
         from .loader import load_library  # noqa: PLC0415 - Keep child-only imports out of the parent.
 
         lib = load_library(Path(argv[0]))
+        config = _config_from_plain(argv[1])
         options = engine_options(
-            EngineConfig(Path(argv[1]), backend=argv[2], mtp=argv[3] == "1"),
+            config,
             inspect_only=True,
             profile=lib.manifest.abi_profile,
         )
         raw = ctypes.c_void_p()
         if lib.fn("ds4_engine_open")(ctypes.byref(raw), ctypes.byref(options)):
             return NATIVE_REFUSED
-        lib.fn("ds4_engine_close")(raw)
+        try:
+            is_mistral5 = bool(lib.fn("ds4_engine_is_mistral5")(raw)) if lib.has("ds4_engine_is_mistral5") else False
+        finally:
+            lib.fn("ds4_engine_close")(raw)
+        print(json.dumps({"is_mistral5": is_mistral5}))
         return 0  # noqa: TRY300 - Keep close failures inside the child's error boundary.
     except Exception:  # noqa: BLE001 - The child reports every inspection failure to its parent.
         traceback.print_exc()
