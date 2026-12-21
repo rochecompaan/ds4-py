@@ -423,17 +423,16 @@ def _run_blocks(
         return block
 
     native = native_for(script=script, speculative=eval_speculative)
-    if tool:
-        if family == "mistral5":
-            native._info = replace(
-                native._info,
-                family="mistral5",
-                is_mistral5=True,
-                model_id=8,
-                mistral5_model_id="mistral-5-nano",
-            )
-        else:
-            native._info = replace(native._info, family="qwen", is_qwen4=True)
+    if family == "mistral5":
+        native._info = replace(
+            native._info,
+            family="mistral5",
+            is_mistral5=True,
+            model_id=8,
+            mistral5_model_id="mistral-5-nano",
+        )
+    elif tool:
+        native._info = replace(native._info, family="qwen", is_qwen4=True)
     worker = EngineWorker(native, EngineConfig(Path("f"), ctx=100, mtp=speculative))
     transcript = Transcript()
     transcript.append([5, 6], "user")
@@ -453,8 +452,9 @@ def _run_blocks(
     events = list(worker.submit(job))
     position = worker.call(lambda e, s: s.pos()).result()
     sampled = list(stream.sampled_tokens if stream is not None else job.sampled_tokens)
+    info = worker.info
     worker.close()
-    return events, transcript.tokens, stream, position, rng.state.value, sampled
+    return events, transcript.tokens, stream, position, rng.state.value, sampled, info
 
 
 @pytest.mark.parametrize("family", ["qwen", "mistral5"])
@@ -893,6 +893,12 @@ def test_empty_speculative_block_after_cancellation_is_interrupted(max_tokens: i
 
 
 # --- Mistral embedded MTP parity -------------------------------------------------
+
+
+def test_mistral_family_identity_applies_without_tools() -> None:
+    *_, info = _run_blocks(speculative=True, tool=False, family="mistral5", max_tokens=1)
+    assert info.family == "mistral5"
+    assert info.is_mistral5 is True
 
 
 def test_mistral_speculative_step_returns_multi_token_blocks() -> None:
