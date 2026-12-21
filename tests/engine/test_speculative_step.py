@@ -43,23 +43,24 @@ def native_for(
 def mistral_native_for(
     *,
     mtp_draft_tokens: int = 3,
+    has_speculative: bool = True,
     speculative: Any = None,
     script: Any = None,
 ) -> FakeNative:
-    info = replace(
-        FakeNative()._info,
+    native = native_for(
+        mtp_draft_tokens=mtp_draft_tokens,
+        has_speculative=has_speculative,
+        speculative=speculative,
+        script=script,
+    )
+    native._info = replace(
+        native._info,
         family="mistral5",
         is_mistral5=True,
         model_id=8,
         mistral5_model_id="mistral-5-nano",
-        mtp_draft_tokens=mtp_draft_tokens,
-        has_speculative=True,
     )
-    return FakeNative(
-        info=info,
-        speculative=speculative,
-        script=script if script is not None else reply(b"ok"),
-    )
+    return native
 
 
 def run(
@@ -422,17 +423,12 @@ def _run_blocks(
                 rng.value = value ^ (value >> 31)
         return block
 
-    native = native_for(script=script, speculative=eval_speculative)
     if family == "mistral5":
-        native._info = replace(
-            native._info,
-            family="mistral5",
-            is_mistral5=True,
-            model_id=8,
-            mistral5_model_id="mistral-5-nano",
-        )
-    elif tool:
-        native._info = replace(native._info, family="qwen", is_qwen4=True)
+        native = mistral_native_for(script=script, speculative=eval_speculative)
+    else:
+        native = native_for(script=script, speculative=eval_speculative)
+        if tool:
+            native._info = replace(native._info, family="qwen", is_qwen4=True)
     worker = EngineWorker(native, EngineConfig(Path("f"), ctx=100, mtp=speculative))
     transcript = Transcript()
     transcript.append([5, 6], "user")
@@ -470,9 +466,10 @@ def test_speculative_step_matches_plain_at_stop_and_tool_boundaries(family: str)
         assert speculative[4:] == plain[4:]
 
 
-def test_complete_speculative_block_matches_serial_rng_consumption() -> None:
-    speculative = _run_blocks(speculative=True, tool=False, text="abc", max_tokens=3, native_rng=True)
-    plain = _run_blocks(speculative=False, tool=False, text="abc", max_tokens=3)
+@pytest.mark.parametrize("family", ["qwen", "mistral5"])
+def test_complete_speculative_block_matches_serial_rng_consumption(family: str) -> None:
+    speculative = _run_blocks(speculative=True, tool=False, text="abc", max_tokens=3, native_rng=True, family=family)
+    plain = _run_blocks(speculative=False, tool=False, text="abc", max_tokens=3, family=family)
     assert speculative[:2] == plain[:2]
     assert speculative[3] == plain[3]
     assert speculative[4] == plain[4] == 12793040940332582595
@@ -554,7 +551,8 @@ def test_speculative_step_matches_plain_at_stop_sequences() -> None:
     assert speculative[5] == plain[5]
 
 
-def test_cancellation_publishes_only_the_completed_native_block() -> None:
+@pytest.mark.parametrize("native_factory", [native_for, mistral_native_for], ids=["default", "mistral5"])
+def test_cancellation_publishes_only_the_completed_native_block(native_factory: Any) -> None:
     cancelled = threading.Event()
     calls = 0
 
@@ -564,7 +562,7 @@ def test_cancellation_publishes_only_the_completed_native_block() -> None:
         cancelled.set()
         return [first, first + 1]
 
-    with ds4py.open("f.gguf", native=native_for(speculative=speculative), mtp=True, cancel=cancelled) as engine:
+    with ds4py.open("f.gguf", native=native_factory(speculative=speculative), mtp=True, cancel=cancelled) as engine:
         session = engine.session()
         session.append_tokens([5, 6], "user")
         events = list(session.run_round(max_tokens=10))
@@ -574,19 +572,25 @@ def test_cancellation_publishes_only_the_completed_native_block() -> None:
     assert len([call for call in native_calls if call[0] == "note_output"]) == 2
 
 
-def test_speculative_context_reserve_rewinds_the_suffix() -> None:
+@pytest.mark.parametrize("native_factory", [native_for, mistral_native_for], ids=["default", "mistral5"])
+def test_speculative_context_reserve_rewinds_the_suffix(native_factory: Any) -> None:
     def speculative(first: int, *args: Any) -> list[int]:
         return list(range(first, first + 10))
 
-    events, calls = run(native_for(speculative=speculative), mtp=True, max_tokens=10, ctx=10)
+    events, calls = run(native_factory(speculative=speculative), mtp=True, max_tokens=10, ctx=10)
     assert events[-1] == Stopped("context_reserve")
     assert ("rewind", 9) in calls
     assert len([call for call in calls if call[0] == "note_output"]) == 7
 
 
-def test_speculative_reserve_resume_does_not_reset_presence() -> None:
-    native = native_for(speculative=lambda first, *args: [first, first + 1])
-    with ds4py.open("f.gguf", ctx=673, think=ThinkMode.NONE, native=native, mtp=True) as engine:
+@pytest.mark.parametrize(
+    ("native_factory", "ctx"),
+    [(native_for, 673), (mistral_native_for, 12)],
+    ids=["default", "mistral5"],
+)
+def test_speculative_reserve_resume_does_not_reset_presence(native_factory: Any, ctx: int) -> None:
+    native = native_factory(speculative=lambda first, *args: [first, first + 1])
+    with ds4py.open("f.gguf", ctx=ctx, think=ThinkMode.NONE, native=native, mtp=True) as engine:
         engine.configure_sampling(presence_penalty=1.5)
         session = engine.session()
         session.append_user("hi")
@@ -609,11 +613,12 @@ def test_speculative_reserve_resume_does_not_reset_presence() -> None:
         assert [call for call in calls if call[0] == "note_output"] == [("note_output", token) for token in retained]
 
 
-def test_payload_round_trip_after_speculative_rewind() -> None:
+@pytest.mark.parametrize("native_factory", [native_for, mistral_native_for], ids=["default", "mistral5"])
+def test_payload_round_trip_after_speculative_rewind(native_factory: Any) -> None:
     def speculative(first: int, *args: Any) -> list[int]:
         return [first, FAKE_EOS, first + 1]
 
-    with ds4py.open("f.gguf", native=native_for(speculative=speculative), mtp=True) as engine:
+    with ds4py.open("f.gguf", native=native_factory(speculative=speculative), mtp=True) as engine:
         session = engine.session()
         session.append_tokens([5, 6], "user")
         assert list(session.run_round())[-1] == Stopped("stop_token")
@@ -911,86 +916,3 @@ def test_mistral_speculative_step_returns_multi_token_blocks() -> None:
     assert blocks == [("eval_speculative", 112, 3, (112, 113, 114))]
     assert all(len(block[3]) > 1 for block in blocks)
     assert [call for call in calls if call[0] == "note_output"] == [("note_output", token) for token in (112, 113, 114)]
-
-
-def test_mistral_speculative_matches_serial_multi_token_rng() -> None:
-    speculative = _run_blocks(
-        speculative=True, tool=False, text="abc", max_tokens=3, native_rng=True, family="mistral5"
-    )
-    plain = _run_blocks(speculative=False, tool=False, text="abc", max_tokens=3, native_rng=True, family="mistral5")
-    assert speculative[:2] == plain[:2]
-    assert speculative[3] == plain[3]
-    assert speculative[4] == plain[4] == 12793040940332582595
-
-
-def test_mistral_speculative_context_reserve_rewinds_the_suffix() -> None:
-    def speculative(first: int, *args: Any) -> list[int]:
-        return list(range(first, first + 10))
-
-    events, calls = run(mistral_native_for(speculative=speculative), mtp=True, max_tokens=10, ctx=10)
-    assert events[-1] == Stopped("context_reserve")
-    assert ("rewind", 9) in calls
-    assert len([call for call in calls if call[0] == "note_output"]) == 7
-
-
-def test_mistral_speculative_reserve_resume_does_not_reset_presence() -> None:
-    native = mistral_native_for(speculative=lambda first, *args: [first, first + 1])
-    with ds4py.open("f.gguf", ctx=12, think=ThinkMode.NONE, native=native, mtp=True) as engine:
-        engine.configure_sampling(presence_penalty=1.5)
-        session = engine.session()
-        session.append_user("hi")
-        events = session.run_round()
-        initial = []
-        for event in events:
-            initial.append(event)
-            if isinstance(event, ReserveReached):
-                pause = event
-                break
-        else:
-            raise AssertionError("speculative round did not pause")
-        session._worker.call(lambda e, s: setattr(s, "_ctx", 1024)).result()
-        pause.resume(0)
-        completed = [*initial, *list(events)]
-        assert completed[-1] == Stopped("stop_token")
-        calls = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
-        assert calls.count(("begin_sampling", 1.5)) == 1
-        retained = [event.id for event in completed if isinstance(event, Token)]
-        assert [call for call in calls if call[0] == "note_output"] == [("note_output", token) for token in retained]
-
-
-def test_mistral_payload_round_trip_after_speculative_rewind() -> None:
-    def speculative(first: int, *args: Any) -> list[int]:
-        return [first, FAKE_EOS, first + 1]
-
-    with ds4py.open("f.gguf", native=mistral_native_for(speculative=speculative), mtp=True) as engine:
-        session = engine.session()
-        session.append_tokens([5, 6], "user")
-        assert list(session.run_round())[-1] == Stopped("stop_token")
-        assert session.transcript.tokens == (5, 6, 112)
-        saved = io.BytesIO()
-        session.save_payload(saved, header=b"test")
-        payload = saved.getvalue()
-        assert payload[:4] == b"test"
-        loaded = session.load_payload(io.BytesIO(payload[4:]), payload_bytes=len(payload) - 4)
-        assert loaded == [5, 6, 112]
-        assert session._worker.call(lambda e, s: s.tokens()).result() == loaded
-
-
-def test_mistral_cancellation_publishes_only_the_completed_native_block() -> None:
-    cancelled = threading.Event()
-    calls = 0
-
-    def speculative(first: int, *args: Any) -> list[int]:
-        nonlocal calls
-        calls += 1
-        cancelled.set()
-        return [first, first + 1]
-
-    with ds4py.open("f.gguf", native=mistral_native_for(speculative=speculative), mtp=True, cancel=cancelled) as engine:
-        session = engine.session()
-        session.append_tokens([5, 6], "user")
-        events = list(session.run_round(max_tokens=10))
-        native_calls = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
-    assert events[-1] == Stopped("interrupted")
-    assert calls == 1
-    assert len([call for call in native_calls if call[0] == "note_output"]) == 2
