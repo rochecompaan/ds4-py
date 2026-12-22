@@ -46,7 +46,7 @@ from .pause import resolve_control
 from .reserve import ReserveAuthority, ReserveOperations, legacy_context
 
 if TYPE_CHECKING:
-    from .logits import LogitsView
+    from .logits import LogitsHook
     from .plan import Plan
     from .prefix import PrefixTurn
     from .tool_prompt import ToolDefinition
@@ -270,7 +270,7 @@ class Session:
         self._system_prefix_store = SessionStore()
         self._rng = Rng(engine.sampling_defaults.seed)
         self._decode_step: DecodeStep | None = None
-        self._logits_hooks: list[Callable[[LogitsView], None]] = []
+        self._logits_hooks: list[LogitsHook] = []
         self._lifecycle = SessionLifecycle()
 
     @property
@@ -644,14 +644,17 @@ class Session:
         self._require_idle_before_chat()
         return chat_ops.append_system_note(self, text, subtype)
 
-    def add_logits_hook(self, hook: Callable[[LogitsView], None]) -> None:
+    def add_logits_hook(self, hook: LogitsHook) -> None:
         """Register a lazy pre-sample hook on the worker-thread decode path.
 
         Registration is allowed only between rounds. Each invocation receives
         a reusable LogitsView whose sampled history includes any accepted
-        staging prefix, before that prefix is published to the caller.
-        The hook must not call engine, session, harness, cancellation, or
-        blocking-I/O APIs; those calls can deadlock the native worker.
+        staging prefix, before that prefix is published to the caller. Hooks
+        implementing CooperativeLogitsHook may permit native speculation
+        outside regions selected by their region predicate; other hooks force
+        the ordinary one-token decode path. Hooks run synchronously on the
+        worker thread and must not call engine, session, harness, cancellation,
+        or blocking-I/O APIs; those calls can deadlock the native worker.
         """
         history = self._history
         with history.mutation_lock:

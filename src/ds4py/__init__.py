@@ -1,6 +1,7 @@
 """Python interface to ds4."""
 
 from ._native.protocol import ThinkMode
+from .engine.logits import CooperativeLogitsHook, LogitsHook, LogitsView
 from .engine.session import Engine, Session, open
 from .errors import (
     AbiError,
@@ -23,12 +24,15 @@ __all__ = [
     "AbiMismatch",
     "BuildError",
     "CheckpointError",
+    "CooperativeLogitsHook",
     "Ds4pyError",
     "Engine",
     "EngineError",
     "EngineLockedError",
     "LibraryAlreadyLoaded",
     "LibraryNotFound",
+    "LogitsHook",
+    "LogitsView",
     "MissingBinding",
     "ModelFileError",
     "Session",

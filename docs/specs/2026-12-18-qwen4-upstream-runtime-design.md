@@ -227,7 +227,14 @@ cancellation callback, turns a zero status without cancellation into
 wrapper.
 
 Production `SpeculativeStep` has `hooks_every_sample=False`; `generate()` keeps
-its existing `PlainStep` replacement when logits hooks exist. Selection
+its existing `PlainStep` replacement for ordinary and custom steps when logits
+hooks exist. The concrete speculative step instead delegates to
+`DecodeContext.requires_plain_decode`: a missing region predicate, a missing
+stream, or any predicate that does not return exactly `False` forces one-token
+decoding. A fully cooperative hook set may use native blocks in permitted
+regions. When a block changes the requested region, the step rewinds before
+the boundary token and replays it so the next sample recomputes logits at the
+boundary position. Selection
 requires both `EngineInfo.mtp_draft_tokens > 1` and
 `EngineInfo.has_speculative`. `DecodeContext.remaining` is a public read-only
 remaining-token budget. The step reads it before accepting the sampled first
@@ -237,8 +244,10 @@ calls with budget one, never zero.
 Each block uses `begin_staging()`, `stage()`, `publish()`, and `discard()`.
 Native speculative evaluation already evaluates and commits the returned
 block, so the step never calls ordinary `eval` for those returned tokens. The
-step checks cancellation before every block, never falls back after a block
-starts, and leaves native position at `block_start + kept`. Only the retained
+step checks cancellation before every block and only falls back after a block
+starts for the cooperative boundary or the exact-sampling restart below, which
+rewind before the boundary token and replay it. Ordinary blocks leave native
+position at `block_start + kept`. Only the retained
 prefix publishes transcript/parser/event/sampled-history changes and calls
 `note_output`. Stop, tool completion, malformed parser input, stop sequences,
 token/context limits, native errors, rewind errors, and hook errors never
@@ -247,12 +256,14 @@ publish uncertain suffixes.
 When a tool opener changes the greedy requirement inside an exact-sampling
 block, the step applies upstream's replacement/re-evaluation restart only if
 `mtp_exact_sampling && temperature > 0` and a later token remains
-(`ti + 1 < ntok`). It publishes the boundary prefix once, rewinds to before the
-boundary token, and re-evaluates only that token to restore logits before the
-next sample. The final block token is not unnecessarily rewound and
-re-evaluated. Because Qwen4-35B itself has no structural greedy transition,
-the reachable restart fixture uses a non-Qwen4 exact-sampling parser family;
-Qwen4 fixtures assert the upstream non-greedy behavior instead.
+(`ti + 1 < ntok`). The cooperative boundary uses the same replay: when a staged
+token flips the requested region, the step publishes the boundary prefix once,
+rewinds to before the boundary token, and re-evaluates only that token to
+restore logits before the next sample. The final block token is not
+unnecessarily rewound and re-evaluated. Because Qwen4-35B itself has no
+structural greedy transition, the reachable restart fixture uses a non-Qwen4
+exact-sampling parser family; Qwen4 fixtures assert the upstream non-greedy
+behavior instead.
 
 Tests compare serial and speculative native position, transcript, sampled
 history, parser state, ordered events, terminal reason, and RNG state. They
