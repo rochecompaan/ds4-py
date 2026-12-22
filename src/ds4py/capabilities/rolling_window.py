@@ -304,11 +304,7 @@ class RollingWindow(ContextStrategy):
     async def before_model_request(
         self, ctx: RunContext[object], request_context: ModelRequestContext
     ) -> ModelRequestContext:
-        media_store = getattr(self.binder.session, "media_store", None)
-        if media_store is not None:
-            from ds4py.media import resolve_media_backed_urls  # noqa: PLC0415 - Keep the media import out of the capability's import path.
-
-            await resolve_media_backed_urls(ctx.messages, media_store)
+        await self.resolve_media(ctx.messages)
         self._normalize_harness_history(ctx.messages)
         ensure_message_keys(ctx.messages)
         state = self._state
