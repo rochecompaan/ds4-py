@@ -113,6 +113,17 @@ class Engine:
         """True only when every symbol a vision session needs is present."""
         return self._worker.call(lambda e, s: e.has_vision_encoder()).result()
 
+    def native_snapshot_supported(self) -> bool:
+        """True when the in-memory session snapshot checkpoint works.
+
+        Upstream dd23541 provides ``mistral5_session_save_payload`` for the disk
+        staged payload, but ``ds4_session_payload_bytes`` has no Mistral branch,
+        so ``ds4_session_save_snapshot`` fails for Mistral 5. The optional
+        in-memory ``SYSTEM`` checkpoint is skipped for Mistral; the text disk
+        cache and old families are unchanged.
+        """
+        return not self.info.is_mistral5
+
     def _chat_begin(self) -> list[int]:
         return self._worker.call(lambda e, s: e.chat_begin()).result()
 

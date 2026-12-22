@@ -370,10 +370,15 @@ class SessionHistory:
             return
         sync_system_prefix(self._session, tokens, has_vision=has_vision)
         # An image-conditioned transcript cannot hold a native snapshot
-        # checkpoint. Skip it whenever Python spans or stale native image state
-        # exist, or when the first boundaries will commit image spans, instead of
-        # failing chat start (image state is rebuilt on replay).
-        if not has_vision and not vision.image_conditioned(self._session):
+        # checkpoint, and Mistral 5 cannot save one at all (its payload_bytes has
+        # no Mistral branch, so ds4_session_save_snapshot fails). Skip it in both
+        # cases; the text disk cache still prefills/restores, and the image state
+        # is rebuilt on replay.
+        if (
+            not has_vision
+            and not vision.image_conditioned(self._session)
+            and self._session.engine.native_snapshot_supported()
+        ):
             self._checkpoint_native(SYSTEM)
 
     def _set_chat(self) -> None:

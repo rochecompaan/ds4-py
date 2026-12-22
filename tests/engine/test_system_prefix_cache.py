@@ -498,3 +498,50 @@ def test_greedy_tokens_match_without_cache_and_with_cold_and_warm_cache(
     assert warm[:2] == without_cache[:2]
     assert cold[2]
     assert warm[2] == []
+
+
+def mistral_native(**kwargs: Any) -> FakeNative:
+    """A Mistral 5 engine whose upstream ``ds4_session_payload_bytes`` lacks a Mistral branch."""
+    info = replace(
+        FakeNative()._info,
+        name="mistral5-mini",
+        model_id=10,
+        family="mistral5",
+        is_mistral5=True,
+        mistral5_model_id="mistral-5-mini",
+    )
+    return FakeNative(info=info, script=reply(b"ok"), **kwargs)
+
+
+def test_mistral_chat_start_skips_system_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail_save_snapshot(self: Any) -> Any:
+        raise AssertionError("save_snapshot must not run for Mistral")
+
+    monkeypatch.setattr(FakeSession, "save_snapshot", fail_save_snapshot)
+    with ds4py.open("f.gguf", ctx=1024, native=mistral_native()) as engine:
+        session = engine.session()
+        events = capture(session)
+        session.start_chat()
+        # The optional in-memory SYSTEM snapshot is skipped for Mistral, but the
+        # system prefix is still prefilled (the text disk cache path is untouched).
+        assert session.history.checkpoint_tokens == {}
+        assert session.transcript.tokens
+        assert positive_prefills(events)
+        # The first text prompt still generates after the skipped checkpoint.
+        session.append_user("hello")
+        generated = [event for event in session.run_round(max_tokens=4) if isinstance(event, Token)]
+        assert generated
+
+
+def test_old_family_chat_start_keeps_system_snapshot() -> None:
+    with fake_engine() as engine:  # deepseek4 default family
+        session = engine.session()
+        session.start_chat()
+        assert session.history.checkpoint_tokens == {SYSTEM: len(session.transcript)}
+
+
+def test_mistral_file_payload_save_policy_unchanged() -> None:
+    with ds4py.open("f.gguf", ctx=1024, native=mistral_native()) as engine:
+        session = engine.session()
+        # The disk staged payload path is not disabled: text sessions still save.
+        assert session.file_payloads_supported()
