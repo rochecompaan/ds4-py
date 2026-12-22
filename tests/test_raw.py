@@ -248,6 +248,33 @@ def test_raw_and_agent_parsers_expose_identical_memory_options() -> None:
     assert _memory_actions(agent_cli.parser()) == expected
 
 
+def test_raw_and_tp_worker_parsers_expose_identical_engine_options() -> None:
+    import argparse
+
+    def engine_actions(parser: Any) -> dict[str, tuple[tuple[str, ...], object]]:
+        result: dict[str, list[str]] = {}
+        defaults: dict[str, object] = {}
+        for action in parser._actions:
+            if action.dest in {"model", "ctx", "threads", "lib", "backend"}:
+                result.setdefault(action.dest, []).extend(action.option_strings)
+                defaults.setdefault(action.dest, action.default)
+        return {dest: (tuple(sorted(result[dest])), defaults[dest]) for dest in result}
+
+    raw = argparse.ArgumentParser()
+    cli._configure_raw(raw)
+    tp_worker = argparse.ArgumentParser()
+    cli._configure_tp_worker(tp_worker)
+    expected = {
+        "model": (("-m",), "ds4flash.gguf"),
+        "ctx": (("-c",), 100_000),
+        "threads": (("-t",), 0),
+        "lib": (("--lib",), None),
+        "backend": (("--backend", "--cpu", "--cuda", "--metal"), None),
+    }
+    assert engine_actions(raw) == expected
+    assert engine_actions(tp_worker) == expected
+
+
 def test_trace_reader_accepts_c_style_lines_and_requires_raw_run(
     tmp_path: Path,
 ) -> None:

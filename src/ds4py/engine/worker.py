@@ -49,8 +49,12 @@ from .events import (
 from .plan import Plan, plan_sync
 
 if TYPE_CHECKING:
+    from types import FrameType
+
     from .transcript import Transcript
     from .vision import VisionSpan
+
+    _InterruptHandler = Callable[[int, FrameType | None], object] | int | None
 
 SYSTEM = "system"
 _END = sentinel("_END")
@@ -60,33 +64,73 @@ _STOP = sentinel("_STOP")
 # that has no cancel API. A no-op handler for a dedicated signal gives that
 # signal a disposition, so pthread_kill on the worker thread interrupts the
 # blocking accept() with EINTR; ds4_tp_create then fails and the normal
-# engine/lock cleanup runs instead of leaking. The signal is installed only for
-# the leader startup window and restored afterwards.
+# engine/lock cleanup runs instead of leaking. The handler is owned by a
+# refcounted, lock-serialized install/restore so overlapping leader
+# constructions cannot race each other into a SIG_DFL restore.
 _TP_INTERRUPT_SIGNAL = signal.SIGUSR1
 _TP_INTERRUPT_GRACE = 30.0  # Covers a slow inspection child before accept().
+
+_interrupt_lock = threading.Lock()
+_interrupt_count = 0
+_interrupt_original: _InterruptHandler = None
 
 
 def _ignore_signal(signum: int, frame: object) -> None:
     """No-op handler: gives _TP_INTERRUPT_SIGNAL a disposition, not an action."""
 
 
-def _interrupt_native_call(thread: threading.Thread) -> None:
-    """Interrupt a worker thread blocked in a native accept()/read() syscall.
+def _install_interrupt_handler() -> bool:
+    """Install the no-op interrupt handler (refcounted); False when skipped.
 
-    The interrupt may first land during the inspection subprocess (whose
-    waitpid is retried), so keep signalling until the thread actually exits or
-    the grace elapses. The caller still performs the normal unbounded join.
+    Installing a signal handler is main-thread-only, so a background-thread
+    open returns False and the interrupt mechanism is skipped without breaking
+    the open. The first install captures the original disposition; the last
+    release restores it exactly once.
+    """
+    global _interrupt_count, _interrupt_original  # noqa: PLW0603 - Module-level refcount ownership.
+    with _interrupt_lock:
+        if _interrupt_count == 0:
+            try:
+                _interrupt_original = signal.signal(_TP_INTERRUPT_SIGNAL, _ignore_signal)
+            except ValueError:
+                return False  # Not the main thread: skip the interrupt mechanism.
+        _interrupt_count += 1
+        return True
+
+
+def _restore_interrupt_handler() -> None:
+    """Restore the original interrupt disposition when the last user releases it."""
+    global _interrupt_count  # noqa: PLW0603 - Module-level refcount ownership.
+    with _interrupt_lock:
+        _interrupt_count -= 1
+        if _interrupt_count == 0:
+            signal.signal(_TP_INTERRUPT_SIGNAL, _interrupt_original)
+
+
+def _interrupt_native_call(thread: threading.Thread, binding: threading.Event) -> None:
+    """Interrupt a worker thread blocked in the TP bind window (native accept).
+
+    The accept has no upstream cancel API, so the thread is interrupted with
+    SIGUSR1 only while it is actually inside bind_tp_transport. A thread still
+    in the inspection child is waited for briefly; a thread that already
+    finished startup is never signalled (the caller skips it via ready.done()).
     """
     deadline = time.monotonic() + _TP_INTERRUPT_GRACE
     while thread.is_alive() and time.monotonic() < deadline:
-        ident = thread.ident
-        if ident is None:
-            return
-        try:
-            signal.pthread_kill(ident, _TP_INTERRUPT_SIGNAL)
-        except ValueError, OSError:
-            return
-        time.sleep(0.02)
+        if binding.is_set():
+            ident = thread.ident
+            if ident is None:
+                return
+            try:
+                signal.pthread_kill(ident, _TP_INTERRUPT_SIGNAL)
+            except ValueError, OSError:
+                return
+            time.sleep(0.02)
+        else:
+            # Before the bind window (inspect) or already past it. The caller
+            # only reaches here when startup is still pending, so a thread not
+            # yet binding will enter the window shortly; wait for it.
+            time.sleep(0.02)
 
 
 @dataclass(frozen=True)
@@ -229,26 +273,29 @@ class EngineWorker:
         self._lock = threading.Lock()
         self._closed = False
         self._poisoned_by: BaseException | None = None
+        self._binding_tp = threading.Event()
         ready: Future[EngineInfo] = Future()
         self._thread = threading.Thread(target=self._run, args=(config, ready), daemon=True)
         tp_leader = config.tp is not None and config.tp.role == "leader"
-        previous_interrupt: object = None
-        if tp_leader:
-            previous_interrupt = signal.signal(_TP_INTERRUPT_SIGNAL, _ignore_signal)
+        interrupt_installed = _install_interrupt_handler() if tp_leader else False
+        started = False
         try:
             self._thread.start()
+            started = True
             self.info: EngineInfo = ready.result()
         except BaseException:
             # A leader blocked in the native accept() must be interruptible so
-            # its engine/transport/lock cleanup runs instead of leaking. Old
-            # (non-TP) startup keeps the original unbounded close semantics.
-            if tp_leader and self._thread.is_alive():
-                _interrupt_native_call(self._thread)
-            self.close()
+            # its engine/transport/lock cleanup runs instead of leaking. Skip
+            # the interrupt once startup already finished or errored (ready
+            # done), and for a non-leader keep the original unbounded close.
+            if started and tp_leader and interrupt_installed and not ready.done() and self._thread.is_alive():
+                _interrupt_native_call(self._thread, self._binding_tp)
+            if started:
+                self.close()
             raise
         finally:
-            if previous_interrupt is not None:
-                signal.signal(_TP_INTERRUPT_SIGNAL, previous_interrupt)
+            if interrupt_installed:
+                _restore_interrupt_handler()
 
     def _enqueue(self, item: _Submission | _Call | _STOP) -> None:
         # Serialize admission with the stop marker, including concurrent close().
@@ -300,7 +347,11 @@ class EngineWorker:
                 engine = self._native.open_engine(config)
                 cleanup.callback(engine.close)
                 if config.tp is not None and config.tp.role == "leader":
-                    engine.bind_tp_transport()
+                    self._binding_tp.set()
+                    try:
+                        engine.bind_tp_transport()
+                    finally:
+                        self._binding_tp.clear()
                 session = engine.create_session(config.ctx)
                 cleanup.callback(session.close)
                 cleanup.callback(self._close_checkpoints)

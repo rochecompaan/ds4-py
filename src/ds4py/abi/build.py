@@ -177,6 +177,9 @@ def _build_manifest(  # noqa: PLR0913, PLR0917 - Manifest construction mirrors t
     if not known:
         print("warning: unknown ds4 header hashes", file=log)
     tp_hashes = probe.tp_header_hashes(src)
+    tp_known = probe.tp_headers_known(tp_hashes)
+    if not tp_known:
+        print("warning: unknown ds4_tp.h header hashes", file=log)
     tp_layout = probe.probe_tp_layout(src, cc, work / "tp-layout") if tp_hashes else None
     tp_signatures = probe.probe_tp_signatures(src, TP_BINDINGS, cc, work / "tp-signatures")
     try:
@@ -202,6 +205,7 @@ def _build_manifest(  # noqa: PLR0913, PLR0917 - Manifest construction mirrors t
         headers=hashes,
         headers_known=known,
         tp_headers=tp_hashes,
+        tp_headers_known=tp_known,
         tp_layouts={"ds4_tp_identity": tp_layout} if tp_layout is not None else {},
         tp_bindings={
             b.name: BindingRecord(

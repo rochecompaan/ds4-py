@@ -61,6 +61,8 @@ def format_report(r: CheckReport) -> str:
         f"ds4 tree: {tree}",
         f"headers:  {'known' if m.headers_known else 'unknown'}",
     ]
+    if m.tp_headers:
+        lines.append(f"tp headers:  {'known' if m.tp_headers_known else 'unknown'}")
     for warning in v.warnings:
         lines.append(
             f"          warning: {warning.replace(': ', ' ', 1)}; "
