@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import signal
 import threading
 import time
-import warnings
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future
 from contextlib import ExitStack
@@ -55,11 +55,38 @@ if TYPE_CHECKING:
 SYSTEM = "system"
 _END = sentinel("_END")
 _STOP = sentinel("_STOP")
-# Bound the worker-thread join during shutdown. A normal shutdown is immediate;
-# only an uninterruptible native call (the TP leader's accept() waiting for a
-# worker that never connects) can outlive it, and the daemon thread must not
-# turn close() into a hang.
-_SHUTDOWN_JOIN_TIMEOUT = 5.0
+
+# The tensor-parallel leader binds its transport with an upstream raw accept()
+# that has no cancel API. A no-op handler for a dedicated signal gives that
+# signal a disposition, so pthread_kill on the worker thread interrupts the
+# blocking accept() with EINTR; ds4_tp_create then fails and the normal
+# engine/lock cleanup runs instead of leaking. The signal is installed only for
+# the leader startup window and restored afterwards.
+_TP_INTERRUPT_SIGNAL = signal.SIGUSR1
+_TP_INTERRUPT_GRACE = 30.0  # Covers a slow inspection child before accept().
+
+
+def _ignore_signal(signum: int, frame: object) -> None:
+    """No-op handler: gives _TP_INTERRUPT_SIGNAL a disposition, not an action."""
+
+
+def _interrupt_native_call(thread: threading.Thread) -> None:
+    """Interrupt a worker thread blocked in a native accept()/read() syscall.
+
+    The interrupt may first land during the inspection subprocess (whose
+    waitpid is retried), so keep signalling until the thread actually exits or
+    the grace elapses. The caller still performs the normal unbounded join.
+    """
+    deadline = time.monotonic() + _TP_INTERRUPT_GRACE
+    while thread.is_alive() and time.monotonic() < deadline:
+        ident = thread.ident
+        if ident is None:
+            return
+        try:
+            signal.pthread_kill(ident, _TP_INTERRUPT_SIGNAL)
+        except ValueError, OSError:
+            return
+        time.sleep(0.02)
 
 
 @dataclass(frozen=True)
@@ -204,14 +231,24 @@ class EngineWorker:
         self._poisoned_by: BaseException | None = None
         ready: Future[EngineInfo] = Future()
         self._thread = threading.Thread(target=self._run, args=(config, ready), daemon=True)
-        self._thread.start()
+        tp_leader = config.tp is not None and config.tp.role == "leader"
+        previous_interrupt: object = None
+        if tp_leader:
+            previous_interrupt = signal.signal(_TP_INTERRUPT_SIGNAL, _ignore_signal)
         try:
+            self._thread.start()
             self.info: EngineInfo = ready.result()
         except BaseException:
-            # Startup may still succeed after the caller is interrupted. Queue
-            # shutdown before joining so it cannot wait forever for another job.
+            # A leader blocked in the native accept() must be interruptible so
+            # its engine/transport/lock cleanup runs instead of leaking. Old
+            # (non-TP) startup keeps the original unbounded close semantics.
+            if tp_leader and self._thread.is_alive():
+                _interrupt_native_call(self._thread)
             self.close()
             raise
+        finally:
+            if previous_interrupt is not None:
+                signal.signal(_TP_INTERRUPT_SIGNAL, previous_interrupt)
 
     def _enqueue(self, item: _Submission | _Call | _STOP) -> None:
         # Serialize admission with the stop marker, including concurrent close().
@@ -246,16 +283,7 @@ class EngineWorker:
             if not self._closed:
                 self._closed = True
                 self._queue.put(_STOP)
-        self._thread.join(timeout=_SHUTDOWN_JOIN_TIMEOUT)
-        if self._thread.is_alive():
-            # The worker is blocked in an uninterruptible native call (for
-            # example the TP leader's accept() with no worker). The thread is a
-            # daemon, so it cannot keep the process alive; bound the join and
-            # surface the condition instead of hanging forever.
-            warnings.warn(
-                f"engine worker did not stop within {_SHUTDOWN_JOIN_TIMEOUT:.0f}s; a native call is still blocked",
-                stacklevel=2,
-            )
+        self._thread.join()
 
     def _close_checkpoints(self) -> None:
         with ExitStack() as cleanup:

@@ -7,6 +7,10 @@
 #include <stdint.h>
 #include <math.h>
 #include <pthread.h>
+#include <errno.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 
 struct ds4_session {
     ds4_tokens tokens;
@@ -18,6 +22,20 @@ struct ds4_session {
 };
 static int frees, clears, snapshots, wrong_thread_frees, fail_snapshot;
 static int copy_logits_result = 256;
+static int tp_peer_fd = -1;
+static int tp_mirror_failed = 0;
+
+/* Leader-side mirror of one session sync over the TP stub socket. Returns 0 on
+ * success, nonzero when the peer is gone (EOF/EPIPE). */
+static int tp_mirror_sync(void) {
+    if (tp_peer_fd < 0) return 0;
+    char byte = 'S';
+    ssize_t w = send(tp_peer_fd, &byte, 1, MSG_NOSIGNAL);
+    if (w != 1) return 1;
+    char ack;
+    ssize_t r = read(tp_peer_fd, &ack, 1);
+    return r == 1 ? 0 : 1;
+}
 void stub_copy_logits_result(int result) { copy_logits_result = result; }
 int stub_wrong_thread_frees(void) { return wrong_thread_frees; }
 void stub_fail_snapshot(int fail) { fail_snapshot = fail; }
@@ -34,7 +52,7 @@ void ds4_session_free(ds4_session *s) {
     if (!pthread_equal(s->owner, pthread_self())) wrong_thread_frees++;
     free(s->tokens.v); free(s); frees++;
 }
-void ds4_engine_close(ds4_engine *e) { (void)e; }
+void ds4_engine_close(ds4_engine *e) { (void)e; fprintf(stderr, "DS4_TP_STUB_ENGINE_CLOSED\n"); }
 void ds4_session_set_progress(ds4_session *s, ds4_session_progress_fn fn, void *ud) {
     (void)ud; s->progress = fn; if (!fn) clears++;
 }
@@ -49,6 +67,11 @@ int ds4_session_sync(ds4_session *s, const ds4_tokens *t, char *err, size_t n) {
     if (s->display) s->display(NULL, "prefill_display", 0, t->len);
     if (s->progress) s->progress(NULL, "prefill_chunk", t->len, t->len);
     if (s->cancel && s->cancel(NULL)) return 2;
+    if (tp_peer_fd >= 0 && tp_mirror_sync()) {
+        tp_mirror_failed = 1;
+        snprintf(err, n, "tp peer closed");
+        return 1;
+    }
     free(s->tokens.v);
     s->tokens.v = malloc(t->len * sizeof(int));
     memcpy(s->tokens.v, t->v, t->len * sizeof(int)); s->tokens.len = t->len;
@@ -359,23 +382,109 @@ void ds4_engine_tp_gate_schedule(ds4_engine *e, uint32_t *start, uint32_t *step,
     (void)e; *start = 0; *step = 1; *per_token = 2;
     memset(mask, 0, sizeof(uint64_t) * DS4_TP_GATE_MASK_WORDS);
 }
+
+static uint16_t tp_stub_port(void) {
+    const char *p = getenv("DS4_TP_STUB_PORT");
+    return p ? (uint16_t)atoi(p) : 17099;
+}
+
+static int tp_stub_connect(int role) {
+    /* role 0 = leader (listen/accept), 1 = worker (dial with retry). */
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(tp_stub_port());
+    if (role == 0) {
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, 2) != 0) return -1;
+        int c = accept(fd, NULL, NULL);
+        return c;
+    }
+    for (;;) {
+        if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) return fd;
+        if (errno != ECONNREFUSED && errno != EINTR) return -1;
+        usleep(10000);
+    }
+}
+
 int ds4_tp_create(ds4_tp **out, const ds4_tp_options *opt, const ds4_tp_identity *id,
                   char *err, size_t errlen) {
-    (void)opt; (void)id; (void)err; (void)errlen;
-    if (getenv("DS4_TP_STUB_BLOCK_CREATE")) { fprintf(stderr, "DS4_TP_STUB_CREATE_BLOCKED\n"); for (;;) usleep(10000); }
+    (void)id;
+    /* DS4_TP_STUB_MISMATCH simulates the hello identity exchange rejecting a
+     * mismatched peer, matching ds4_tp_create's failure path. */
+    if (getenv("DS4_TP_STUB_MISMATCH")) {
+        snprintf(err, errlen, "tp identity mismatch");
+        return 0;
+    }
+    /* DS4_TP_STUB_BLOCK_CREATE simulates a leader accept() with no worker. It
+     * uses a real accept() so a signal interrupts the syscall with EINTR and
+     * ds4_tp_create returns failure, exactly like the upstream leader. */
+    if (getenv("DS4_TP_STUB_BLOCK_CREATE")) {
+        fprintf(stderr, "DS4_TP_STUB_CREATE_BLOCKED\n");
+        int c = tp_stub_connect(0);
+        if (c < 0) {
+            snprintf(err, errlen, "tp accept: %s", strerror(errno));
+            return 0;
+        }
+        snprintf(err, errlen, "tp accept: unexpected worker");
+        return 0;
+    }
+    /* DS4_TP_STUB_PORT enables a real connected socket pair for the peer-kill
+     * gate: the leader accepts and the worker dials. */
+    if (getenv("DS4_TP_STUB_PORT")) {
+        int role = (opt->role == DS4_TP_LEADER) ? 0 : 1;
+        int c = tp_stub_connect(role);
+        if (c < 0) {
+            snprintf(err, errlen, "tp connect: %s", strerror(errno));
+            return 0;
+        }
+        tp_peer_fd = c;
+        *out = (ds4_tp *)(uintptr_t)0x5555;
+        return 1;
+    }
     *out = (ds4_tp *)(uintptr_t)0x5555;
     return 1;
 }
 int ds4_engine_tp_bind(ds4_engine *e, ds4_tp *tp, char *err, size_t errlen) {
-    (void)e; (void)tp; (void)err; (void)errlen; return 1;
+    (void)e; (void)tp; (void)err; (void)errlen;
+    /* DS4_TP_STUB_BLOCK_BIND keeps a connected leader alive but idle so a
+     * peer-kill gate has a deterministic window. */
+    if (getenv("DS4_TP_STUB_BLOCK_BIND")) { for (;;) usleep(10000); }
+    return 1;
 }
-int ds4_tp_send_stop(ds4_tp *tp) { (void)tp; return 1; }
-void ds4_tp_free(ds4_tp *tp) { (void)tp; }
+int ds4_tp_send_stop(ds4_tp *tp) {
+    (void)tp;
+    if (tp_peer_fd >= 0) {
+        char byte = 'X';
+        (void)send(tp_peer_fd, &byte, 1, MSG_NOSIGNAL);
+    }
+    return 1;
+}
+void ds4_tp_free(ds4_tp *tp) {
+    (void)tp;
+    if (tp_peer_fd >= 0) { close(tp_peer_fd); tp_peer_fd = -1; }
+}
 static int tp_worker_started = 0;
 int tp_stub_worker_started(void) { return tp_worker_started; }
+int tp_stub_mirror_failed(void) { return tp_mirror_failed; }
 int ds4_tp_worker_run(ds4_engine *engine, const ds4_tp_options *opt) {
-    (void)engine; (void)opt;
+    (void)engine;
     tp_worker_started = 1;
+    if (getenv("DS4_TP_STUB_PORT")) {
+        /* Connected pair: read mirrored commands; EOF means the leader died. */
+        char cmd;
+        for (;;) {
+            ssize_t n = read(tp_peer_fd, &cmd, 1);
+            if (n == 0) return 1; /* leader closed -> peer failure */
+            if (n < 0) { if (errno == EINTR) continue; return 1; }
+            if (cmd == 'S') { char ack = 'A'; (void)send(tp_peer_fd, &ack, 1, MSG_NOSIGNAL); }
+            else if (cmd == 'X') return 0; /* leader sent STOP */
+        }
+    }
+    (void)opt;
     const char *stop_path = getenv("DS4_TP_STUB_STOP");
     while (stop_path == NULL || access(stop_path, F_OK) != 0) { usleep(10000); }
     return 0;

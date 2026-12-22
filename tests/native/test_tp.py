@@ -213,6 +213,18 @@ def test_partial_bind_failure_frees_the_transport(fake_tp_lib: _FakeTpLibrary) -
     assert [name for name, _ in fake_tp_lib.calls][-3:] == ["ds4_tp_create", "ds4_engine_tp_bind", "ds4_tp_free"]
 
 
+def test_identity_mismatch_at_create_raises_and_never_binds(fake_tp_lib: _FakeTpLibrary) -> None:
+    from ds4py._native.tp import create_leader_transport
+
+    fake_tp_lib.create_ok = False  # ds4_tp_create reports the identity mismatch
+    options = structs.TpOptions(role=TP_ROLE_LEADER, requested=True, listen_port=7000)
+    with pytest.raises(EngineError):
+        create_leader_transport(fake_tp_lib, 0x1234, options, 4096)
+    calls = [name for name, _ in fake_tp_lib.calls]
+    assert "ds4_engine_tp_bind" not in calls
+    assert "ds4_tp_free" not in calls
+
+
 def test_require_tp_rejects_missing_symbols() -> None:
     from ds4py._native.tp import require_tp
 
