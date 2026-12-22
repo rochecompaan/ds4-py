@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ds4py.errors import EngineError, EngineLockedError, ModelFileError
 
-from .protocol import EngineConfig, ModelInspection
+from .protocol import EngineConfig, ModelInspection, TpConfig
 
 NATIVE_LOCKED = 2
 NATIVE_REFUSED = 3
@@ -52,6 +52,19 @@ def _plain(config: EngineConfig) -> str:
             "ssd_cache_bytes": config.ssd_cache_bytes,
             "ssd_full_layers": config.ssd_full_layers,
             "ssd_preload_experts": config.ssd_preload_experts,
+            "tp": None
+            if config.tp is None
+            else {
+                "role": config.tp.role,
+                "listen_host": config.tp.listen_host,
+                "listen_port": config.tp.listen_port,
+                "leader_host": config.tp.leader_host,
+                "leader_port": config.tp.leader_port,
+                "transport": config.tp.transport,
+                "rdma_device": config.tp.rdma_device,
+                "rdma_gid_index": config.tp.rdma_gid_index,
+                "debug_hash": config.tp.debug_hash,
+            },
         }
     )
 
@@ -79,6 +92,15 @@ def _require_str(data: Mapping[str, object], name: str) -> str:
     raise TypeError(f"{name} must be a string")
 
 
+def _require_str_or_none(data: Mapping[str, object], name: str) -> str | None:
+    value = data.get(name)
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    raise TypeError(f"{name} must be a string or null")
+
+
 def _require_bool(data: Mapping[str, object], name: str) -> bool:
     value = data[name]
     if isinstance(value, bool):
@@ -93,6 +115,22 @@ def _config_from_plain(raw: str) -> EngineConfig:
         raise TypeError("inspection payload must be an object")
     mtp_path = data.get("mtp_path")
     vision_path = data.get("vision_path")
+    tp = data.get("tp")
+    tp_config: TpConfig | None = None
+    if tp is not None:
+        if not isinstance(tp, Mapping):
+            raise TypeError("tp must be an object or null")
+        tp_config = TpConfig(
+            role=_require_str(tp, "role"),
+            listen_host=_require_str_or_none(tp, "listen_host"),
+            listen_port=_require_int(tp, "listen_port"),
+            leader_host=_require_str_or_none(tp, "leader_host"),
+            leader_port=_require_int(tp, "leader_port"),
+            transport=_require_str(tp, "transport"),
+            rdma_device=_require_str_or_none(tp, "rdma_device"),
+            rdma_gid_index=_require_int_or_none(tp, "rdma_gid_index"),
+            debug_hash=_require_int(tp, "debug_hash"),
+        )
     return EngineConfig(
         Path(_require_str(data, "model")),
         ctx=_require_int(data, "ctx"),
@@ -109,6 +147,7 @@ def _config_from_plain(raw: str) -> EngineConfig:
         ssd_cache_bytes=_require_int(data, "ssd_cache_bytes"),
         ssd_full_layers=_require_int_or_none(data, "ssd_full_layers"),
         ssd_preload_experts=_require_int(data, "ssd_preload_experts"),
+        tp=tp_config,
     )
 
 

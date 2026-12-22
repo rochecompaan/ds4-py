@@ -170,6 +170,7 @@ def test_cli_passes_the_flags_through(opened: Any, monkeypatch: pytest.MonkeyPat
         "ssd_cache_bytes": 1073741824,
         "ssd_full_layers": 0,
         "ssd_preload_experts": 6,
+        "tp": None,
     }
     ((prompt, kw),) = ran
     assert (prompt, kw["max_tokens"], kw["trace"]) == ("hi", 5, None)
@@ -198,6 +199,7 @@ def test_cli_defaults_and_prompt_sources(
         "ssd_cache_bytes": 0,
         "ssd_full_layers": None,
         "ssd_preload_experts": 0,
+        "tp": None,
     }
     with pytest.raises(SystemExit):
         cli.main(["raw", "hi", "-p", "hi"])  # exactly one prompt source
