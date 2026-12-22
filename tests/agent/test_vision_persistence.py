@@ -147,3 +147,82 @@ def test_fork_keeps_image_state_without_second_store(tmp_path: Path) -> None:
         asyncio.run(scenario())
     finally:
         asyncio.run(instance.close())
+
+
+def test_real_file_step_store_large_image_save_switch_reload(tmp_path: Path) -> None:
+    """A >64KiB image externalizes to the shared FileStepStore media store and reloads."""
+    instance = runtime(tmp_path)
+    large = b"\x89PNG\r\n\x1a\n" + b"\x00" * (70 * 1024)  # above the 64 KiB externalization threshold
+
+    async def scenario() -> None:
+        image = image_request(large)
+        instance.model.binder.prepare([image])
+        instance._messages = [image]
+        saved = await instance.save()
+        assert saved.payload_bytes == 0
+        # The large image was externalized to the shared content-addressed store.
+        media_dir = instance.store.root / "media"
+        assert list(media_dir.glob("*.bin")), "large image must be externalized to the media store"
+
+        await instance.new()
+        await instance.switch(saved.session_id)
+        recovered = instance.messages[0].parts[0]
+        assert isinstance(recovered, UserPromptPart) and not isinstance(recovered.content, str)
+        assert isinstance(recovered.content[0], BinaryImage) and recovered.content[0].data == large
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        asyncio.run(instance.close())
+
+
+def test_media_backed_url_resolution_uses_the_shared_store(tmp_path: Path) -> None:
+    """resolve_media_backed_urls resolves a media+sha256:// URL against the shared store."""
+    import hashlib
+    from collections.abc import Sequence
+
+    from ds4py.errors import VisionUnsupported
+    from ds4py.media import resolve_media_backed_urls
+
+    instance = runtime(tmp_path)
+    store = instance.model.session.media_store
+    assert store is not None
+
+    async def scenario() -> None:
+        from pydantic_ai.messages import ImageUrl, ToolReturnPart
+
+        uri = await store.put(PNG)
+        assert uri == f"media+sha256://{hashlib.sha256(PNG).hexdigest()}"
+        message = ModelRequest(
+            [
+                UserPromptPart(["look", ImageUrl(url=uri, media_type="image/png")]),
+                ToolReturnPart("view", {"nested": [ImageUrl(url=uri, media_type="image/png")]}, tool_call_id="x"),
+            ]
+        )
+        # Resolving returns the original message objects when nothing changes.
+        unchanged = ModelRequest([UserPromptPart("plain")])
+        resolved = await resolve_media_backed_urls([unchanged], store)
+        assert resolved[0] is unchanged
+        # A media-backed URL resolves to inline bytes; nested tool media resolves too.
+        await resolve_media_backed_urls([message], store)
+        user = message.parts[0]
+        assert isinstance(user, UserPromptPart) and not isinstance(user.content, str)
+        assert isinstance(user.content[1], BinaryImage) and user.content[1].data == PNG
+        tool = message.parts[1]
+        assert isinstance(tool, ToolReturnPart)
+        from typing import cast
+
+        tool_content = cast("dict[str, object]", tool.content)
+        nested = tool_content["nested"]
+        assert isinstance(nested, Sequence) and not isinstance(nested, (str, bytes, bytearray))
+        assert isinstance(nested[0], BinaryImage)
+
+        # Missing blobs raise VisionUnsupported with the URI context.
+        missing = ModelRequest([UserPromptPart([ImageUrl(url=f"media+sha256://{'0' * 64}", media_type="image/png")])])
+        with pytest.raises(VisionUnsupported, match="not in the media store"):
+            await resolve_media_backed_urls([missing], store)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        asyncio.run(instance.close())

@@ -13,7 +13,6 @@ from __future__ import annotations
 import base64
 import mimetypes
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from typing import TYPE_CHECKING, TypeIs
 
 from pydantic_ai.messages import (
@@ -87,47 +86,75 @@ async def resolve_media_backed_urls(
     messages: Sequence[ModelMessage],
     media_store: MediaStore,
 ) -> list[ModelMessage]:
-    """Return copies with media-backed ``ImageUrl`` parts replaced by ``BinaryImage``.
+    """Resolve media-backed ``ImageUrl`` parts in place to inline ``BinaryImage``.
 
-    Walks user prompts and tool results, resolving every ``media+sha256://`` URL
-    through the harness media store. ``data:`` URLs and inline ``BinaryContent``
-    are left for the synchronous decoder. This is the only network-free media
-    resolution path: HTTP(S) URLs are not touched and remain rejected.
+    Walks user prompts and tool results (including nested mappings and
+    sequences), resolving every ``media+sha256://`` URL through the harness
+    media store. ``data:`` URLs and inline ``BinaryContent`` are left for the
+    synchronous decoder. Message and part objects that carry no media-backed URL
+    keep their identity; only resolved parts gain inline bytes. Missing or
+    malformed blobs raise :class:`~ds4py.errors.VisionUnsupported`.
     """
     from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart  # noqa: PLC0415 - Lazy harness import.
 
-    resolved: list[ModelMessage] = []
     for message in messages:
         if not isinstance(message, ModelRequest):
-            resolved.append(message)
             continue
-        parts = []
         for part in message.parts:
             if isinstance(part, UserPromptPart) and not isinstance(part.content, str):
-                parts.append(
-                    replace(part, content=[await _resolve_user_item(item, media_store) for item in part.content])
-                )
+                resolved = [await _resolve_user_item(item, media_store) for item in part.content]
+                if resolved != list(part.content):
+                    object.__setattr__(part, "content", resolved)
             elif isinstance(part, ToolReturnPart):
-                parts.append(replace(part, content=await _resolve_tool_content(part.content, media_store)))
-            else:
-                parts.append(part)
-        resolved.append(replace(message, parts=parts))
-    return resolved
+                resolved = await _resolve_tool_content(part.content, media_store)
+                if resolved is not part.content:
+                    object.__setattr__(part, "content", resolved)
+    return list(messages)
+
+
+async def _fetch_media(url: str, media_store: MediaStore) -> bytes:
+    try:
+        data = await media_store.get(url)
+    except FileNotFoundError as error:
+        raise VisionUnsupported(f"media-backed image {url!r} is not in the media store") from error
+    except (OSError, ValueError) as error:
+        raise VisionUnsupported(f"media-backed image {url!r} is malformed: {error}") from error
+    if not isinstance(data, bytes) or not data:
+        raise VisionUnsupported(f"media-backed image {url!r} resolved to empty data")
+    return data
+
+
+def _resolved_media_type(item: ImageUrl, data: bytes) -> str:
+    try:
+        explicit = item.media_type
+    except ValueError:
+        explicit = None
+    if explicit in SUPPORTED_IMAGE_MEDIA_TYPES:
+        return explicit
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    raise VisionUnsupported("the resolved media blob is not a PNG or JPEG image")
 
 
 async def _resolve_user_item(item: object, media_store: MediaStore) -> object:
     if isinstance(item, ImageUrl) and item.url.startswith(_MEDIA_URI_SCHEME):
-        data = await media_store.get(item.url)
-        return BinaryImage(data=data, media_type=item.media_type)
+        data = await _fetch_media(item.url, media_store)
+        return BinaryImage(data=data, media_type=_resolved_media_type(item, data))
     return item
 
 
 async def _resolve_tool_content(content: object, media_store: MediaStore) -> object:
     if isinstance(content, ImageUrl) and content.url.startswith(_MEDIA_URI_SCHEME):
-        data = await media_store.get(content.url)
-        return BinaryImage(data=data, media_type=content.media_type)
+        data = await _fetch_media(content.url, media_store)
+        return BinaryImage(data=data, media_type=_resolved_media_type(content, data))
+    if isinstance(content, Mapping):
+        resolved = {key: await _resolve_tool_content(value, media_store) for key, value in content.items()}
+        return resolved if resolved != content else content
     if isinstance(content, Sequence) and not isinstance(content, (str, bytes, bytearray)):
-        return [await _resolve_tool_content(item, media_store) for item in content]
+        resolved = [await _resolve_tool_content(item, media_store) for item in content]
+        return resolved if resolved != list(content) else content
     return content
 
 

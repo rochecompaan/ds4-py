@@ -399,7 +399,11 @@ class AgentRuntime:
         self._session._set_system_prefix_store(self.store)
         from pydantic_ai_harness.media import FileMediaStore  # noqa: PLC0415 - Lazy harness import.
 
-        self.model.media_store = FileMediaStore(self.store.root / "media")
+        # One shared, content-addressed media store backs both snapshot media
+        # (FileStepStore) and media-backed ImageUrl resolution at the model
+        # boundary, so a restored media URI resolves against the same blobs.
+        self._media_store = FileMediaStore(self.store.root / "media")
+        self._session._set_media_store(self._media_store)
         self._messages: list[ModelMessage] = []
         self._title = ""
         self._status = "idle"
@@ -540,7 +544,7 @@ class AgentRuntime:
             activity.task.cancel()
 
     def _step_store(self, session_id: str) -> FileStepStore:
-        return DS4FileStepStore(self.store.session_dir(session_id) / "steps")
+        return DS4FileStepStore(self.store.session_dir(session_id) / "steps", media_store=self._media_store)
 
     def _holder(self) -> SessionStepStore:
         session_id = self._session.id
