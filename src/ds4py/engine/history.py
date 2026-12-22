@@ -339,9 +339,11 @@ class SessionHistory:
         self,
         tools: Iterable[ToolDefinition] = (),
         instructions: str | None = None,
+        *,
+        has_vision: bool = False,
     ) -> None:
         with self.binding_transaction() as transaction:
-            transaction.start_chat(tools, instructions)
+            transaction.start_chat(tools, instructions, has_vision=has_vision)
 
     def _stage_chat(
         self,
@@ -355,16 +357,17 @@ class SessionHistory:
             if segment.tokens:
                 self._transcript.append(segment.tokens, segment.kind)
 
-    def _sync_chat(self) -> None:
+    def _sync_chat(self, *, has_vision: bool = False) -> None:
         """Load or sync the staged preamble and hold its system checkpoint."""
         tokens = self._transcript.tokens
         if not tokens:
             return
-        sync_system_prefix(self._session, tokens)
+        sync_system_prefix(self._session, tokens, has_vision=has_vision)
         # An image-conditioned transcript cannot hold a native snapshot
         # checkpoint. Skip it whenever Python spans or stale native image state
-        # exist, instead of failing chat start (image state is rebuilt on replay).
-        if not vision.image_conditioned(self._session):
+        # exist, or when the first boundaries will commit image spans, instead of
+        # failing chat start (image state is rebuilt on replay).
+        if not has_vision and not vision.image_conditioned(self._session):
             self._checkpoint_native(SYSTEM)
 
     def _set_chat(self) -> None:
@@ -441,6 +444,8 @@ class BindingTransaction:
         self,
         tools: Iterable[ToolDefinition] = (),
         instructions: str | None = None,
+        *,
+        has_vision: bool = False,
     ) -> None:
         """Render, sync and hold the system preamble; roll Python state back on failure."""
         history = self._history
@@ -454,7 +459,7 @@ class BindingTransaction:
                 self._committed()
                 raise
         try:
-            history._sync_chat()
+            history._sync_chat(has_vision=has_vision)
         except BaseException:
             with history.mutation_lock:
                 history.rollback(start)

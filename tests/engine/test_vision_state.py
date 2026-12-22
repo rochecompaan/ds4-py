@@ -2,6 +2,7 @@
 
 import threading
 from collections.abc import Sequence
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any, cast
 
@@ -442,3 +443,39 @@ def test_empty_restore_clears_native_spans() -> None:
             lambda e, s: restore_native_tokens(s, (), valid=False, poison=session._poison_worker, vision_spans=())
         ).result()
         assert not session._worker.call(lambda e, s: cast("FakeSession", s).has_vision_state()).result()
+
+
+def test_initial_image_chat_skips_system_cache_and_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ds4py.store import SessionStore
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("DS4PY_HOME", str(home))
+    with vision_engine() as engine:
+        session = engine.session()
+        session._set_system_prefix_store(SessionStore())
+        session.start_chat(has_vision=True)
+        # The text-only system-prefix KV cache and in-memory checkpoint are skipped.
+        assert session.history.checkpoint_tokens == {}
+        sysprompt = home / "sysprompt"
+        assert not sysprompt.exists() or not list(sysprompt.glob("*.kv"))
+
+
+def test_binder_first_image_request_skips_cache_and_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pydantic_ai.messages import BinaryImage, ModelRequest, UserPromptPart
+
+    from ds4py.binding import MessageBinder
+    from ds4py.store import SessionStore
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("DS4PY_HOME", str(home))
+    with vision_engine() as engine:
+        session = engine.session()
+        session._set_system_prefix_store(SessionStore())
+        binder = MessageBinder(session)
+        message = ModelRequest(
+            [UserPromptPart([BinaryImage(data=b"\x89PNG\r\n\x1a\n" + b"\x00", media_type="image/png"), "describe"])]
+        )
+        binder.prepare([message])
+        assert session.history.checkpoint_tokens == {}
+        sysprompt = home / "sysprompt"
+        assert not sysprompt.exists() or not list(sysprompt.glob("*.kv"))

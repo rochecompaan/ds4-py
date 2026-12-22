@@ -518,7 +518,10 @@ class MessageBinder:
             publish=partial(self._publish_boundary, plan.initial, provider, targets, plan),
         )
         if plan.reset_chat:
-            transaction.start_chat(plan.definitions, plan.instructions)
+            # An image boundary committed first must never reuse the text-only
+            # system-prefix cache or its in-memory snapshot checkpoint.
+            has_vision = any(boundary.appends.vision_spans for boundary in plan.boundaries)
+            transaction.start_chat(plan.definitions, plan.instructions, has_vision=has_vision)
         self._signature = plan.signature
         self._restored = False
         for boundary in plan.boundaries:

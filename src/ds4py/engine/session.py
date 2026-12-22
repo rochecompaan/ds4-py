@@ -486,12 +486,16 @@ class Session:
         self,
         tools: Iterable[ToolDefinition] = (),
         instructions: str | None = None,
+        *,
+        has_vision: bool = False,
     ) -> None:
         """Initialize chat once, between rounds, with tools and optional instructions.
 
         Rendering runs on the worker; caller-provided payloads stay plain text.
+        ``has_vision`` skips the text-only system-prefix cache and checkpoint when
+        the first boundaries will commit image spans.
         """
-        self._history.start_chat(tools, instructions)
+        self._history.start_chat(tools, instructions, has_vision=has_vision)
 
     def _require_idle_before_chat(self) -> None:
         """Preserve the busy error before a chat helper auto-initializes a preamble."""
