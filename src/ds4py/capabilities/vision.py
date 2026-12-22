@@ -26,6 +26,11 @@ class ViewImage(AbstractCapability[object]):
     """
 
     async def _view_image(self, ctx: RunContext[object], path: str) -> BinaryImage:
+        """Read a PNG or JPEG image file from the workspace for the model to see.
+
+        The path is resolved and read through the harness workspace, so read-only
+        and workspace-scoping policy holds. Only PNG and JPEG files are accepted.
+        """
         media_type = media_type_for_path(path)
         data = await ctx.workspace.read_bytes(path)
         if not isinstance(data, bytes):
@@ -39,7 +44,18 @@ class ViewImage(AbstractCapability[object]):
 
     @override
     def get_toolset(self) -> FunctionToolset[object]:
-        return FunctionToolset([Tool(self._view_image, takes_ctx=True)], strict=True, id="view-image")
+        return FunctionToolset(
+            [
+                Tool(
+                    self._view_image,
+                    name="view_image",
+                    description="Read a PNG or JPEG image file from the workspace and return it as an image the model can see.",
+                    takes_ctx=True,
+                )
+            ],
+            strict=True,
+            id="view-image",
+        )
 
 
 __all__ = ["ViewImage"]

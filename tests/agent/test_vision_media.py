@@ -113,6 +113,9 @@ class _FakeMediaStore:
     async def get(self, uri: str, **_: Any) -> bytes:
         return self.blobs[uri]
 
+    def _sync_get(self, uri: str, *_: Any) -> bytes:
+        return self.blobs[uri]
+
     async def exists(self, uri: str, **_: Any) -> bool:
         return uri in self.blobs
 
@@ -196,3 +199,65 @@ def test_view_image_rejects_read_outside_png_jpeg() -> None:
 
     with pytest.raises(VisionUnsupported, match="PNG or JPEG"):
         media_type_for_path("notes.txt")
+
+
+def test_view_image_tool_is_registered_with_name_and_description() -> None:
+    import asyncio
+
+    from _helpers import run_context
+    from pydantic_ai.models.test import TestModel
+    from pydantic_ai.usage import RunUsage
+
+    from ds4py.capabilities.vision import ViewImage
+
+    capability = ViewImage()
+
+    async def scenario() -> None:
+        ctx = run_context(model=TestModel(), usage=RunUsage())
+        toolset = capability.get_toolset()
+        tools = await toolset.get_tools(ctx)
+        assert set(tools) == {"view_image"}
+        tool = tools["view_image"]
+        definition = tool.tool_def
+        assert definition.name == "view_image"
+        assert definition.description is not None and "PNG or JPEG" in definition.description
+        assert definition.parameters_json_schema["properties"]["path"]["type"] == "string"
+
+    asyncio.run(scenario())
+
+
+def test_mapping_wrapped_image_tool_result_rejects_with_vision_error() -> None:
+    wrapped = {"attachment": [BinaryImage(data=PNG, media_type="image/png")]}
+    with pytest.raises(VisionUnsupported, match="mapping-wrapped image"):
+        tool_chat_parts(wrapped)
+
+
+def test_single_image_tool_result_decodes_directly() -> None:
+    parts = tool_chat_parts(BinaryImage(data=PNG, media_type="image/png"))
+    assert len(parts) == 1
+    image = parts[0]
+    assert not isinstance(image, str)
+    assert image.data == PNG
+
+
+def test_recovery_image_result_resolves_media_backed_url_marker() -> None:
+    import asyncio
+
+    from ds4py.media import recovery_image_result
+
+    store = _FakeMediaStore()
+
+    async def scenario() -> None:
+        uri = await store.put(PNG)
+        image = recovery_image_result({"type": "image", "url": uri, "mimeType": "image/png"}, media_store=store)
+        assert image.data == PNG
+        assert image.media_type == "image/png"
+
+    asyncio.run(scenario())
+
+
+def test_recovery_image_result_rejects_embedded_data_url_marker() -> None:
+    from ds4py.media import recovery_image_result
+
+    with pytest.raises(VisionUnsupported, match="inline data URL"):
+        recovery_image_result({"type": "image", "mimeType": "image/png", "embedded": True})
