@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import mimetypes
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, TypeIs
 
 from pydantic_ai.messages import (
@@ -86,30 +87,41 @@ async def resolve_media_backed_urls(
     messages: Sequence[ModelMessage],
     media_store: MediaStore,
 ) -> list[ModelMessage]:
-    """Resolve media-backed ``ImageUrl`` parts in place to inline ``BinaryImage``.
+    """Resolve media-backed ``ImageUrl`` parts to inline ``BinaryImage``.
 
     Walks user prompts and tool results (including nested mappings and
     sequences), resolving every ``media+sha256://`` URL through the harness
     media store. ``data:`` URLs and inline ``BinaryContent`` are left for the
     synchronous decoder. Message and part objects that carry no media-backed URL
-    keep their identity; only resolved parts gain inline bytes. Missing or
+    keep their identity; only parts that actually resolve are replaced with
+    copies, so canonical snapshots retain compact media URLs. Missing or
     malformed blobs raise :class:`~ds4py.errors.VisionUnsupported`.
     """
     from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart  # noqa: PLC0415 - Lazy harness import.
 
+    resolved: list[ModelMessage] = []
     for message in messages:
         if not isinstance(message, ModelRequest):
+            resolved.append(message)
             continue
+        new_parts: list[object] = []
+        changed = False
         for part in message.parts:
             if isinstance(part, UserPromptPart) and not isinstance(part.content, str):
-                resolved = [await _resolve_user_item(item, media_store) for item in part.content]
-                if resolved != list(part.content):
-                    object.__setattr__(part, "content", resolved)
+                new_content = [await _resolve_user_item(item, media_store) for item in part.content]
+                if new_content != list(part.content):
+                    new_parts.append(replace(part, content=new_content))
+                    changed = True
+                    continue
             elif isinstance(part, ToolReturnPart):
-                resolved = await _resolve_tool_content(part.content, media_store)
-                if resolved is not part.content:
-                    object.__setattr__(part, "content", resolved)
-    return list(messages)
+                new_content = await _resolve_tool_content(part.content, media_store)
+                if new_content is not part.content:
+                    new_parts.append(replace(part, content=new_content))
+                    changed = True
+                    continue
+            new_parts.append(part)
+        resolved.append(replace(message, parts=new_parts) if changed else message)
+    return resolved
 
 
 async def _fetch_media(url: str, media_store: MediaStore) -> bytes:
@@ -277,8 +289,8 @@ def recovery_image_result(image: Mapping[str, object], *, media_store: MediaStor
             raise VisionUnsupported(f"media-backed image {url!r} requires a media store to recover")
         try:
             raw = _sync_media_get(media_store, url)
-        except FileNotFoundError as error:
-            raise VisionUnsupported(f"media-backed image {url!r} is not in the media store") from error
+        except (OSError, ValueError) as error:
+            raise VisionUnsupported(f"media-backed image {url!r} cannot be recovered: {error}") from error
         validate_image_bytes(raw, mime)
         return BinaryImage(data=raw, media_type=mime)
     if image.get("embedded") is True:

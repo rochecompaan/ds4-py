@@ -204,11 +204,13 @@ def test_media_backed_url_resolution_uses_the_shared_store(tmp_path: Path) -> No
         resolved = await resolve_media_backed_urls([unchanged], store)
         assert resolved[0] is unchanged
         # A media-backed URL resolves to inline bytes; nested tool media resolves too.
-        await resolve_media_backed_urls([message], store)
-        user = message.parts[0]
+        resolved_messages = await resolve_media_backed_urls([message], store)
+        resolved_message = resolved_messages[0]
+        assert resolved_message is not message  # only resolved messages are copied
+        user = resolved_message.parts[0]
         assert isinstance(user, UserPromptPart) and not isinstance(user.content, str)
         assert isinstance(user.content[1], BinaryImage) and user.content[1].data == PNG
-        tool = message.parts[1]
+        tool = resolved_message.parts[1]
         assert isinstance(tool, ToolReturnPart)
         from typing import cast
 
@@ -252,6 +254,46 @@ def test_image_session_never_reuses_native_fast_paths(tmp_path: Path, monkeypatc
         result = await instance.run("continue")
         assert result.output == "ok"
         assert len(instance.model.session.vision_spans) == 1
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        asyncio.run(instance.close())
+
+
+def test_default_compactor_resolves_pending_media_before_projection(tmp_path: Path) -> None:
+    """The default LLMCompaction owner resolves pending media-backed tool results before projecting."""
+    from pydantic_ai.messages import ImageUrl, ModelResponse, ToolCallPart, ToolReturnPart
+    from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
+    from pydantic_ai.tools import RunContext
+    from pydantic_ai.usage import RunUsage
+
+    instance = runtime(tmp_path)
+    store = instance.model.session.media_store
+    assert store is not None
+
+    async def scenario() -> None:
+        uri = await store.put(PNG)
+        messages = [
+            ModelResponse([ToolCallPart("view_image", {}, tool_call_id="t1")]),
+            ModelRequest(
+                [ToolReturnPart("view_image", [ImageUrl(url=uri, media_type="image/png")], tool_call_id="t1")]
+            ),
+        ]
+        ctx = RunContext(deps=None, model=instance.model, usage=RunUsage(), messages=messages)
+        request_ctx = ModelRequestContext(
+            model=instance.model,
+            messages=messages,
+            model_settings=None,
+            model_request_parameters=ModelRequestParameters(),
+        )
+        await instance.components.compactor.before_model_request(ctx, request_ctx)
+        resolved = ctx.messages[-1].parts[0]
+        assert isinstance(resolved, ToolReturnPart)
+        from typing import cast
+
+        content = cast("list[object]", resolved.content)
+        assert isinstance(content[0], BinaryImage)
 
     try:
         asyncio.run(scenario())
