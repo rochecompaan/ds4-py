@@ -22,6 +22,7 @@ class RenderedSegment:
 
     kind: str
     tokens: list[int]
+    vision_spans: tuple[VisionSpan, ...] = ()
 
 
 class PromptBuilder:

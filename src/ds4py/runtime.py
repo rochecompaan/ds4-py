@@ -397,6 +397,9 @@ class AgentRuntime:
         self._clock = clock if clock is not None else (lambda: datetime.now().astimezone())
         self._session = model.session
         self._session._set_system_prefix_store(self.store)
+        from pydantic_ai_harness.media import FileMediaStore  # noqa: PLC0415 - Lazy harness import.
+
+        self.model.media_store = FileMediaStore(self.store.root / "media")
         self._messages: list[ModelMessage] = []
         self._title = ""
         self._status = "idle"
@@ -1100,7 +1103,11 @@ class AgentRuntime:
         session_id = self._session.id
         session_dir = self.store.session_dir(session_id)
         request_view = self._context_owner.view_for_save()
-        validate_save_messages(self._messages, () if request_view is None else request_view)
+        validate_save_messages(
+            self._messages,
+            () if request_view is None else request_view,
+            has_vision=self._session.engine.has_vision_encoder(),
+        )
         tokens = list(self._session.transcript.tokens)
         if not tokens:
             raise StoreError("cannot save a session with an empty transcript")

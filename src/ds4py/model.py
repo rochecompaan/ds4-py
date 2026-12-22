@@ -156,6 +156,8 @@ class DS4Model(Model):
             self.note_provider = note_provider
         # Composition selects the one automatic strategy; it is not session state.
         self.context_owner: ContextStrategy | None = None
+        # Set by the owning runtime; media-backed ImageUrl parts resolve through it.
+        self.media_store = None
 
     @property
     def note_provider(self) -> DS4SystemNotes | None:
@@ -231,6 +233,10 @@ class DS4Model(Model):
         policy, max_tokens, stop_sequences = self._request_config(settings)
         if self.context_owner is not None:
             messages = self.context_owner.request_messages(messages, run_context)
+        if self.media_store is not None:
+            from ds4py.media import resolve_media_backed_urls  # noqa: PLC0415 - Lazy harness import.
+
+            messages = await resolve_media_backed_urls(messages, self.media_store)
         messages = self.binder.prepare_model_request(messages, params, note_provider=self.note_provider)
         response = DS4StreamedResponse(
             self,
