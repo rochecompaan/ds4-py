@@ -235,6 +235,10 @@ class Engine:
     def tokenize(self, text: str, *, rendered: bool = False) -> list[int]:
         return self._worker.call(lambda e, s: e.tokenize(text, rendered=rendered)).result()
 
+    def has_vision_encoder(self) -> bool:
+        """True only when every symbol a vision session needs is present."""
+        return self._worker.call(lambda e, s: e.has_vision_encoder()).result()
+
     def _chat_begin(self) -> list[int]:
         return self._worker.call(lambda e, s: e.chat_begin()).result()
 

@@ -488,3 +488,46 @@ def test_paging_tool_calls_are_excluded_from_real_canonical_history() -> None:
     browsed = _payload(_call(toolset, "browse_history", {"direction": "backward"}))
     assert len(browsed["references"]) == 1
     assert browsed["references"][0]["preview"] == "ordinary work"
+
+
+def test_vision_capable_image_recovery_returns_real_image() -> None:
+    import base64
+
+    from ds4py.media import recovery_image_result
+
+    payload = b"IMAGEBYTES"
+    image = PublicModelTurn(
+        "turn-image",
+        0,
+        0,
+        (PublicText("image"),),
+        (
+            PublicToolResult(
+                "call-image",
+                "read",
+                [{"type": "image", "data": base64.b64encode(payload).decode("ascii"), "mimeType": "image/png"}],
+                False,
+                1,
+                0,
+            ),
+        ),
+        (),
+        (),
+        False,
+        False,
+    )
+    toolset = create_context_paging_toolset(
+        is_enabled=lambda: True,
+        public_items=lambda: [image],
+        vision_image=recovery_image_result,
+    )
+    result = _value(
+        _call(
+            toolset,
+            "read_context_output",
+            {"historyId": "turn-image", "part": "/toolResults/0/content/0", "mode": "image"},
+        )
+    )
+    assert isinstance(result, BinaryImage)
+    assert result.data == payload
+    assert result.media_type == "image/png"

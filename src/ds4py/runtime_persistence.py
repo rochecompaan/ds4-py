@@ -111,8 +111,18 @@ def _contains_image(content: object) -> bool:
     return False
 
 
-def validate_save_messages(*message_groups: Sequence[ModelMessage]) -> None:
-    """Keep the existing M5 image-save refusal ahead of every save artifact."""
+def validate_save_messages(
+    *message_groups: Sequence[ModelMessage],
+    has_vision: bool = False,
+) -> None:
+    """Reject image content only when the live engine has no native vision.
+
+    A vision-capable engine saves image messages through the payload-less media
+    path; a non-vision engine keeps the pre-M5 refusal so an image session is
+    never saved without a way to replay it.
+    """
+    if has_vision:
+        return
     for messages in message_groups:
         for message in messages:
             for part in message.parts:

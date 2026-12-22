@@ -104,6 +104,9 @@ class ScratchSession:
     def append_tokens(self, tokens: Sequence[int], kind: str, meta: Mapping[str, object] | None = None) -> Segment:
         return self._transcript.append(tokens, kind, meta)
 
+    def append_vision_spans(self, spans: Sequence[VisionSpan]) -> None:
+        self._transcript.append_vision_spans(spans)
+
 
 @dataclass(frozen=True)
 class PreparedMessages:

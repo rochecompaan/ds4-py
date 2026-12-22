@@ -28,6 +28,8 @@ from ds4py.capabilities.run_record import DS4RunRecord
 from ds4py.capabilities.shell_jobs import DS4ShellJobs
 from ds4py.capabilities.system_notes import DS4SystemNotes
 from ds4py.capabilities.tool_errors import ToolErrorRecovery
+from ds4py.capabilities.vision import ViewImage
+from ds4py.media import has_native_vision
 
 if TYPE_CHECKING:
     from ds4py.agent_composition import ToolProfile
@@ -124,6 +126,8 @@ def build_agent_components(  # noqa: PLR0913 - Agent composition mirrors the run
     events = HarnessEventBridge(model.session)
     record = DS4RunRecord(model.session, Path(session_dir or project_dir) / "events.jsonl")
     components.extend([recovery, events, record, Instrumentation(), notes, owner])
+    if has_native_vision(getattr(model.session, "engine", None)):
+        components.append(ViewImage())
     if interactive and tool_profile != "pi":
         components.append(AskUser(answerer=question_answerer))
 
