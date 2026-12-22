@@ -253,6 +253,8 @@ class EngineWorker:
             try:
                 engine = self._native.open_engine(config)
                 cleanup.callback(engine.close)
+                if config.tp is not None and config.tp.role == "leader":
+                    engine.bind_tp_transport()
                 session = engine.create_session(config.ctx)
                 cleanup.callback(session.close)
                 cleanup.callback(self._close_checkpoints)

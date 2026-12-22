@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 
 from ds4py import Engine
 from ds4py import open as open_engine
+from ds4py.cli_tp import resolve_tp_config
 from ds4py.engine.events import Interrupted, Stopped, Token
 from ds4py.errors import EngineError
 
@@ -156,6 +157,7 @@ def command(args: argparse.Namespace) -> int:
         ssd_cache_bytes=args.ssd_cache_bytes,
         ssd_full_layers=args.ssd_full_layers,
         ssd_preload_experts=args.ssd_preload_experts,
+        tp=resolve_tp_config(args),
     ) as engine:
         sampling = engine.configure_sampling(
             temperature=args.temp,

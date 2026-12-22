@@ -20,11 +20,16 @@ if TYPE_CHECKING:
 from ds4py.abi.shaders import metal_source_env
 from ds4py.errors import EmptyPromptError, EngineError, EngineLockedError, VisionUnsupported
 
-from . import chat, payload, structs, vision
+from . import chat, payload, structs, tp, vision
 from ._results import bool_result, int_result
 from .modelcheck import inspect_model
 from .protocol import (
     BACKENDS,
+    TP_ROLE_LEADER,
+    TP_ROLE_WORKER,
+    TP_TRANSPORT_AUTO,
+    TP_TRANSPORT_RDMA,
+    TP_TRANSPORT_TCP,
     CancelFn,
     EngineConfig,
     EngineInfo,
@@ -33,6 +38,7 @@ from .protocol import (
     SamplingOptionsInput,
     Snapshot,
     SyncStatus,
+    TpConfig,
     VisionEmbedding,
     family_of,
 )
@@ -150,6 +156,34 @@ def validate_engine_config(config: EngineConfig) -> None:
     # Routed-expert SSD streaming is Metal/CUDA/ROCm only.
     if config.ssd_streaming and config.backend == "cpu":
         raise ValueError("--ssd-streaming requires --metal, --cuda, or --rocm")
+    # Tensor parallelism shares no native path with SSD streaming, embedded
+    # MTP drafting, or the CPU backend; fail before any parent open.
+    if config.tp is not None:
+        config.tp.validate()
+        if config.backend == "cpu":
+            raise ValueError("tensor parallelism requires --metal, --cuda, or --rocm (not cpu)")
+        if config.ssd_streaming:
+            raise ValueError("tensor parallelism cannot run with --ssd-streaming")
+        if config.mtp:
+            raise ValueError("tensor parallelism cannot run with --embedded-mtp")
+
+
+def _tp_options(tp: TpConfig) -> structs.TpOptions:
+    role = TP_ROLE_LEADER if tp.role == "leader" else TP_ROLE_WORKER
+    transport = {"auto": TP_TRANSPORT_AUTO, "rdma": TP_TRANSPORT_RDMA, "tcp": TP_TRANSPORT_TCP}[tp.transport]
+    return structs.TpOptions(
+        role=role,
+        requested=True,
+        listen_host=tp.listen_host.encode() if tp.listen_host is not None else None,
+        listen_port=tp.listen_port,
+        leader_host=tp.leader_host.encode() if tp.leader_host is not None else None,
+        leader_port=tp.leader_port,
+        transport=transport,
+        rdma_device=tp.rdma_device.encode() if tp.rdma_device is not None else None,
+        rdma_gid_index=tp.rdma_gid_index if tp.rdma_gid_index is not None else 0,
+        rdma_gid_index_set=tp.rdma_gid_index is not None,
+        debug_hash=tp.debug_hash,
+    )
 
 
 def engine_options(
@@ -183,6 +217,7 @@ def engine_options(
             ssd_streaming_full_layers=0 if full_layers is None else full_layers,
             ssd_streaming_full_layers_set=full_layers is not None,
             ssd_streaming_preload_experts=config.ssd_preload_experts,
+            tp=_tp_options(config.tp) if config.tp is not None else structs.TpOptions(),
             inspect_only=inspect_only,
         ),
     )
@@ -287,6 +322,7 @@ class NativeEngine(_Handle):
         self._sessions: weakref.WeakSet[NativeSession] = weakref.WeakSet()
         # Retain cleanup ownership even if a wrapper is collected off-thread.
         self._session_allocations: set[int] = set()
+        self._tp: tp.LeaderTransport | None = None
         self._info = self._read_info()
 
     def info(self) -> EngineInfo:
@@ -454,6 +490,29 @@ class NativeEngine(_Handle):
         self._sessions.add(session)
         return session
 
+    def bind_tp_transport(self) -> None:
+        """Leader: create and bind the transport after open, before sessions.
+
+        The worker role runs the upstream blocking loop instead and never calls
+        this method. A non-leader engine is a no-op.
+        """
+        self._assert_thread()
+        if not self.raw:
+            raise EngineError("native handle is closed")
+        if self._options.tp.role != TP_ROLE_LEADER:
+            return
+        if self._tp is not None:
+            raise EngineError("tensor-parallel transport is already bound")
+        self._tp = tp.create_leader_transport(self._lib, self.raw, self._options.tp, self._options.context_size)
+
+    def run_tp_worker(self) -> int:
+        """Worker: run the upstream blocking worker loop until STOP or error."""
+        self._assert_thread()
+        if not self.raw:
+            raise EngineError("native handle is closed")
+        tp.require_tp(self._lib, "worker")
+        return int(self._lib.fn("ds4_tp_worker_run")(self.raw, C.byref(self._options.tp)))
+
     def close(self) -> None:
         self._assert_thread()
         if self.raw:
@@ -462,7 +521,13 @@ class NativeEngine(_Handle):
             while self._session_allocations:
                 raw = self._session_allocations.pop()
                 self._lib.fn("ds4_session_free")(raw)
+            # Close order: stop session work, healthy STOP, engine close/unbind,
+            # then free the transport.
+            if self._tp is not None:
+                self._tp.send_stop()
             self._lib.fn("ds4_engine_close")(self.raw)
+            if self._tp is not None:
+                self._tp.free()
             self.raw = 0
             self._lock.close()
 

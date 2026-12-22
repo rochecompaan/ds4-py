@@ -18,6 +18,7 @@ from ds4py.agent_composition import (
     think_mode,
 )
 from ds4py.cli_memory import add_memory_options
+from ds4py.cli_tp import add_tp_options, resolve_tp_config
 from ds4py.errors import Ds4pyError
 
 if TYPE_CHECKING:
@@ -86,6 +87,7 @@ def parser(extension: AgentExtension | None = None) -> argparse.ArgumentParser:
         backends.add_argument(f"--{backend}", dest="backend", action="store_const", const=backend)
     result.add_argument("-t", "--threads", type=int, default=0)
     result.add_argument("--lib", type=Path)
+    add_tp_options(result)
     extension.configure_parser(result)
     return result
 
@@ -164,6 +166,7 @@ def open_runtime(
         ssd_cache_bytes=args.ssd_cache_bytes,
         ssd_full_layers=args.ssd_full_layers,
         ssd_preload_experts=args.ssd_preload_experts,
+        tp=resolve_tp_config(args),
     )
     runtime, close = compose_runtime(
         options,

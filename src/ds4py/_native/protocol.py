@@ -42,6 +42,56 @@ MISTRAL5_MINI_MODEL_ID = 10
 RENUMBERED_DOWNSTREAM_MODEL_IDS = (11, 12)
 LEGACY_MODEL_ID_FOR_RENUMBERED = {11: 8, 12: 9}
 
+# ds4_tp_role / ds4_tp_transport numeric values (see ds4_tp.h).
+TP_ROLE_NONE = 0
+TP_ROLE_LEADER = 1
+TP_ROLE_WORKER = 2
+TP_TRANSPORT_AUTO = 0
+TP_TRANSPORT_RDMA = 1
+TP_TRANSPORT_TCP = 2
+
+
+@dataclass(frozen=True)
+class TpConfig:
+    """Immutable two-rank tensor-parallel transport configuration."""
+
+    role: str
+    listen_host: str | None = None
+    listen_port: int = 0
+    leader_host: str | None = None
+    leader_port: int = 0
+    transport: str = "tcp"
+    rdma_device: str | None = None
+    rdma_gid_index: int | None = None
+    debug_hash: int = 0
+
+    def validate(self) -> None:  # noqa: PLR0912 - Flat list of mutually-exclusive option checks.
+        """Reject invalid role/transport/address/port/RDMA combinations."""
+        if self.role not in ("leader", "worker"):
+            raise ValueError(f"tp role must be 'leader' or 'worker', not {self.role!r}")
+        if self.transport not in ("auto", "rdma", "tcp"):
+            raise ValueError(f"tp transport must be 'auto', 'rdma', or 'tcp', not {self.transport!r}")
+        if self.listen_port < 0 or self.leader_port < 0:
+            raise ValueError("tp ports must be non-negative")
+        if self.role == "leader":
+            if self.listen_port <= 0:
+                raise ValueError("tp leader requires a positive --tp-listen-port")
+            if self.leader_host is not None or self.leader_port != 0:
+                raise ValueError("tp leader must not set leader address/port")
+        else:
+            if self.leader_host is None or self.leader_port <= 0:
+                raise ValueError("tp worker requires --tp-leader-host and a positive --tp-leader-port")
+            if self.listen_host is not None or self.listen_port != 0:
+                raise ValueError("tp worker must not set listen address/port")
+        if self.transport == "tcp" and (self.rdma_device is not None or self.rdma_gid_index is not None):
+            raise ValueError("tp rdma-device/rdma-gid-index require transport 'rdma' or 'auto'")
+        if self.rdma_gid_index is not None and self.rdma_device is None:
+            raise ValueError("tp rdma-gid-index requires --tp-rdma-device")
+        if self.rdma_gid_index is not None and self.rdma_gid_index < 0:
+            raise ValueError("tp rdma-gid-index must be non-negative")
+        if self.debug_hash < 0:
+            raise ValueError("tp debug-hash must be non-negative")
+
 
 @dataclass(frozen=True)
 class EngineConfig:
@@ -60,6 +110,7 @@ class EngineConfig:
     ssd_cache_bytes: int = 0
     ssd_full_layers: int | None = None
     ssd_preload_experts: int = 0
+    tp: TpConfig | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "model", Path(self.model).absolute())
@@ -243,6 +294,7 @@ class EngineHandle(Protocol):
         data: Sequence[bytes],
     ) -> tuple[list[int], tuple[VisionSpan, ...]]: ...
     def has_vision_encoder(self) -> bool: ...
+    def bind_tp_transport(self) -> None: ...
     def is_stop(self, token: int) -> bool: ...
     def is_stop_for_think_mode(self, token: int, mode: int) -> bool: ...
     def create_session(self, ctx: int) -> SessionHandle: ...
