@@ -25,6 +25,7 @@ from pydantic_ai_pax.plugins import (
 )
 
 from ds4py import ThinkMode
+from ds4py._native.tp import tp_config_from_mapping
 from ds4py.agent_composition import (
     EngineOpenOptions,
     PaxAgentExtension,
@@ -77,6 +78,7 @@ class DS4Settings(BaseModel):
     ssd_cache_bytes: int = 0
     ssd_full_layers: int | None = None
     ssd_preload_experts: int = 0
+    tp: dict[str, object] | None = None
     read_only: bool = False
     interactive: bool = True
     system: str | None = None
@@ -166,6 +168,7 @@ def _open_runtime(
         ssd_cache_bytes=settings.ssd_cache_bytes,
         ssd_full_layers=settings.ssd_full_layers,
         ssd_preload_experts=settings.ssd_preload_experts,
+        tp=tp_config_from_mapping(settings.tp),
     )
     runtime, close = compose_runtime(
         options,

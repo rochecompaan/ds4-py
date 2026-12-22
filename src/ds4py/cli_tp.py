@@ -17,6 +17,16 @@ if TYPE_CHECKING:
 
 _TP_ROLES = ("leader", "worker")
 _TP_TRANSPORTS = ("auto", "rdma", "tcp")
+_TP_OPTION_FLAGS = {
+    "tp_listen_host": "--tp-listen-host",
+    "tp_listen_port": "--tp-listen-port",
+    "tp_leader_host": "--tp-leader-host",
+    "tp_leader_port": "--tp-leader-port",
+    "tp_transport": "--tp-transport",
+    "tp_rdma_device": "--tp-rdma-device",
+    "tp_rdma_gid_index": "--tp-rdma-gid-index",
+    "tp_debug_hash": "--tp-debug-hash",
+}
 
 
 def add_tp_options(parser: argparse.ArgumentParser, *, default_role: str | None = None) -> None:
@@ -40,11 +50,15 @@ def add_tp_options(parser: argparse.ArgumentParser, *, default_role: str | None 
 def resolve_tp_config(args: argparse.Namespace) -> TpConfig | None:
     """Validate one parsed namespace and return the immutable config, or None.
 
-    An absent ``--tp-role`` means no tensor parallelism. Every explicit option
-    is validated here, so a wrong role/transport/address combination fails
-    before the engine opens instead of silently falling back.
+    An absent ``--tp-role`` means no tensor parallelism, but any other explicit
+    TP option is rejected rather than silently dropped. Every explicit option
+    is validated, so a wrong role/transport/address combination fails before
+    the engine opens instead of silently falling back.
     """
     if getattr(args, "tp_role", None) is None:
+        dropped = [flag for dest, flag in _TP_OPTION_FLAGS.items() if getattr(args, dest, None) is not None]
+        if dropped:
+            raise ValueError("tensor-parallel options require --tp-role: " + ", ".join(dropped))
         return None
     config = TpConfig(
         role=args.tp_role,

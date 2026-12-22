@@ -7,6 +7,7 @@ transcript is created; the engine closes when the loop returns.
 
 from __future__ import annotations
 
+import signal
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -48,6 +49,12 @@ def command(args: argparse.Namespace) -> int:
     )
     engine = native.open_engine(config)
     try:
+        # The worker loop blocks in a native control-socket read that loops on
+        # EINTR, so the default deferred KeyboardInterrupt never fires while
+        # ds4_tp_worker_run is running. Restore the OS default so Ctrl+C
+        # terminates the worker immediately; the leader detects the closed
+        # socket and shuts down, so neither rank is abandoned.
+        signal.signal(signal.SIGINT, signal.SIG_DFL)
         return engine.run_tp_worker()
     finally:
         engine.close()

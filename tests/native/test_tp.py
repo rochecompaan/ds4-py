@@ -224,6 +224,140 @@ def test_require_tp_rejects_missing_symbols() -> None:
         require_tp(cast("Any", Empty()), "leader")
 
 
+def test_open_rejects_worker_role_before_native_open() -> None:
+    """A normal engine/session must never create a session on worker shards."""
+    from ds4py import open as open_engine
+    from ds4py._native.fake import FakeNative
+
+    native = FakeNative()
+    with pytest.raises(EngineError, match="tp-worker"):
+        open_engine(
+            "f.gguf",
+            ctx=64,
+            native=native,
+            tp=TpConfig(role="worker", leader_host="h", leader_port=7000),
+        )
+
+
+def test_raw_cli_rejects_worker_role_before_library_load() -> None:
+    import os
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ds4py",
+            "raw",
+            "hi",
+            "--tp-role",
+            "worker",
+            "--tp-leader-host",
+            "h",
+            "--tp-leader-port",
+            "7000",
+        ],
+        env={**os.environ, "HOME": os.environ.get("HOME", "/tmp")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "tp-worker" in result.stderr
+    assert "library not found" not in result.stderr
+
+
+class _IdentityLib:
+    """Records identity reads and returns controlled field values."""
+
+    def __init__(self, *, ctx: int = 4096, model_id: int = 10) -> None:
+        self.ctx = ctx
+        self.model_id = model_id
+        self.gate_start = 2
+        self.gate_step = 3
+        self.gate_per_token = 4
+        self.gate_mask = 0b101
+
+    def has(self, name: str) -> bool:
+        return True
+
+    def fn(self, name: str) -> Callable[..., object]:
+        values = {
+            "ds4_engine_model_bytes": 1234567890123,
+            "ds4_engine_model_id": self.model_id,
+            "ds4_engine_layer_count": 6,
+            "ds4_engine_embd_dim": 64,
+            "ds4_engine_vocab_size": 256,
+            "ds4_engine_routed_quant_bits": 8,
+        }
+
+        def call(*args: object) -> object:
+            if name == "ds4_engine_tp_gate_schedule":
+                args[1]._obj.value = self.gate_start  # ty: ignore[unresolved-attribute]
+                args[2]._obj.value = self.gate_step  # ty: ignore[unresolved-attribute]
+                args[3]._obj.value = self.gate_per_token  # ty: ignore[unresolved-attribute]
+                cast("Any", args[4])[0] = self.gate_mask
+                return None
+            if name in values:
+                return values[name]
+            raise AssertionError(f"unexpected identity read {name}")
+
+        return call
+
+
+def test_build_identity_reads_exact_fields() -> None:
+    from ds4py._native.tp import build_identity
+
+    identity = build_identity(_IdentityLib(), 0x1234, 4096)
+    assert identity.gguf_bytes == 1234567890123
+    assert identity.model_id == 10
+    assert identity.n_layer == 6
+    assert identity.n_embd == 64
+    assert identity.n_vocab == 256
+    assert identity.quant_bits == 8
+    assert identity.ctx_size == 4096
+    assert identity.gate_slot_start == 2
+    assert identity.gate_slot_step == 3
+    assert identity.gates_per_token == 4
+    assert list(identity.gate_slot_mask) == [0b101, 0, 0]
+
+
+def test_build_identity_propagates_model_and_ctx_mismatch() -> None:
+    from ds4py._native.tp import build_identity
+
+    first = build_identity(_IdentityLib(ctx=512, model_id=10), 0x1234, 512)
+    second = build_identity(_IdentityLib(ctx=1024, model_id=11), 0x1234, 1024)
+    assert first.ctx_size == 512 and second.ctx_size == 1024
+    assert first.model_id == 10 and second.model_id == 11
+    assert (first.model_id, first.ctx_size) != (second.model_id, second.ctx_size)
+
+
+def test_tp_config_mapping_roundtrip() -> None:
+    from ds4py._native.tp import tp_config_from_mapping, tp_config_to_mapping
+
+    config = TpConfig(
+        role="leader",
+        listen_host="127.0.0.1",
+        listen_port=7000,
+        transport="rdma",
+        rdma_device="rdma0",
+        debug_hash=4,
+    )
+    assert tp_config_from_mapping(tp_config_to_mapping(config)) == config
+    assert tp_config_from_mapping(tp_config_to_mapping(None)) is None
+    assert tp_config_from_mapping(None) is None
+
+
+def test_tp_config_mapping_worker_rejects_after_roundtrip() -> None:
+    from ds4py._native.tp import reject_worker_role, tp_config_from_mapping, tp_config_to_mapping
+
+    worker = TpConfig(role="worker", leader_host="h", leader_port=7000)
+    assert tp_config_from_mapping(tp_config_to_mapping(worker)) == worker
+    with pytest.raises(EngineError, match="tp-worker"):
+        reject_worker_role(tp_config_from_mapping(tp_config_to_mapping(worker)))
+
+
 def test_native_engine_close_orders_tp_cleanup(cc: str, tmp_path: Path, upstream_headers: Path) -> None:
     """Close order: session free -> healthy STOP -> engine close -> transport free."""
     import ctypes
@@ -273,6 +407,56 @@ def test_native_engine_close_orders_tp_cleanup(cc: str, tmp_path: Path, upstream
     engine_close = order.index(5)
     transport_free = order.index(4)
     assert session_free < send_stop < engine_close < transport_free
+
+
+def test_run_tp_worker_loop_via_stub(
+    cc: str, tmp_path: Path, upstream_headers: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The dedicated worker loop runs to completion and returns 0 on STOP."""
+    import ctypes
+    import subprocess
+    from types import SimpleNamespace
+
+    from ds4py._native.api import InstanceLock, NativeEngine
+    from ds4py._native.bindings import CORE_BINDINGS, TP_BINDINGS
+    from ds4py._native.loader import Library
+
+    path = tmp_path / "tp-stub.so"
+    subprocess.run(
+        [
+            cc,
+            "-shared",
+            "-fPIC",
+            "-I",
+            str(upstream_headers),
+            str(Path(__file__).with_name("tp_stub.c")),
+            "-o",
+            str(path),
+        ],
+        check=True,
+    )
+    handle = ctypes.CDLL(str(path))
+    available = {b.name for b in (*CORE_BINDINGS, *TP_BINDINGS) if hasattr(handle, b.name)}
+    bindings = [b for b in (*CORE_BINDINGS, *TP_BINDINGS) if b.name in available]
+    lib = Library(
+        path,
+        cast("Any", None),
+        cast("Any", SimpleNamespace(available=available, absent=set())),
+        handle,
+        bindings,
+    )
+    lock = InstanceLock.acquire(tmp_path / "tp.lock")
+    options = structs.EngineOptions(
+        context_size=4096,
+        tp=structs.TpOptions(role=TP_ROLE_WORKER, requested=True, leader_host=b"h", leader_port=7000),
+    )
+    stop = tmp_path / "stop"
+    stop.write_text("")
+    monkeypatch.setenv("DS4_TP_STUB_STOP", str(stop))
+    engine = NativeEngine(lib, 0x1234, options, lock)
+    assert engine.run_tp_worker() == 0
+    assert handle.tp_stub_worker_started() == 1
+    engine.close()
 
 
 def test_tp_worker_entrypoint_requires_leader_address() -> None:

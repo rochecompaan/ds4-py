@@ -71,3 +71,22 @@ def test_resolve_rejects_leader_without_port() -> None:
     )
     with pytest.raises(ValueError, match="listen-port"):
         resolve_tp_config(args)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--tp-listen-host", "0.0.0.0"],
+        ["--tp-listen-port", "7000"],
+        ["--tp-leader-host", "leader.local"],
+        ["--tp-leader-port", "7000"],
+        ["--tp-transport", "tcp"],
+        ["--tp-rdma-device", "rdma0"],
+        ["--tp-rdma-gid-index", "1"],
+        ["--tp-debug-hash", "4"],
+    ],
+)
+def test_explicit_tp_option_without_role_is_rejected(argv: list[str]) -> None:
+    args = parse(argv)  # no --tp-role
+    with pytest.raises(ValueError, match="--tp-role"):
+        resolve_tp_config(args)
