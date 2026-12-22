@@ -985,3 +985,140 @@ def test_plugin_discards_only_the_rejected_image_submission(monkeypatch: pytest.
         for runtime in runtimes:
             asyncio.run(runtime.close())
         engine.close()
+
+
+def _vision_fake_engine(script: Any = None, think: ThinkMode = ThinkMode.NONE) -> Any:
+    """A Mistral 5 vision-capable fake engine for the Pax plugin tests."""
+    from ds4py._native.fake import FakeNative
+    from ds4py._native.fake_chat import VOCAB_SIZE
+    from ds4py._native.protocol import EngineInfo
+
+    info = EngineInfo(
+        "mistral5-mini",
+        10,
+        "mistral5",
+        False,
+        False,
+        False,
+        True,
+        4,
+        1,
+        VOCAB_SIZE,
+        is_mistral5=True,
+        mistral5_model_id="mistral-5-mini",
+    )
+    native = FakeNative(info=info) if script is None else FakeNative(info=info, script=script)
+    return ds4py.open("f.gguf", ctx=100_000, think=think, native=native)
+
+
+def test_plugin_vision_image_turn_save_compaction_and_recovery(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A vision-capable Pax session drives a successful image turn, payload-less save,
+    compaction, and a fresh reload/recovery that preserves the media bytes."""
+    from pydantic_ai.messages import BinaryImage, ModelRequest, UserPromptPart
+
+    from ds4py.capabilities.compaction import LLMCompaction
+
+    project = project_dir(tmp_path)
+    settings = DS4Settings(store_root=tmp_path / "native", interactive=False)
+    engine = _vision_fake_engine(script=scripted_rounds("image answer", "continued"))
+    _install_fake_engine(monkeypatch, engine, [])
+    session, host = _session_and_host(project, settings, tmp_path)
+    runtimes: list[AgentRuntime] = []
+
+    async def scenario() -> None:
+        loaded, runtime, _ = _load_plugin(session, host)
+        runtimes.append(runtime)
+        await loaded.dispatch(SessionStart(agent=runtime.components.agent))
+
+        image = BinaryImage(data=b"\x89PNG\r\n\x1a\n" + b"\x00", media_type="image/png")
+        await loaded.dispatch(TurnStart(text="look"))
+        result = await session.prompt("look", images=[image])
+        await loaded.dispatch(TurnEnd(text="look", outcome="completed", result=result))
+
+        assert result.output == "image answer"
+        assert runtime.model.session.vision_spans, "the image span must be committed"
+        assert not runtime.model.session.file_payloads_supported(), "image session disables file payloads"
+
+        # The completed turn auto-saved; an image session is payload-less with no KV.
+        session_dir = runtime.store.session_dir(runtime.session_id)
+        record = runtime.store.read_record(session_dir / "save.json")
+        assert record.payload_bytes == 0
+        assert not (session_dir / "session.kv").exists()
+
+        # Compaction after the image retains the image and survives.
+        compactor = runtime.components.compactor
+        assert isinstance(compactor, LLMCompaction)
+        await compactor.compact_messages(runtime._messages, reason="manual")
+        assert runtime.model.session.vision_spans, "retained image span survives compaction"
+        saved = await runtime.save()
+        assert saved.payload_bytes == 0
+
+        # Fresh reload/recovery: adopting the saved session renders fresh and preserves
+        # the original media bytes.
+        await runtime.new()
+        await runtime.switch(saved.session_id)
+        recovered = runtime.messages
+        assert recovered, "reloaded history must not be empty"
+        image_message = next(
+            message
+            for message in recovered
+            if isinstance(message, ModelRequest)
+            and any(isinstance(part, UserPromptPart) and not isinstance(part.content, str) for part in message.parts)
+        )
+        image_part = next(
+            part
+            for part in image_message.parts
+            if isinstance(part, UserPromptPart) and not isinstance(part.content, str)
+        )
+        recovered_image = next(item for item in image_part.content if isinstance(item, BinaryImage))
+        assert recovered_image.data == image.data, "media bytes must survive reload"
+        await loaded.dispatch(SessionEnd(reason="exit"))
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        for runtime in runtimes:
+            asyncio.run(runtime.close())
+        engine.close()
+
+
+def test_plugin_vision_cancel_repairs_by_position(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Cancelling a vision image turn keeps the prior submission and does not poison later turns."""
+    project = project_dir(tmp_path)
+    settings = DS4Settings(store_root=tmp_path / "native", interactive=False)
+    engine = _vision_fake_engine(script=scripted_rounds("before", "after"))
+    _install_fake_engine(monkeypatch, engine, [])
+    session, host = _session_and_host(project, settings, tmp_path)
+    runtimes: list[AgentRuntime] = []
+
+    async def scenario() -> None:
+        loaded, runtime, _ = _load_plugin(session, host)
+        runtimes.append(runtime)
+        await loaded.dispatch(SessionStart(agent=runtime.components.agent))
+
+        await loaded.dispatch(TurnStart(text="before"))
+        before = await session.prompt("before")
+        await loaded.dispatch(TurnEnd(text="before", outcome="completed", result=before))
+        accepted = list(session.messages)
+        accepted_tokens = runtime.model.session.transcript.tokens
+
+        # A cancelled image turn submits the image in Pax but must be discarded by
+        # position so the accepted history and native head stay intact.
+        await loaded.dispatch(TurnStart(text="look"))
+        await loaded.dispatch(TurnEnd(text="look", outcome="cancelled", error=None))
+
+        assert session.messages == accepted
+        assert runtime.model.session.transcript.tokens == accepted_tokens
+
+        await loaded.dispatch(TurnStart(text="after"))
+        after = await session.prompt("after")
+        await loaded.dispatch(TurnEnd(text="after", outcome="completed", result=after))
+        assert after.output == "after"
+        await loaded.dispatch(SessionEnd(reason="exit"))
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        for runtime in runtimes:
+            asyncio.run(runtime.close())
+        engine.close()

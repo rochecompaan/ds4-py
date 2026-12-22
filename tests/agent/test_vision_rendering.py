@@ -210,3 +210,44 @@ def test_two_image_single_turn_registers_both() -> None:
         first_fp = session.vision_spans[0].fingerprint
         second_fp = session.vision_spans[1].fingerprint
         assert first_fp != second_fp
+
+
+def test_reversed_order_two_images_keeps_fingerprints_aligned() -> None:
+    import hashlib
+
+    native = FakeNative(info=vision_info())
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=native) as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        red = BinaryImage(data=b"\x89PNG\r\n\x1a\n" + b"\x00", media_type="image/png")
+        blue = BinaryImage(data=b"\x89PNG\r\n\x1a\n" + b"\x01", media_type="image/png")
+        fp_red = hashlib.sha256(red.data).digest()
+        fp_blue = hashlib.sha256(blue.data).digest()
+
+        binder.prepare([ModelRequest([UserPromptPart([red, "between", blue])])])
+        assert [span.fingerprint for span in session.vision_spans] == [fp_red, fp_blue]
+
+        # A second session in reversed order keeps each fingerprint with its image.
+        native2 = FakeNative(info=vision_info())
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=native2) as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        binder.prepare([ModelRequest([UserPromptPart([blue, "between", red])])])
+        assert [span.fingerprint for span in session.vision_spans] == [fp_blue, fp_red]
+
+
+def test_render_request_view_carries_newly_rendered_image() -> None:
+    from pydantic_ai.models import ModelRequestParameters
+
+    native = FakeNative(info=vision_info())
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=native) as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        params = ModelRequestParameters()
+        # render_request_view renders a fresh reserve-recovery replacement; its
+        # newly rendered image must be carried (not None) so a later commit registers it.
+        rendered = binder.render_request_view([image_message()], params)
+        assert rendered.replacement.register_images(), "a newly rendered image must be carried"
+        session.replace_transcript(rendered.replacement, reason="recovery")
+        assert len(native._vision_live) == 1
+        assert len(session.vision_spans) == 1

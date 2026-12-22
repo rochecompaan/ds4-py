@@ -66,6 +66,8 @@ class TranscriptReplacement:
             # Spans loaded from live history are already registered; pad with
             # None so the image list stays parallel to the span list.
             object.__setattr__(self, "vision_images", tuple([None] * len(self.vision_spans)))
+        elif self.vision_images and len(self.vision_images) != len(self.vision_spans):
+            raise ValueError("vision_images must be empty or exactly parallel to vision_spans")
 
     def slice(self, start_tokens: int, end_tokens: int | None = None) -> TranscriptReplacement:
         """Return a relative token slice, clipping provenance at its boundaries."""
@@ -229,6 +231,8 @@ class Transcript:
         already-registered spans with no bytes, so the span and image lists stay
         one-to-one.
         """
+        if images is not None and len(images) != len(spans):
+            raise ValueError("vision images must be empty or exactly parallel to vision spans")
         with self._lock:
             self._vision_spans.extend(spans)
             if images is not None:
