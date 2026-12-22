@@ -265,6 +265,12 @@ class SessionHistory:
         if retire_paused:
             self._clear_pause()
         try:
+            # A pure render produced the spans during planning; the live session
+            # registers the image bytes here, on commit, so a discarded projection
+            # never touches the native pool. A failed registration rolls back the
+            # whole group together with any already-registered pool entries.
+            if replacement.vision_images:
+                self._session._register_vision_images(replacement.vision_images)
             if publish is not None:
                 publish()
         except BaseException:

@@ -399,6 +399,32 @@ class NativeEngine(_Handle):
             return vision.encode_memory(self, data)
         return vision.encode_file(self, os.fsdecode(data))
 
+    def render_multimodal(
+        self,
+        prefix: Sequence[int],
+        role: str,
+        text_parts: Sequence[str],
+        data: Sequence[bytes],
+    ) -> tuple[list[int], tuple[vision.VisionSpan, ...]]:
+        """Compute a pure multimodal render, freeing transient embeddings.
+
+        Encodes each image, computes the token delta and immutable span
+        snapshots, and frees the transient embeddings. The session's vision pool
+        and span set are not touched; commit registers separately.
+        """
+        self._assert_thread()
+        if not self.raw:
+            raise EngineError("native handle is closed")
+        embeddings: list[vision.NativeVisionEmbedding] = []
+        try:
+            for item in data:
+                embeddings.append(self.encode_vision(item))
+            return vision.render_multimodal_delta(self, prefix, role, text_parts, embeddings)
+        except BaseException:
+            for embedding in embeddings:
+                embedding.close()
+            raise
+
     def has_vision_encoder(self) -> bool:
         """True only when every symbol a vision session needs is present."""
         self._assert_thread()
@@ -596,6 +622,24 @@ class NativeSession(_Handle):
         self._vision_pool.extend(spans)
         self._vision_spans.extend(spans)
         return delta, tuple(vision.snapshot(span) for span in spans)
+
+    def register_vision(self, embeddings: Sequence[VisionEmbedding]) -> None:
+        """Register already-encoded embeddings into the retained pool.
+
+        Unlike :meth:`append_multimodal`, this computes no token layout: the
+        span positions are filled later by :meth:`set_vision_spans`. Each
+        embedding's ownership transfers into a pool span on success; on failure
+        the caller keeps ownership and closes them.
+        """
+        self._assert_thread()
+        spans: list[structs.VisionSpan] = []
+        for embedding in embeddings:
+            native = cast("vision.NativeVisionEmbedding", embedding)
+            span = structs.VisionSpan()
+            span.token_start = 0
+            span.embedding = native.transfer()
+            spans.append(span)
+        self._vision_pool.extend(spans)
 
     def set_vision_spans(self, spans: Sequence[vision.VisionSpan]) -> None:
         """Rebuild the active span order from snapshots, reusing retained data.

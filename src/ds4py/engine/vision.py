@@ -150,3 +150,43 @@ def append_multimodal(
             raise
 
     return engine._worker.call(fn).result()
+
+
+def render_multimodal(
+    engine: Engine,
+    prefix: Sequence[int],
+    role: str,
+    text_parts: Sequence[str],
+    images: Sequence[VisionImage],
+) -> tuple[list[int], tuple[VisionSpan, ...]]:
+    """Compute a pure multimodal render without registering in the session.
+
+    Encodes each image, computes the token delta and immutable span snapshots,
+    and frees the transient embeddings. The live session's pool and span set are
+    untouched; :func:`append_multimodal` registers the same images on commit.
+    """
+    datas = [image.data for image in images]
+    return engine._worker.call(lambda e, s: e.render_multimodal(prefix, role, text_parts, datas)).result()
+
+
+def register_vision(engine: Engine, images: Sequence[VisionImage]) -> None:
+    """Encode and register images in the session pool without a token layout.
+
+    Used by the commit step after a pure render: the encoded embeddings join the
+    retained pool so a later ``set_vision_spans`` can rebuild span positions by
+    fingerprint. Ownership transfers only on success.
+    """
+    datas = [image.data for image in images]
+
+    def fn(e: EngineHandle, s: SessionHandle) -> None:
+        embeddings = []
+        try:
+            for data in datas:
+                embeddings.append(e.encode_vision(data))
+            s.register_vision(embeddings)
+        except BaseException:
+            for embedding in embeddings:
+                embedding.close()
+            raise
+
+    engine._worker.call(fn).result()
