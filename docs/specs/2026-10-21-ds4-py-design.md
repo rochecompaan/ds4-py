@@ -38,7 +38,9 @@ The aim is to own as little agent machinery as possible. The harness supplies th
 - Matching the C agent's tools, tools prompt or tool output byte for byte. ds4-py uses the harness's tools (decision 3).
 - Web tools in M1 to M4. None of the bake-off tasks needs them. When they come, they are the harness's `WebSearch` and `WebFetch`, not a port of `ds4_web.c`.
 - Subagents. `ds4-agent` has none, and the engine makes them costly (section 24).
-- Saving sessions that contain images. The C agent refuses this too.
+- Saving sessions that contain images was a pre-M5 non-goal; M5 saves
+  image-conditioned sessions payload-less (`payload_bytes=0`, no KV) and replays
+  them through the multimodal path. The C agent still refuses.
 - Any HTTP server or socket between the agent and the engine.
 
 ### Anti-goals
