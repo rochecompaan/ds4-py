@@ -199,17 +199,25 @@ def test_media_backed_url_resolution_uses_the_shared_store(tmp_path: Path) -> No
                 ToolReturnPart("view", {"nested": [ImageUrl(url=uri, media_type="image/png")]}, tool_call_id="x"),
             ]
         )
-        # Resolving leaves the original message objects untouched when nothing changes.
+        # Resolving leaves the original message and part objects untouched when nothing
+        # changes, and the list identity is preserved.
         unchanged = ModelRequest([UserPromptPart("plain")])
-        await resolve_media_backed_urls([unchanged], store)
         unchanged_part = unchanged.parts[0]
+        unchanged_messages: list[ModelMessage] = [unchanged]
+        await resolve_media_backed_urls(unchanged_messages, store)
+        assert unchanged_messages[0] is unchanged  # no-resolution keeps message identity
         assert isinstance(unchanged_part, UserPromptPart) and unchanged_part.content == "plain"
-        # A media-backed URL resolves to inline bytes; nested tool media resolves too.
+
+        # A media-backed URL resolves to inline bytes; the original message keeps its
+        # compact media URL, while only the resolved list item is replaced by a copy.
         original_message = message
+        original_user_part = message.parts[0]
         messages: list[ModelMessage] = [message]
         await resolve_media_backed_urls(messages, store)
         resolved_message = messages[0]
         assert resolved_message is not original_message  # only resolved messages are copied
+        assert isinstance(original_user_part, UserPromptPart) and not isinstance(original_user_part.content, str)
+        assert isinstance(original_user_part.content[1], ImageUrl), "canonical message retains its media URL"
         user = resolved_message.parts[0]
         assert isinstance(user, UserPromptPart) and not isinstance(user.content, str)
         assert isinstance(user.content[1], BinaryImage) and user.content[1].data == PNG

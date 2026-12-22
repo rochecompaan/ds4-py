@@ -72,3 +72,20 @@ def test_truncate_bounds_and_extend_without_segment() -> None:
     assert t.tokens == () and t.segments == ()
     t.append([2], "user")
     assert t.segments[0].start == 0
+
+
+def test_vision_images_must_be_empty_or_parallel_to_spans() -> None:
+    from ds4py.engine.transcript import TranscriptReplacement
+    from ds4py.engine.vision import VisionImage, VisionSpan
+
+    span = VisionSpan(0, 1, 1, 1, 1, 1, 1, 1, 1, b"f" * 32)
+    image = VisionImage(b"\x89PNG\r\n\x1a\n", "image/png")
+    # Empty images pad to None; a partial tuple must not silently misalign.
+    replacement = TranscriptReplacement((0,), (), (span,))
+    assert replacement.vision_images == (None,)
+    with pytest.raises(ValueError, match="parallel"):
+        TranscriptReplacement((0, 1), (), (span, VisionSpan(1, 1, 1, 1, 1, 1, 1, 1, 1, b"g" * 32)), (image,))
+
+    transcript = Transcript()
+    with pytest.raises(ValueError, match="parallel"):
+        transcript.append_vision_spans([span, span], [image])
