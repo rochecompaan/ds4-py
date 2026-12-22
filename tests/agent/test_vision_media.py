@@ -1,6 +1,7 @@
 """Model-boundary image decoding and the view_image capability (RED/GREEN)."""
 
 import base64
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -261,3 +262,14 @@ def test_recovery_image_result_rejects_embedded_data_url_marker() -> None:
 
     with pytest.raises(VisionUnsupported, match="inline data URL"):
         recovery_image_result({"type": "image", "mimeType": "image/png", "embedded": True})
+
+
+def test_recovery_image_result_rejects_malformed_url_digest(tmp_path: Path) -> None:
+    from pydantic_ai_harness.media import FileMediaStore
+
+    from ds4py.media import recovery_image_result
+
+    store = FileMediaStore(tmp_path / "media")
+    for bad_url in ("media+sha256://nothex", "https://example.com/x.png"):
+        with pytest.raises(VisionUnsupported, match="cannot be recovered"):
+            recovery_image_result({"type": "image", "url": bad_url, "mimeType": "image/png"}, media_store=store)

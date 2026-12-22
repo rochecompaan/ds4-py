@@ -171,6 +171,11 @@ class ContextStrategy(AbstractCapability, ABC):
         self, ctx: RunContext[object], request_context: ModelRequestContext
     ) -> ModelRequestContext:
         """Keep keyed canonical boundaries instead of the harness's merged view."""
+        media_store = getattr(self.binder.session, "media_store", None)
+        if media_store is not None:
+            from ds4py.media import resolve_media_backed_urls  # noqa: PLC0415 - Keep the media import out of the capability's import path.
+
+            ctx.messages = await resolve_media_backed_urls(ctx.messages, media_store)
         request_context.messages = ctx.messages
         await self._fit_pending_results(ctx, request_context)
         return request_context

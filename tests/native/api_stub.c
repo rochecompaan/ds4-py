@@ -226,6 +226,7 @@ static int vision_allocs, vision_frees;
 static int fail_encode, empty_encode;
 static int nonfinite_encode;  /* 0 = finite, 1 = NaN, 2 = +Inf */
 static int fail_append_image = -1;
+static int empty_append;
 static int sync_multimodal_calls;
 #define STUB_EMBD_DIM 2
 
@@ -241,6 +242,7 @@ void ds4_tokens_push(ds4_tokens *tv, int token) {
 void stub_fail_encode(int fail, int empty) { fail_encode = fail; empty_encode = empty; }
 void stub_nonfinite_encode(int mode) { nonfinite_encode = mode; }
 void stub_fail_append_image(int index) { fail_append_image = index; }
+void stub_empty_append(int empty) { empty_append = empty; }
 int stub_vision_allocs(void) { return vision_allocs; }
 int stub_vision_frees(void) { return vision_frees; }
 int stub_vision_live(void) { return vision_allocs - vision_frees; }
@@ -295,6 +297,7 @@ int ds4_chat_append_multimodal_message(ds4_engine *e, ds4_tokens *tokens,
         ds4_vision_span *spans, char *error, size_t error_cap) {
     (void)e; (void)role; (void)text_parts;
     if (image_count == 0) return 1;
+    if (empty_append) return 1;  /* Success with no appended tokens: empty delta. */
     int old_len = tokens->len;
     size_t moved = 0;
     for (size_t i = 0; i < image_count; i++) {

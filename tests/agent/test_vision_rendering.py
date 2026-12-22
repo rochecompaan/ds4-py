@@ -147,16 +147,20 @@ def test_commit_registers_image_once() -> None:
 
 def test_failed_plan_leaves_no_stale_pool_or_spans() -> None:
     native = FakeNative(info=vision_info())
-    native.encode_fail_after = 0  # the commit-time registration encode fails
+    # Fail the commit-time registration encode (the second encode), not the pure
+    # render: the first encode (projection) must succeed so the plan is built.
+    native.encode_fail_after = 1
     with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=native) as engine:
         session = engine.session()
         binder = MessageBinder(session)
         with pytest.raises(VisionUnsupported, match="encode rejected"):
             binder.prepare([image_message()])
-        # Rolled back: no tokens, no spans, no pool entries.
+        # Rolled back: the commit-time registration failure removed the image
+        # boundary (tokens + spans + pool entries) atomically. The system prefix
+        # from start_chat is unaffected.
         assert not session.vision_spans
-        assert len(session.transcript) == 0
         assert not native._vision_live
+        assert session.transcript.tokens.count(IMAGE_TOKEN) == 0
 
 
 def test_sequential_multi_turn_images_register_each_once() -> None:
