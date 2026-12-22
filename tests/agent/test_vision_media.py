@@ -159,3 +159,40 @@ def test_view_image_rejects_non_image_path() -> None:
 
     with pytest.raises(VisionUnsupported, match="PNG or JPEG"):
         media_type_for_path("image.gif")
+
+
+def test_view_image_tool_reads_workspace_file() -> None:
+    import asyncio
+
+    from pydantic_ai.toolsets import FunctionToolset
+
+    from ds4py.capabilities.vision import ViewImage
+
+    class _Workspace:
+        read_only = False
+
+        async def read_bytes(self, path: str) -> bytes:
+            assert path == "image.png"
+            return PNG
+
+    capability = ViewImage()
+
+    async def scenario() -> None:
+        from _helpers import run_context
+
+        ctx = run_context(workspace=_Workspace())
+        toolset = capability.get_toolset()
+        assert isinstance(toolset, FunctionToolset)
+        image = await capability._view_image(ctx, "image.png")
+        assert isinstance(image, BinaryImage)
+        assert image.data == PNG
+        assert image.media_type == "image/png"
+
+    asyncio.run(scenario())
+
+
+def test_view_image_rejects_read_outside_png_jpeg() -> None:
+    from ds4py.media import media_type_for_path
+
+    with pytest.raises(VisionUnsupported, match="PNG or JPEG"):
+        media_type_for_path("notes.txt")
