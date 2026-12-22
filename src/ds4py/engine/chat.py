@@ -33,13 +33,13 @@ def _append(
     return session.history.append_segment(tokens, kind, meta)
 
 
-def _start_if_empty(session: Session) -> None:
+def _start_if_empty(session: Session, *, has_vision: bool = False) -> None:
     history = session.history
     if history.transcript.chat:
         return
     if len(history.transcript):
         raise EngineError("chat is not initialized")
-    session.start_chat()
+    session.start_chat(has_vision=has_vision)
 
 
 def _parts(text: str | Sequence[ChatPart], images: Sequence[object]) -> list[ChatPart]:
@@ -73,7 +73,7 @@ def append_message(
     text_parts, imgs = parts_of(parts)
     if imgs:
         vision.require_vision_encoder(session)
-    _start_if_empty(session)
+    _start_if_empty(session, has_vision=bool(imgs))
     history = session.history
     with history.edit():
         retire_paused(session)
@@ -96,7 +96,7 @@ def append_user(
     text_parts, imgs = parts_of(parts)
     if imgs:
         vision.require_vision_encoder(session)
-    _start_if_empty(session)
+    _start_if_empty(session, has_vision=bool(imgs))
     history = session.history
     with history.edit():
         retire_paused(session)

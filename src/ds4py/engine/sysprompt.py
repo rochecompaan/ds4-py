@@ -64,9 +64,15 @@ def _save(session: Session, store: SessionStore, path: Path, tokens: tuple[int, 
     store.write_kv_stream_atomic(path, write_payload)
 
 
-def sync_system_prefix(session: Session, tokens: tuple[int, ...]) -> None:
-    """Load an exact cached prefix or prefill it, retaining chat-start semantics."""
-    if session._cancellation_pending():
+def sync_system_prefix(session: Session, tokens: tuple[int, ...], *, has_vision: bool = False) -> None:
+    """Load an exact cached prefix or prefill it, retaining chat-start semantics.
+
+    An image-conditioned chat never reuses the text-only system-prefix KV cache
+    or its in-memory checkpoint, because native Mistral snapshots omit image
+    identities. ``has_vision`` marks a chat whose first boundaries will commit
+    image spans, so the cache is skipped from the very first operation.
+    """
+    if session._cancellation_pending() or has_vision:
         _prefill(session, tokens)
         return
     if not session.file_payloads_supported() or not session.engine.native.restore_enabled:
