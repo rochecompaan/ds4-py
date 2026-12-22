@@ -229,12 +229,9 @@ class DS4Model(Model):
         run_context: RunContext[object] | None = None,
     ) -> AsyncGenerator[DS4StreamedResponse]:
         policy, max_tokens, stop_sequences = self._request_config(settings)
-        # Resolve media-backed URLs before the context owner's projection so the
-        # scratch render never sees an unresolved media URI.
-        if self.session.media_store is not None:
-            from ds4py.media import resolve_media_backed_urls  # noqa: PLC0415 - Lazy harness import.
-
-            await resolve_media_backed_urls(messages, self.session.media_store)
+        # Media-backed ImageUrl parts are resolved by the context owner's
+        # ``before_model_request`` (the single earliest seam) before this stream
+        # opens, so the renderer below never sees an unresolved media URI.
         if self.context_owner is not None:
             messages = self.context_owner.request_messages(messages, run_context)
         messages = self.binder.prepare_model_request(messages, params, note_provider=self.note_provider)
