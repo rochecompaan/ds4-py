@@ -226,3 +226,34 @@ def test_media_backed_url_resolution_uses_the_shared_store(tmp_path: Path) -> No
         asyncio.run(scenario())
     finally:
         asyncio.run(instance.close())
+
+
+def test_image_session_never_reuses_native_fast_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Forbid every native payload/checkpoint/snapshot/system-prefix fast path for an image session."""
+    from ds4py._native.fake import FakeSession
+
+    for name in ("load_payload", "load_snapshot", "save_snapshot", "stage_payload"):
+
+        def forbid(*args: object, _name: str = name, **kwargs: object) -> Never:
+            raise AssertionError(f"native {_name} must not run for an image session")
+
+        monkeypatch.setattr(FakeSession, name, forbid)
+
+    instance = runtime(tmp_path)
+
+    async def scenario() -> None:
+        image = image_request()
+        instance.model.binder.prepare([image])
+        instance._messages = [image]
+        saved = await instance.save()
+        assert saved.payload_bytes == 0
+        await instance.new()
+        await instance.switch(saved.session_id)
+        result = await instance.run("continue")
+        assert result.output == "ok"
+        assert len(instance.model.session.vision_spans) == 1
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        asyncio.run(instance.close())
