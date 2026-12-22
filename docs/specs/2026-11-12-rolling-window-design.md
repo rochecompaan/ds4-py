@@ -41,25 +41,29 @@ notice, persistence, command, and statistics contracts remain intact.
   plugins.
 - Adding branch navigation, interactive model selection, bookmarks, web tools,
   subagents, or M5 features.
-- Saving sessions that contain images. The existing refusal remains.
-- Native image attachment from `read_context_output(mode="image")`. Image
-  metadata, handles, privacy, and search behavior are in scope; the attachment
-  itself is the approved M5 exception described below.
+- Saving sessions that contain images was deferred to M5; M5 now saves
+  image-conditioned sessions payload-less (`payload_bytes=0`, no KV) and replays
+  them through the multimodal path.
+- Native image attachment from `read_context_output(mode="image")` was the
+  approved M5 exception; image metadata, handles, privacy, and search behavior
+  are in scope here, and M5 now returns a real `BinaryImage` on vision engines
+  (below).
 - Bit-identical token counts across different tokenizers. Parity applies to the
   selection and recovery contracts; ds4's own exact rendered counts govern its
   budget and KV behavior.
 
 ## Approved image-scope exception
 
-The current Python binder, renderer, provenance, transcript, and KV path reject
-images pending M5. Implement all baseline image metadata and exact public part
-handles now, including image-safe search, previews, JSON, and part lists. Never
-serialize image bytes or base64 into text. A valid explicit
-`read_context_output(mode="image")` request raises
-`EngineError("image recovery requires M5 vision support")`; invalid handles and
-non-image selections retain their baseline validation errors. M5 can enable the
-same handle without changing the text protocol. No `BinaryContent` return or
-partial vision binding is added in this milestone.
+The baseline milestone implements all image metadata and exact public part
+handles, including image-safe search, previews, JSON, and part lists. Image
+bytes and base64 are never serialized into text. A valid explicit
+`read_context_output(mode="image")` request follows the multimodal path: on a
+vision-capable engine it returns the recovered attachment as a real
+`BinaryImage`, and on a non-vision engine it keeps the explicit
+`EngineError("image recovery requires M5 vision support")`. Invalid handles and
+non-image selections retain their baseline validation errors. Image-conditioned
+sessions save payload-less and replay through the multimodal path, never through
+the image-unaware text KV fast path.
 
 ## Anti-goals
 
