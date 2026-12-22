@@ -25,7 +25,7 @@ from ds4py.errors import (
     MissingBinding,
 )
 
-from .bindings import Binding, all_bindings
+from .bindings import TP_BINDINGS, Binding, all_bindings
 from .typemap import ctypes_signature, parse_prototype
 
 LIB_NAME = "libds4.dylib" if sys.platform == "darwin" else "libds4.so"
@@ -122,6 +122,7 @@ def load_library(lib: str | Path | None = None) -> Library:
             manifest,
             lib_sha256=file_sha256(real),
             bindings=bindings,
+            tp_bindings=TP_BINDINGS,
         )
         if manifest.backend == "metal":
             metal_source_env(real.parent, manifest.metal_sources, os.environ)
@@ -129,6 +130,6 @@ def load_library(lib: str | Path | None = None) -> Library:
             handle = _dlopen(real)
         except OSError as exc:
             raise AbiMismatch(f"cannot load {real}: {exc}." + _REBUILD) from exc
-        loaded = Library(real, manifest, validation, handle, bindings)
+        loaded = Library(real, manifest, validation, handle, [*bindings, *TP_BINDINGS])
         _loaded = loaded
         return loaded

@@ -1,6 +1,7 @@
 """TP-only ABI probe: optional ds4_tp.h fingerprint and ds4_tp_identity layout."""
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -62,3 +63,48 @@ def test_tp_bindings_absent_without_header(cc: str, tmp_path: Path, fork_headers
 
     results = probe.probe_tp_signatures(fork_headers, TP_BINDINGS, cc, tmp_path / "tp-absent")
     assert not any(result.ok for result in results.values())
+
+
+def test_manifest_records_and_validates_tp_probe(
+    cc: str, tmp_path: Path, upstream_headers: Path, make_manifest: Any
+) -> None:
+    from dataclasses import replace
+
+    from ds4py._native.bindings import CORE_BINDINGS, TP_BINDINGS
+    from ds4py._native.structs import struct_layout
+    from ds4py.abi.manifest import BindingRecord, file_sha256, validate
+
+    lib, manifest = make_manifest(tmp_path, upstream_headers, bindings=CORE_BINDINGS)
+    tp_hashes = probe.tp_header_hashes(upstream_headers)
+    tp_layout = probe.probe_tp_layout(upstream_headers, cc, tmp_path / "tp-layout")
+    tp_signatures = probe.probe_tp_signatures(upstream_headers, TP_BINDINGS, cc, tmp_path / "tp-sig")
+    assert tp_hashes and tp_layout is not None
+    manifest = replace(
+        manifest,
+        tp_headers=tp_hashes,
+        tp_layouts={"ds4_tp_identity": tp_layout},
+        tp_bindings={
+            b.name: BindingRecord(
+                b.normalized, False, b.source, tp_signatures[b.name].ok, tp_signatures[b.name].message
+            )
+            for b in TP_BINDINGS
+        },
+    )
+    validation = validate(
+        manifest,
+        lib_sha256=file_sha256(lib),
+        bindings=CORE_BINDINGS,
+        tp_bindings=TP_BINDINGS,
+    )
+    assert {b.name for b in TP_BINDINGS} <= validation.available
+    # The recorded layout must match the mirrored ds4_tp_identity.
+    assert manifest.tp_layouts["ds4_tp_identity"] == struct_layout(TpIdentity)
+
+
+def test_manifest_without_tp_header_validates_as_absent(tmp_path: Path, fork_headers: Path, make_manifest: Any) -> None:
+    from ds4py._native.bindings import CORE_BINDINGS, TP_BINDINGS
+    from ds4py.abi.manifest import file_sha256, validate
+
+    lib, manifest = make_manifest(tmp_path, fork_headers, bindings=CORE_BINDINGS)
+    validation = validate(manifest, lib_sha256=file_sha256(lib), bindings=CORE_BINDINGS, tp_bindings=TP_BINDINGS)
+    assert {b.name for b in TP_BINDINGS} <= validation.absent
