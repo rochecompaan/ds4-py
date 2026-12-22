@@ -90,12 +90,15 @@ class SummaryJob:
 
     ``vision_spans`` are the images within the summarized prefix (used for the
     summary sync); ``restore_vision_spans`` are the full session images used to
-    rebuild the prior multimodal state afterward.
+    rebuild the prior multimodal state afterward. ``snapshot_supported`` is false
+    for engines whose native ``ds4_session_save_snapshot`` is unavailable (Mistral
+    5), forcing the restore-native rebuild fallback instead of a snapshot borrow.
     """
 
     tokens: tuple[int, ...]
     vision_spans: tuple[VisionSpan, ...] = ()
     restore_vision_spans: tuple[VisionSpan, ...] = ()
+    snapshot_supported: bool = True
     result: Future[SummaryResult] = field(default_factory=Future)
 
 
@@ -213,7 +216,13 @@ def summarize(  # noqa: PLR0913 - Summary execution needs native handles and wor
     # snapshot and never uses the text-only sync, even when the summarized
     # prefix itself has no images (bottom before the first image).
     has_vision = bool(job.restore_vision_spans) or session.has_vision_state()
-    snapshot = None if has_vision else (session.save_snapshot() if session.checkpoint_valid() else None)
+    # Mistral 5's ds4_session_save_snapshot is unavailable, so a text summary
+    # falls back to the restore-native rebuild rather than borrowing a snapshot.
+    snapshot = (
+        None
+        if has_vision or not job.snapshot_supported
+        else (session.save_snapshot() if session.checkpoint_valid() else None)
+    )
     try:
         if has_vision:
             session.set_vision_spans(job.vision_spans)

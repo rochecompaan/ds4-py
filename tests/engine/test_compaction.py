@@ -3,7 +3,7 @@
 import threading
 from collections.abc import Sequence
 from dataclasses import replace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -564,3 +564,58 @@ def test_summary_sanitizes_literal_tool_delimiters(
             events = [event for event in observed if isinstance(event, SummaryToken)]
             assert tuple(event.id for event in events) == expected_ids
             assert b"".join(event.text_bytes for event in events) == b"safe"
+
+
+def _mistral_engine(**kwargs: Any) -> ds4py.Engine:
+    info = replace(
+        FakeNative()._info,
+        family="mistral5",
+        is_mistral5=True,
+        model_id=8,
+        mistral5_model_id="mistral-5-nano",
+    )
+    return ds4py.open("f.gguf", ctx=4096, native=FakeNative(info=info, **kwargs))
+
+
+def test_mistral_summary_skips_snapshot_and_rebuilds(monkeypatch: pytest.MonkeyPatch) -> None:
+    def forbid_save_snapshot(self: Any) -> Any:
+        raise AssertionError("save_snapshot must not run for Mistral summaries")
+
+    monkeypatch.setattr(FakeSession, "save_snapshot", forbid_save_snapshot)
+    with _mistral_engine(script=reply(b"durable")) as engine:
+        session = engine.session()
+        seed(session)
+        result = session.prepare_summary(2)
+        assert result.summary == "durable"
+        # The rebuild fallback restores the prior native prefix without a snapshot.
+        assert state(session)[0] == (21, 22)
+
+
+def test_mistral_public_checkpoint_raises_clear_error() -> None:
+    from ds4py.errors import CheckpointError
+
+    with _mistral_engine() as engine:
+        session = engine.session()
+        seed(session)
+        with pytest.raises(CheckpointError, match="snapshot"):
+            session.checkpoint("k")
+
+
+def test_old_family_summary_snapshot_and_checkpoint_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[object] = []
+    original = FakeSession.save_snapshot
+
+    def recording(self: Any) -> Any:
+        calls.append(self)
+        return original(self)
+
+    monkeypatch.setattr(FakeSession, "save_snapshot", recording)
+    with ds4py.open("f.gguf", ctx=4096, native=FakeNative(script=reply(b"durable"))) as engine:
+        session = engine.session()
+        seed(session)
+        result = session.prepare_summary(2)
+        assert result.summary == "durable"
+        # The old-family summary still borrows the native snapshot (save_snapshot ran).
+        assert calls
+        session.checkpoint("k")  # no CheckpointError for old families
+        assert "k" in session.history.checkpoint_tokens
