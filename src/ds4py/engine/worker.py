@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+import warnings
 from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import Future
 from contextlib import ExitStack
@@ -54,6 +55,11 @@ if TYPE_CHECKING:
 SYSTEM = "system"
 _END = sentinel("_END")
 _STOP = sentinel("_STOP")
+# Bound the worker-thread join during shutdown. A normal shutdown is immediate;
+# only an uninterruptible native call (the TP leader's accept() waiting for a
+# worker that never connects) can outlive it, and the daemon thread must not
+# turn close() into a hang.
+_SHUTDOWN_JOIN_TIMEOUT = 5.0
 
 
 @dataclass(frozen=True)
@@ -240,7 +246,16 @@ class EngineWorker:
             if not self._closed:
                 self._closed = True
                 self._queue.put(_STOP)
-        self._thread.join()
+        self._thread.join(timeout=_SHUTDOWN_JOIN_TIMEOUT)
+        if self._thread.is_alive():
+            # The worker is blocked in an uninterruptible native call (for
+            # example the TP leader's accept() with no worker). The thread is a
+            # daemon, so it cannot keep the process alive; bound the join and
+            # surface the condition instead of hanging forever.
+            warnings.warn(
+                f"engine worker did not stop within {_SHUTDOWN_JOIN_TIMEOUT:.0f}s; a native call is still blocked",
+                stacklevel=2,
+            )
 
     def _close_checkpoints(self) -> None:
         with ExitStack() as cleanup:
@@ -249,8 +264,11 @@ class EngineWorker:
             self._checkpoints.clear()
 
     def _run(self, config: EngineConfig, ready: Future[EngineInfo]) -> None:
+        from ds4py._native.tp import reject_worker_role  # noqa: PLC0415 - TP rejection is startup-only.
+
         with ExitStack() as cleanup:
             try:
+                reject_worker_role(config.tp)
                 engine = self._native.open_engine(config)
                 cleanup.callback(engine.close)
                 if config.tp is not None and config.tp.role == "leader":

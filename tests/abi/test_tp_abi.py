@@ -108,3 +108,73 @@ def test_manifest_without_tp_header_validates_as_absent(tmp_path: Path, fork_hea
     lib, manifest = make_manifest(tmp_path, fork_headers, bindings=CORE_BINDINGS)
     validation = validate(manifest, lib_sha256=file_sha256(lib), bindings=CORE_BINDINGS, tp_bindings=TP_BINDINGS)
     assert {b.name for b in TP_BINDINGS} <= validation.absent
+
+
+def test_manifest_tp_write_read_roundtrip(cc: str, tmp_path: Path, upstream_headers: Path, make_manifest: Any) -> None:
+    from dataclasses import replace
+
+    from ds4py._native.bindings import CORE_BINDINGS, TP_BINDINGS
+    from ds4py.abi.manifest import BindingRecord, Manifest, manifest_path
+
+    lib, manifest = make_manifest(tmp_path, upstream_headers, bindings=CORE_BINDINGS)
+    tp_hashes = probe.tp_header_hashes(upstream_headers)
+    tp_layout = probe.probe_tp_layout(upstream_headers, cc, tmp_path / "tp-layout")
+    tp_signatures = probe.probe_tp_signatures(upstream_headers, TP_BINDINGS, cc, tmp_path / "tp-sig")
+    manifest = replace(
+        manifest,
+        tp_headers=tp_hashes,
+        tp_layouts={"ds4_tp_identity": tp_layout},
+        tp_bindings={
+            b.name: BindingRecord(
+                b.normalized, False, b.source, tp_signatures[b.name].ok, tp_signatures[b.name].message
+            )
+            for b in TP_BINDINGS
+        },
+    )
+    manifest.write(manifest_path(lib))
+    reread = Manifest.read(manifest_path(lib))
+    assert reread.tp_headers == manifest.tp_headers
+    assert reread.tp_layouts == manifest.tp_layouts
+    assert reread.tp_bindings == manifest.tp_bindings
+
+
+def test_build_manifest_without_tp_header_records_empty_tp_sections(
+    tmp_path: Path, fork_headers: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ds4py._native.bindings import CORE_BINDINGS, TP_BINDINGS
+    from ds4py._native.loader import LIB_NAME
+    from ds4py.abi import build
+    from ds4py.abi import probe as probe_mod
+
+    lib = tmp_path / LIB_NAME
+    lib.write_bytes(b"dummy")
+    monkeypatch.setattr(probe_mod, "probe_abi", lambda *a: ("ds4-v1", {}))
+    monkeypatch.setattr(probe_mod, "header_hashes", lambda *a: {"ds4.h": "h", "ds4_kvstore.h": "k"})
+    monkeypatch.setattr(probe_mod, "headers_known", lambda *a: True)
+    monkeypatch.setattr(probe_mod, "tp_header_hashes", lambda *a: {})
+    monkeypatch.setattr(probe_mod, "probe_tp_layout", lambda *a: None)
+    monkeypatch.setattr(
+        probe_mod,
+        "probe_tp_signatures",
+        lambda *a: {b.name: probe.ProbeResult(False, "missing ds4_tp.h") for b in TP_BINDINGS},
+    )
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(build.shutil, "which", lambda *a: "git")
+    monkeypatch.setattr(build.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="cafebabe\n"))
+    signatures = {b.name: probe.ProbeResult(True, "") for b in CORE_BINDINGS}
+    manifest = build._build_manifest(
+        fork_headers,
+        lib,
+        "cpu",
+        "cc",
+        tmp_path,
+        CORE_BINDINGS,
+        signatures,
+        build.sys.stderr,
+        {},
+    )
+    assert manifest.tp_headers == {}
+    assert manifest.tp_layouts == {}
+    assert set(manifest.tp_bindings) == {b.name for b in TP_BINDINGS}
+    assert all(not record.ok for record in manifest.tp_bindings.values())

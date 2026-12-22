@@ -44,6 +44,11 @@ void ds4_engine_tp_gate_schedule(ds4_engine *e, uint32_t *start, uint32_t *step,
 int ds4_tp_create(ds4_tp **out, const ds4_tp_options *opt, const ds4_tp_identity *id,
                   char *err, size_t errlen) {
     (void)opt; (void)id; (void)err; (void)errlen;
+    /* DS4_TP_STUB_BLOCK_CREATE simulates a leader accept() with no worker:
+     * the native call never returns, matching upstream's unbounded accept. */
+    if (getenv("DS4_TP_STUB_BLOCK_CREATE")) {
+        for (;;) usleep(10000);
+    }
     *out = (ds4_tp *)(uintptr_t)0x5555;
     record(OP_CREATE);
     return 1;

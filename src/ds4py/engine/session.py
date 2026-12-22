@@ -112,6 +112,9 @@ def open(  # noqa: PLR0913 - Engine construction mirrors the public CLI options.
     GPU setup failures, also terminate Python. M1 does not guarantee process
     survival or universal exception safety for native failures.
     """
+    from ds4py._native.tp import reject_worker_role  # noqa: PLC0415 - Keep native TP import out of the facade path.
+
+    reject_worker_role(tp)
     native = native or LibNative(load_library(lib))
     if backend is not None and backend != native.backend:
         raise EngineError(

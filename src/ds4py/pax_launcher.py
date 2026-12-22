@@ -15,7 +15,9 @@ from typing import TYPE_CHECKING
 from pydantic_ai_pax.config import PluginSettings
 from pydantic_ai_pax.config.settings_store import SettingsStore
 
+from ds4py._native.tp import tp_config_to_mapping
 from ds4py.agent_composition import think_mode
+from ds4py.cli_tp import resolve_tp_config
 from ds4py.errors import Ds4pyError
 from ds4py.pax_plugin import DS4Settings
 
@@ -67,6 +69,7 @@ def _settings_from_args(args: argparse.Namespace, home: Path) -> DS4Settings:
         ssd_cache_bytes=args.ssd_cache_bytes,
         ssd_full_layers=args.ssd_full_layers,
         ssd_preload_experts=args.ssd_preload_experts,
+        tp=tp_config_to_mapping(resolve_tp_config(args)),
         read_only=args.read_only,
         interactive=not args.non_interactive,
         system=args.system,

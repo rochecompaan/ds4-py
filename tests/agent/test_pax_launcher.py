@@ -186,6 +186,7 @@ def test_pax_ui_launches_installed_plugin_with_safe_isolated_settings(
         "ssd_cache_bytes": 0,
         "ssd_full_layers": None,
         "ssd_preload_experts": 0,
+        "tp": None,
         "read_only": True,
         "interactive": True,
         "system": "persistent rules",

@@ -437,3 +437,49 @@ def test_real_pax_child_registers_downstream_commands_status_and_identity_hooks(
     assert [event["commands"] for event in contributions] == [["downstream"], ["downstream"]]
     assert [event["status_segments"] for event in contributions] == [1, 1]
     assert contributions[0]["session_id"] != contributions[1]["session_id"]
+
+
+def test_open_runtime_forwards_tp_to_engine_options(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Pax settings must carry a shared TpConfig into EngineOpenOptions."""
+    from ds4py import pax_plugin
+    from ds4py._native.protocol import TpConfig
+
+    captured: dict[str, Any] = {}
+
+    def fake_compose(options: Any, _project_dir: Any, **_kwargs: Any) -> tuple[object, Any]:
+        captured["options"] = options
+        return (object(), lambda: None)
+
+    monkeypatch.setattr(pax_plugin, "compose_runtime", fake_compose)
+    monkeypatch.setattr(pax_plugin, "SessionStore", lambda _root: None)
+    monkeypatch.delenv("DS4_PAX_EXTENSION_FACTORY", raising=False)
+    settings = DS4Settings(
+        store_root=tmp_path / "native",
+        interactive=False,
+        tp={"role": "leader", "listen_host": "127.0.0.1", "listen_port": 7000, "transport": "tcp"},
+    )
+    pax_plugin._open_runtime(settings, Path(tmp_path))
+    assert captured["options"].tp == TpConfig(role="leader", listen_host="127.0.0.1", listen_port=7000)
+
+
+def test_open_runtime_forwards_worker_role_for_rejection(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A Pax worker role is forwarded (and rejected by the normal open path)."""
+    from ds4py import pax_plugin
+    from ds4py._native.protocol import TpConfig
+
+    captured: dict[str, Any] = {}
+
+    def fake_compose(options: Any, _project_dir: Any, **_kwargs: Any) -> tuple[object, Any]:
+        captured["options"] = options
+        return (object(), lambda: None)
+
+    monkeypatch.setattr(pax_plugin, "compose_runtime", fake_compose)
+    monkeypatch.setattr(pax_plugin, "SessionStore", lambda _root: None)
+    monkeypatch.delenv("DS4_PAX_EXTENSION_FACTORY", raising=False)
+    settings = DS4Settings(
+        store_root=tmp_path / "native",
+        interactive=False,
+        tp={"role": "worker", "leader_host": "h", "leader_port": 7000},
+    )
+    pax_plugin._open_runtime(settings, Path(tmp_path))
+    assert captured["options"].tp == TpConfig(role="worker", leader_host="h", leader_port=7000)
