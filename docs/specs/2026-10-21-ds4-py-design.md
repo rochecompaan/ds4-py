@@ -567,7 +567,7 @@ If the models do worse with this prompt than with the C agent's, section 21 list
 
 All results of a round go into one `tool` message, each starting `Tool result N (name):\n`, as in C. The harness's own errors arrive as `RetryPromptPart`s and start `Tool error: ` (section 11). The run record counts calls retried for bad arguments (section 21, gate 2). For GLM and Qwen, the `<tool_response>` markers around the message go through the rendered tokenizer, as the downstream fork renders them in C, so the model sees the special tokens it was trained on whichever library the session runs against. The result text stays plain, with C's escaping of the closing sentinel (`ds4_tool_text.h`).
 
-A `read_file` result with an image goes into the `tool` message through the multimodal call, with the role `user`, as C does for `view_image` (M5). On a model without vision, `DS4Model` renders the image as `Tool error: this model cannot read images`.
+A `read_file` result with an image goes into the `tool` message through the multimodal call, with the role `tool`, as C does for `view_image` (M5). On a model without vision, `DS4Model` rejects the image with `VisionUnsupported("image input requires M5 vision support")`.
 
 ## 13. Context strategies: the extension point
 
@@ -817,7 +817,7 @@ A session restored with `/switch` keeps its session id, so saving it again overw
 
 ### Save
 
-`/save` is a `SaveJob` on the worker. Before staging, the worker syncs the transcript so the live KV equals it. This evaluates the trailing EOS, which the C agent also leaves unevaluated until the next sync. Then it calls `stage_payload`, writes the header and streams the staged payload into `session.kv`. After the KV file is renamed into place, `/save` writes the session's snapshot through the step store, then the save record (section 15) through a rename. The record comes last, so it never names a snapshot that was not written. Sessions with images are refused, as in C.
+`/save` is a `SaveJob` on the worker. Before staging, the worker syncs the transcript so the live KV equals it. This evaluates the trailing EOS, which the C agent also leaves unevaluated until the next sync. Then it calls `stage_payload`, writes the header and streams the staged payload into `session.kv`. After the KV file is renamed into place, `/save` writes the session's snapshot through the step store, then the save record (section 15) through a rename. The record comes last, so it never names a snapshot that was not written. An image-conditioned session saves payload-less: `file_payloads_supported()` is false, so `/save` writes `payload_bytes=0` and removes any stale `session.kv`, and switch/fork replays the restored media through the multimodal path.
 
 ### Restore
 
@@ -1055,7 +1055,7 @@ Done when:
 - **Memory on the bake-off machine.** The README's "96 GB or more for DeepSeek" refers to Mac unified memory. Check that the bake-off model fits in the CUDA card's memory before booking the machine, and build `ds4-agent` and `libds4` from the same commit there.
 - **DFlash testing.** The downstream fork's DFlash runs only on Metal, so without a Mac it gets `FakeNative` tests only.
 - **Metal kernel path.** A Metal library needs the ds4 checkout at run time, and the installer records that path.
-- **Images.** The engine's text-keyed cache cannot save sessions with images. `read_file` can return an image (M5), and `/save` then refuses the session, as C does after `view_image`.
+- **Images.** The engine's text-keyed cache cannot save image-conditioned sessions as a native KV payload, so an image session saves payload-less (`payload_bytes=0`, no `session.kv`) and replays through the multimodal path on switch/fork. `read_file` can return an image (M5), and `view_image` is available when the model has vision.
 
 ## 25. Open questions
 
