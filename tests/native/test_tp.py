@@ -273,3 +273,47 @@ def test_native_engine_close_orders_tp_cleanup(cc: str, tmp_path: Path, upstream
     engine_close = order.index(5)
     transport_free = order.index(4)
     assert session_free < send_stop < engine_close < transport_free
+
+
+def test_tp_worker_entrypoint_requires_leader_address() -> None:
+    """The dedicated worker entry parses and validates before any native open."""
+    import os
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, "-m", "ds4py.tp_worker"],
+        env={**os.environ, "HOME": os.environ.get("HOME", "/tmp")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "tp-leader-host" in result.stderr
+
+
+def test_tp_worker_entrypoint_reaches_library_load() -> None:
+    """With a worker address, the entry reaches the library loader (no silent fallback)."""
+    import os
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ds4py.tp_worker",
+            "--tp-leader-host",
+            "leader.local",
+            "--tp-leader-port",
+            "7000",
+            "--lib",
+            "/nonexistent/libds4.so",
+        ],
+        env={**os.environ, "HOME": os.environ.get("HOME", "/tmp")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "library not found" in result.stderr
