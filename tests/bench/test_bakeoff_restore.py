@@ -878,9 +878,9 @@ def test_attempt_saves_in_finally_even_when_prompt_fails() -> None:
 def interactive_script(root: Any) -> Any:
     path = root / "interactive.py"
     path.write_text("""\
-print("PREFILL", flush=True)
 while True:
     try:
+        print("PREFILL", flush=True)
         line = input("> ")
     except KeyboardInterrupt:
         print("\\nINTERRUPTED", flush=True)
