@@ -205,7 +205,9 @@ def tool_chat_parts(content: object) -> tuple[ChatPart, ...]:
     if _is_user_media(content):
         return (decode_image(content),)
     if isinstance(content, Mapping):
-        raise TypeError("tool result content must be a string or a sequence of text/image parts")
+        raise VisionUnsupported(
+            "mapping-wrapped image tool results are not supported; return image parts directly or as a sequence"
+        )
     if not isinstance(content, Sequence):
         raise TypeError(
             f"tool result content must be a string or a sequence of text/image parts, not {type(content).__name__}"
@@ -249,12 +251,14 @@ def contains_image(value: object) -> bool:
     return False
 
 
-def recovery_image_result(image: Mapping[str, object]) -> BinaryImage:
+def recovery_image_result(image: Mapping[str, object], *, media_store: MediaStore | None = None) -> BinaryImage:
     """Build a real ``BinaryImage`` from a public-history image part.
 
     Public history stores image bytes as base64 under ``data`` for inline
-    ``BinaryImage``/``BinaryContent`` results. Media-backed URLs and data-URL
-    markers carry no inline bytes and cannot be recovered without their store.
+    ``BinaryImage``/``BinaryContent`` results, and as a media-backed ``url`` for
+    ``ImageUrl`` results externalized to the harness media store. A data-URL
+    marker (``embedded: True``) carries no inline bytes or media URI, so it is
+    rejected with a clear error rather than silently dropped.
     """
     mime = image.get("mimeType")
     if not isinstance(mime, str):
@@ -267,7 +271,31 @@ def recovery_image_result(image: Mapping[str, object]) -> BinaryImage:
             raise VisionUnsupported("the recovered image data is not valid base64") from error
         validate_image_bytes(raw, mime)
         return BinaryImage(data=raw, media_type=mime)
+    url = image.get("url")
+    if isinstance(url, str):
+        if media_store is None:
+            raise VisionUnsupported(f"media-backed image {url!r} requires a media store to recover")
+        try:
+            raw = _sync_media_get(media_store, url)
+        except FileNotFoundError as error:
+            raise VisionUnsupported(f"media-backed image {url!r} is not in the media store") from error
+        validate_image_bytes(raw, mime)
+        return BinaryImage(data=raw, media_type=mime)
+    if image.get("embedded") is True:
+        raise VisionUnsupported("the recovered image's inline data URL is not stored in public history")
     raise VisionUnsupported("the recovered image carries no inline bytes to return")
+
+
+def _sync_media_get(media_store: MediaStore, url: str) -> bytes:
+    get = getattr(media_store, "_sync_get", None)
+    if not callable(get):
+        raise VisionUnsupported("the media store does not expose a synchronous read")
+    from pydantic_ai_harness.media import MediaContext  # noqa: PLC0415 - Lazy harness import.
+
+    raw = get(url, MediaContext())
+    if not isinstance(raw, bytes):
+        raise VisionUnsupported("the media store returned non-bytes data")
+    return raw
 
 
 def has_native_vision(engine: object) -> bool:
