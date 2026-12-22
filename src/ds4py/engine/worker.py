@@ -82,18 +82,18 @@ def _ignore_signal(signum: int, frame: object) -> None:
 def _install_interrupt_handler() -> bool:
     """Install the no-op interrupt handler (refcounted); False when skipped.
 
-    Installing a signal handler is main-thread-only, so a background-thread
-    open returns False and the interrupt mechanism is skipped without breaking
-    the open. The first install captures the original disposition; the last
-    release restores it exactly once.
+    Installing a signal handler is main-thread-only. A background-thread open
+    returns False immediately, before touching the refcount, so it never
+    installs, increments, or later restores the handler. Only main-thread
+    constructions increment the refcount; the first captures the original
+    disposition and the last release restores it exactly once.
     """
+    if threading.current_thread() is not threading.main_thread():
+        return False
     global _interrupt_count, _interrupt_original  # noqa: PLW0603 - Module-level refcount ownership.
     with _interrupt_lock:
         if _interrupt_count == 0:
-            try:
-                _interrupt_original = signal.signal(_TP_INTERRUPT_SIGNAL, _ignore_signal)
-            except ValueError:
-                return False  # Not the main thread: skip the interrupt mechanism.
+            _interrupt_original = signal.signal(_TP_INTERRUPT_SIGNAL, _ignore_signal)
         _interrupt_count += 1
         return True
 
@@ -107,16 +107,18 @@ def _restore_interrupt_handler() -> None:
             signal.signal(_TP_INTERRUPT_SIGNAL, _interrupt_original)
 
 
-def _interrupt_native_call(thread: threading.Thread, binding: threading.Event) -> None:
+def _interrupt_native_call(thread: threading.Thread, binding: threading.Event, ready: Future[EngineInfo]) -> None:
     """Interrupt a worker thread blocked in the TP bind window (native accept).
 
     The accept has no upstream cancel API, so the thread is interrupted with
-    SIGUSR1 only while it is actually inside bind_tp_transport. A thread still
+    SIGUSR1 only while it is actually inside bind_tp_transport. The loop stops
+    as soon as startup finishes or fails (``ready.done()``), so a successful
+    startup racing the interrupt never spins out the full grace. A thread still
     in the inspection child is waited for briefly; a thread that already
-    finished startup is never signalled (the caller skips it via ready.done()).
+    finished startup is never signalled.
     """
     deadline = time.monotonic() + _TP_INTERRUPT_GRACE
-    while thread.is_alive() and time.monotonic() < deadline:
+    while not ready.done() and thread.is_alive() and time.monotonic() < deadline:
         if binding.is_set():
             ident = thread.ident
             if ident is None:
@@ -289,7 +291,7 @@ class EngineWorker:
             # the interrupt once startup already finished or errored (ready
             # done), and for a non-leader keep the original unbounded close.
             if started and tp_leader and interrupt_installed and not ready.done() and self._thread.is_alive():
-                _interrupt_native_call(self._thread, self._binding_tp)
+                _interrupt_native_call(self._thread, self._binding_tp, ready)
             if started:
                 self.close()
             raise
