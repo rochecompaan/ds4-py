@@ -78,6 +78,21 @@ CORE_BINDINGS: tuple[Binding, ...] = (
     ),
     Binding("ds4_engine_vocab_size", "int ds4_engine_vocab_size(ds4_engine *e)"),
     Binding(
+        "ds4_engine_model_bytes",
+        "uint64_t ds4_engine_model_bytes(ds4_engine *e)",
+        required=False,
+    ),
+    Binding(
+        "ds4_engine_layer_count",
+        "int ds4_engine_layer_count(ds4_engine *e)",
+        required=False,
+    ),
+    Binding(
+        "ds4_engine_tp_gate_schedule",
+        "void ds4_engine_tp_gate_schedule(ds4_engine *e, uint32_t *start, uint32_t *step, uint32_t *per_token, uint64_t *mask)",
+        required=False,
+    ),
+    Binding(
         "ds4_tokenize_text",
         "void ds4_tokenize_text(ds4_engine *e, const char *text, ds4_tokens *out)",
     ),
@@ -281,6 +296,68 @@ CORE_BINDINGS: tuple[Binding, ...] = (
         "ds4_session_has_vision_state",
         "bool ds4_session_has_vision_state(const ds4_session *s)",
         required=False,
+    ),
+)
+
+
+# Tensor-parallel transport declarations live in the optional ds4_tp.h header,
+# probed separately from CORE_BINDINGS so old FORK sources without ds4_tp.h
+# (or these symbols) still configure, build, and run the old families. Every
+# TP binding is optional; the TP module checks availability before use.
+TP_BINDINGS: tuple[Binding, ...] = (
+    Binding(
+        "ds4_tp_enabled",
+        "bool ds4_tp_enabled(const ds4_tp_options *opt)",
+        required=False,
+        source="tp",
+    ),
+    Binding(
+        "ds4_tp_validate_engine_options",
+        "int ds4_tp_validate_engine_options(const ds4_engine_options *opt, char *err, size_t errlen)",
+        required=False,
+        source="tp",
+    ),
+    Binding(
+        "ds4_tp_create",
+        "int ds4_tp_create(ds4_tp **out, const ds4_tp_options *opt, const ds4_tp_identity *id, char *err, size_t errlen)",
+        required=False,
+        source="tp",
+    ),
+    Binding(
+        "ds4_tp_free",
+        "void ds4_tp_free(ds4_tp *tp)",
+        required=False,
+        source="tp",
+    ),
+    Binding(
+        "ds4_tp_rank",
+        "int ds4_tp_rank(const ds4_tp *tp)",
+        required=False,
+        source="tp",
+    ),
+    Binding(
+        "ds4_tp_is_rdma",
+        "bool ds4_tp_is_rdma(const ds4_tp *tp)",
+        required=False,
+        source="tp",
+    ),
+    Binding(
+        "ds4_tp_send_stop",
+        "int ds4_tp_send_stop(ds4_tp *tp)",
+        required=False,
+        source="tp",
+    ),
+    Binding(
+        "ds4_tp_worker_run",
+        "int ds4_tp_worker_run(ds4_engine *engine, const ds4_tp_options *opt)",
+        required=False,
+        source="tp",
+    ),
+    Binding(
+        "ds4_engine_tp_bind",
+        "int ds4_engine_tp_bind(ds4_engine *e, ds4_tp *tp, char *err, size_t errlen)",
+        required=False,
+        source="tp",
     ),
 )
 

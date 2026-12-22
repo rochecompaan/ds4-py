@@ -18,6 +18,15 @@ FORK = Pin(
     "3e61e09bbe4599ca71197d8ec21933a93e24f022",
 )
 HEADER_FILES = ("ds4.h", "ds4_kvstore.h")
+# Optional tensor-parallel header. It is probed separately from the global
+# v1/v2 engine layouts, so a source tree without ds4_tp.h (old FORK) still
+# configures, builds, and runs the old families.
+TP_HEADER_FILES = ("ds4_tp.h",)
+KNOWN_TP_HEADERS: tuple[dict[str, str], ...] = (
+    {
+        "ds4_tp.h": "7308354e355dcbad12d3d2579a782ddc352c5e88fdd5f269306a96b4004695fc",
+    },
+)
 KNOWN_HEADERS: tuple[dict[str, str], ...] = (
     {
         "ds4.h": "e66a7474c1590c0ddef043616a1629c9fd3de2b9e9bacd7fe67a0775d95da0e1",

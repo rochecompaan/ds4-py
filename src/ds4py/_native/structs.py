@@ -124,6 +124,25 @@ class TpOptions(ctypes.Structure):
     ]
 
 
+class TpIdentity(ctypes.Structure):
+    """ds4_tp_identity, defined in the optional ds4_tp.h header."""
+
+    _c_name_ = "ds4_tp_identity"
+    _fields_ = [
+        ("gguf_bytes", c_uint64),
+        ("model_id", c_uint32),
+        ("n_layer", c_uint32),
+        ("n_embd", c_uint32),
+        ("n_vocab", c_uint32),
+        ("quant_bits", c_uint32),
+        ("ctx_size", c_uint32),
+        ("gate_slot_start", c_uint32),
+        ("gate_slot_step", c_uint32),
+        ("gates_per_token", c_uint32),
+        ("gate_slot_mask", c_uint64 * 3),
+    ]
+
+
 _ENGINE_OPTIONS_BEFORE_NGRAMS = [
     ("model_path", c_char_p),
     ("mtp_path", c_char_p),
@@ -225,6 +244,11 @@ STRUCTS: dict[str, type[ctypes.Structure]] = {
 PROFILE_STRUCTS: dict[str, dict[str, type[ctypes.Structure]]] = {
     ABI_PROFILE_V1: {**_COMMON_STRUCTS, "ds4_engine_options": LegacyEngineOptions},
     ABI_PROFILE_V2: STRUCTS,
+}
+# Tensor-parallel structs live in the optional ds4_tp.h header, so they are
+# probed as a separate set and never mixed into the global v1/v2 engine layout.
+TP_STRUCTS: dict[str, type[ctypes.Structure]] = {
+    "ds4_tp_identity": TpIdentity,
 }
 PROFILE_REQUIRED_BINDINGS: dict[str, frozenset[str]] = {
     ABI_PROFILE_V1: frozenset(),
