@@ -29,6 +29,7 @@ REQUIRED_VISION_SYMBOLS: tuple[str, ...] = (
     "ds4_chat_append_multimodal_message",
     "ds4_session_sync_multimodal",
     "ds4_engine_embd_dim",
+    "ds4_session_has_vision_state",
 )
 
 

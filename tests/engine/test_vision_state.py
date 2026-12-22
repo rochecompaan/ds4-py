@@ -399,6 +399,7 @@ def test_nonfinite_encode_does_not_commit_image() -> None:
     [
         ("ds4_engine_embd_dim",),
         ("ds4_chat_append_multimodal_message", "ds4_session_sync_multimodal"),
+        ("ds4_session_has_vision_state",),
     ],
 )
 def test_partial_vision_library_rejected_before_chat_init(absent: tuple[str, ...]) -> None:

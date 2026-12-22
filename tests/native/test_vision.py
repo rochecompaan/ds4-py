@@ -83,6 +83,12 @@ def test_encode_fails_closed_without_embd_dim(stub_engine_no_embd_dim: Any) -> N
     assert handle.stub_vision_live() == 0
 
 
+def test_has_vision_encoder_requires_has_vision_state(stub_engine_no_has_vision_state: Any) -> None:
+    engine, _ = stub_engine_no_has_vision_state
+    assert engine.info().has_vision  # STUB_HAS_VISION
+    assert not engine.has_vision_encoder()  # ds4_session_has_vision_state missing
+
+
 def test_append_transfers_ownership_then_session_frees(stub_engine: Any) -> None:
     engine, handle = stub_engine
     session = engine.create_session(64)
