@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 struct ds4_session {
     void *unused;
@@ -60,3 +61,19 @@ int ds4_session_create(ds4_session **out, ds4_engine *e, int ctx) {
     return 0;
 }
 void ds4_session_free(ds4_session *s) { free(s); record(OP_SESSION_FREE); }
+
+/* Worker loop double: blocks until a stop-file named by DS4_TP_STUB_STOP appears,
+ * then returns 0. Records the loop entry so the test can observe the engine was
+ * opened before the blocking worker loop ran. */
+int tp_stub_worker_started(void);
+static int worker_started = 0;
+int tp_stub_worker_started(void) { return worker_started; }
+int ds4_tp_worker_run(ds4_engine *engine, const ds4_tp_options *opt) {
+    (void)engine; (void)opt;
+    worker_started = 1;
+    const char *stop_path = getenv("DS4_TP_STUB_STOP");
+    while (stop_path == NULL || access(stop_path, F_OK) != 0) {
+        usleep(10000);
+    }
+    return 0;
+}
