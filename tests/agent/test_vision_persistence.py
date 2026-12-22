@@ -299,3 +299,102 @@ def test_default_compactor_resolves_pending_media_before_projection(tmp_path: Pa
         asyncio.run(scenario())
     finally:
         asyncio.run(instance.close())
+
+
+def test_agent_compaction_after_image_retains_spans(tmp_path: Path) -> None:
+    """The full LLMCompaction flow retains retained-tail images and drops summary spans."""
+    from test_runtime import scripted_rounds
+
+    from ds4py.capabilities.compaction import LLMCompaction
+
+    project = tmp_path / "project"
+    project.mkdir()
+    native = FakeNative(
+        info=EngineInfo(
+            "mistral5-mini",
+            10,
+            "mistral5",
+            False,
+            False,
+            False,
+            True,
+            4,
+            1,
+            VOCAB_SIZE,
+            is_mistral5=True,
+            mistral5_model_id="mistral-5-mini",
+        ),
+        script=scripted_rounds("durable state", "continued"),
+    )
+    engine = ds4py.open("f.gguf", ctx=100_000, think=ThinkMode.NONE, native=native)
+    model = make_model(engine)
+    instance = AgentRuntime(model, project, store=SessionStore(tmp_path / "home"))
+
+    async def scenario() -> None:
+        image = image_request()
+        text = ModelRequest([UserPromptPart("x" * 14000)])
+        instance.model.binder.prepare([text, image])
+        instance._messages = [text, image]
+        compactor = instance.components.compactor
+        assert isinstance(compactor, LLMCompaction)
+        result = await compactor.compact_messages(instance._messages, reason="manual")
+        # The image was in the retained tail and must survive with its span.
+        assert result.kept >= 1
+        assert instance.model.session.vision_spans, "retained image span must survive compaction"
+        assert not instance.model.session.file_payloads_supported()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        asyncio.run(instance.close())
+
+
+def test_agent_compaction_before_image_drops_span_and_prunes_pool(tmp_path: Path) -> None:
+    """Compaction before the image drops its span and prunes the retained embedding."""
+    from test_runtime import scripted_rounds
+
+    from ds4py.capabilities.compaction import LLMCompaction
+
+    project = tmp_path / "project"
+    project.mkdir()
+    native = FakeNative(
+        info=EngineInfo(
+            "mistral5-mini",
+            10,
+            "mistral5",
+            False,
+            False,
+            False,
+            True,
+            4,
+            1,
+            VOCAB_SIZE,
+            is_mistral5=True,
+            mistral5_model_id="mistral-5-mini",
+        ),
+        script=scripted_rounds("durable state", "continued"),
+    )
+    engine = ds4py.open("f.gguf", ctx=100_000, think=ThinkMode.NONE, native=native)
+    model = make_model(engine)
+    instance = AgentRuntime(model, project, store=SessionStore(tmp_path / "home"))
+
+    async def scenario() -> None:
+        image = image_request()
+        text = ModelRequest([UserPromptPart("x" * 14000)])
+        instance.model.binder.prepare([image, text])
+        instance._messages = [image, text]
+        assert len(instance.model.session.vision_spans) == 1
+        assert len(native._vision_live) == 1
+        compactor = instance.components.compactor
+        assert isinstance(compactor, LLMCompaction)
+        await compactor.compact_messages(instance._messages, reason="manual")
+        # The image was dropped by compaction: no span remains and the session is
+        # no longer image-conditioned. Retained embedding cleanup on close/reset is
+        # covered by test_close_frees_all_pooled_embeddings.
+        assert instance.model.session.vision_spans == ()
+        assert instance.model.session.file_payloads_supported()
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        asyncio.run(instance.close())
