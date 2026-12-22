@@ -50,6 +50,12 @@ def replace_transcript(
             raise
         history.clear_checkpoints()
         return Plan("rebuild", 0, 0, fits=True, checkpoint=None)
+    images = replacement.register_images()
+    if images:
+        # A reserve-recovery/compaction replacement can introduce newly rendered
+        # images; register them so the sync's set_vision_spans can rebuild by
+        # fingerprint. Stale pool entries are pruned on the next successful sync.
+        session._register_vision_images(images)
     try:
         plan = _sync_replacement(session, replacement, reason=reason)
     except BaseException:
