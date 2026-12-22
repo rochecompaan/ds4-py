@@ -9,6 +9,7 @@ from pydantic_ai.messages import (
     BinaryContent,
     BinaryImage,
     ImageUrl,
+    ModelMessage,
     ModelRequest,
     TextContent,
     ToolReturnPart,
@@ -144,8 +145,9 @@ def test_resolve_media_backed_urls() -> None:
                 ToolReturnPart("tool", [ImageUrl(url=uri, media_type="image/png")], tool_call_id="x"),
             ]
         )
-        resolved = await resolve_media_backed_urls([message], store)
-        message = resolved[0]
+        messages: list[ModelMessage] = [message]
+        await resolve_media_backed_urls(messages, store)
+        message = messages[0]
         user = message.parts[0]
         assert isinstance(user, UserPromptPart) and not isinstance(user.content, str)
         assert isinstance(user.content[1], BinaryImage) and user.content[1].data == PNG
