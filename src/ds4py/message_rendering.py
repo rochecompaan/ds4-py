@@ -32,7 +32,7 @@ from ds4py.message_metadata import DS4_SAMPLED, DS4_SOURCE
 if TYPE_CHECKING:
     from ds4py.engine.session import Engine
     from ds4py.engine.transcript import Segment, TranscriptView
-    from ds4py.engine.vision import ChatPart, VisionSpan
+    from ds4py.engine.vision import ChatPart, VisionImage, VisionSpan
 
 DSML_FAMILIES = ("deepseek4", "deepseek41")
 
@@ -49,6 +49,8 @@ class RenderTarget(Protocol):
     ) -> Segment: ...
 
     def append_vision_spans(self, spans: Sequence[VisionSpan]) -> None: ...
+
+    def append_vision_images(self, images: Sequence[VisionImage]) -> None: ...
 
 
 def stable_text(value: object) -> str:
@@ -167,9 +169,9 @@ class MessageRenderer:
                     prefix = (*prefix, *tokens)
                 return
             self._require_vision_encoder()
-            tokens, spans = builder.multimodal_message(prefix, role, text_parts, images)
+            tokens, spans = builder.multimodal_render(prefix, role, text_parts, images)
             if tokens:
-                segments.append(RenderedSegment(role, tokens, spans))
+                segments.append(RenderedSegment(role, tokens, spans, images))
                 prefix = (*prefix, *tokens)
 
         parts = list(message.parts)
@@ -447,6 +449,8 @@ class MessageRenderer:
                 target.append_tokens(segment.tokens, segment.kind, segment_meta)
                 if segment.vision_spans:
                     target.append_vision_spans(segment.vision_spans)
+                if segment.vision_images:
+                    target.append_vision_images(segment.vision_images)
         return start, len(target.transcript)
 
     def preflight(self, messages: Iterable[ModelMessage]) -> None:

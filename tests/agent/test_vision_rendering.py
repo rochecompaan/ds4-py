@@ -116,3 +116,44 @@ def test_mixed_text_image_tool_result_ordering() -> None:
         image_index = tokens.index(IMAGE_TOKEN)
         assert image_index > 0
         assert tokens[image_index + spans[0].token_count - 1] == IMAGE_TOKEN
+
+
+def test_projection_does_not_mutate_native_pool() -> None:
+    native = FakeNative(info=vision_info())
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=native) as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        # A measurement projection renders into scratch and must not register.
+        binder.project_request([image_message()])
+        assert not native._vision_live, "projection must free every transient embedding"
+        # The commit is the first and only registration.
+        binder.prepare([image_message()])
+        assert len(native._vision_live) == 1
+        assert len(session.vision_spans) == 1
+
+
+def test_commit_registers_image_once() -> None:
+    native = FakeNative(info=vision_info())
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=native) as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        binder.prepare([image_message()])
+        assert len(native._vision_live) == 1
+        # Re-planning the same committed request never re-registers.
+        binder.prepare([image_message(), ModelRequest([UserPromptPart("follow up")])])
+        assert len(native._vision_live) == 1
+        assert len(session.vision_spans) == 1
+
+
+def test_failed_plan_leaves_no_stale_pool_or_spans() -> None:
+    native = FakeNative(info=vision_info())
+    native.encode_fail_after = 0  # the commit-time registration encode fails
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=native) as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        with pytest.raises(VisionUnsupported, match="encode rejected"):
+            binder.prepare([image_message()])
+        # Rolled back: no tokens, no spans, no pool entries.
+        assert not session.vision_spans
+        assert len(session.transcript) == 0
+        assert not native._vision_live

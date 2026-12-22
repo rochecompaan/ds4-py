@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from ds4py.capabilities.system_notes import DS4SystemNotes, NotePreview, NoteState
     from ds4py.engine.session import Engine, Session
     from ds4py.engine.tool_prompt import ToolDefinition
-    from ds4py.engine.vision import VisionSpan
+    from ds4py.engine.vision import VisionImage, VisionSpan
     from ds4py.message_rendering import MessageRenderer
 
 type Signature = tuple[str, str | None, int]
@@ -106,6 +106,9 @@ class ScratchSession:
 
     def append_vision_spans(self, spans: Sequence[VisionSpan]) -> None:
         self._transcript.append_vision_spans(spans)
+
+    def append_vision_images(self, images: Sequence[VisionImage]) -> None:
+        self._transcript.append_vision_images(images)
 
 
 @dataclass(frozen=True)
@@ -189,6 +192,7 @@ def _replacement(scratch: ScratchSession, start: int = 0) -> TranscriptReplaceme
         scratch.transcript.tokens,
         scratch.transcript.segments,
         scratch.transcript.vision_spans,
+        scratch.transcript.vision_images,
     ).slice(start)
 
 

@@ -23,6 +23,7 @@ class RenderedSegment:
     kind: str
     tokens: list[int]
     vision_spans: tuple[VisionSpan, ...] = ()
+    vision_images: tuple[VisionImage, ...] = ()
 
 
 class PromptBuilder:
@@ -208,6 +209,16 @@ class PromptBuilder:
     ) -> tuple[list[int], tuple[VisionSpan, ...]]:
         """Append one ordered text/image message; returns the delta and spans."""
         return vision.append_multimodal(self.engine, prefix, role, text_parts, images)
+
+    def multimodal_render(
+        self,
+        prefix: Sequence[int],
+        role: str,
+        text_parts: Sequence[str],
+        images: Sequence[VisionImage],
+    ) -> tuple[list[int], tuple[VisionSpan, ...]]:
+        """Compute a pure ordered text/image render without session registration."""
+        return vision.render_multimodal(self.engine, prefix, role, text_parts, images)
 
     def _hermes_tool_results(self, results: Iterable[str]) -> list[int]:
         tokens = self._qwen_open("user")

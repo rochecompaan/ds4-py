@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from concurrent.futures import Future
     from contextlib import AbstractContextManager
 
-    from .vision import ChatPart, VisionSpan
+    from .vision import ChatPart, VisionImage, VisionSpan
 from uuid import uuid4
 
 from ds4py._native.api import LibNative
@@ -652,6 +652,16 @@ class Session:
         """
         self._require_idle_before_chat()
         return chat_ops.append_user(self, text, images)
+
+    def _register_vision_images(self, images: Sequence[VisionImage]) -> None:
+        """Encode and register image bytes into the native pool on commit.
+
+        Called from the binding transaction while a plan's image boundaries are
+        committed, after a pure render already produced the span snapshots. The
+        embeddings transfer into the pool so a later ``set_vision_spans`` can
+        rebuild positions by fingerprint without re-encoding.
+        """
+        vision.register_vision(self._engine, images)
 
     def append_prefix(self, turns: Iterable[PrefixTurn]) -> None:
         """Append PrefixTurn history between rounds, starting an empty chat if needed.

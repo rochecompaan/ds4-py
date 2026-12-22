@@ -212,6 +212,30 @@ def append_multimodal_delta(
         engine._lib.fn("ds4_tokens_free")(C.byref(tokens))
 
 
+def render_multimodal_delta(
+    engine: NativeEngine,
+    prefix: Sequence[int],
+    role: str,
+    text_parts: Sequence[str],
+    embeddings: Sequence[NativeVisionEmbedding],
+) -> tuple[list[int], tuple[VisionSpan, ...]]:
+    """Compute a pure multimodal render and free the transient embeddings.
+
+    Unlike :func:`append_multimodal_delta`, the returned snapshots own no native
+    data: ``append_multimodal_delta`` transfers each embedding into a native
+    span, and this helper reads the span metadata into immutable snapshots then
+    frees every transient span buffer. The live session is never registered, so
+    a discarded projection encodes without leaking an embedding.
+    """
+    delta, spans = append_multimodal_delta(engine, prefix, role, text_parts, embeddings)
+    try:
+        snapshots = tuple(snapshot(span) for span in spans)
+    finally:
+        for span in spans:
+            engine._lib.fn("ds4_vision_embedding_free")(C.byref(span.embedding))
+    return list(delta), snapshots
+
+
 def has_vision_state(session: NativeSession) -> bool:
     """Return the native session's image-state flag; absent symbols mean no state."""
     lib = session._lib
