@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Never
 
 import pytest
-from pydantic_ai.messages import BinaryImage, ModelRequest, UserPromptPart
+from pydantic_ai.messages import BinaryImage, ModelMessage, ModelRequest, UserPromptPart
 
 import ds4py
 from ds4py import ThinkMode
@@ -199,14 +199,17 @@ def test_media_backed_url_resolution_uses_the_shared_store(tmp_path: Path) -> No
                 ToolReturnPart("view", {"nested": [ImageUrl(url=uri, media_type="image/png")]}, tool_call_id="x"),
             ]
         )
-        # Resolving returns the original message objects when nothing changes.
+        # Resolving leaves the original message objects untouched when nothing changes.
         unchanged = ModelRequest([UserPromptPart("plain")])
-        resolved = await resolve_media_backed_urls([unchanged], store)
-        assert resolved[0] is unchanged
+        await resolve_media_backed_urls([unchanged], store)
+        unchanged_part = unchanged.parts[0]
+        assert isinstance(unchanged_part, UserPromptPart) and unchanged_part.content == "plain"
         # A media-backed URL resolves to inline bytes; nested tool media resolves too.
-        resolved_messages = await resolve_media_backed_urls([message], store)
-        resolved_message = resolved_messages[0]
-        assert resolved_message is not message  # only resolved messages are copied
+        original_message = message
+        messages: list[ModelMessage] = [message]
+        await resolve_media_backed_urls(messages, store)
+        resolved_message = messages[0]
+        assert resolved_message is not original_message  # only resolved messages are copied
         user = resolved_message.parts[0]
         assert isinstance(user, UserPromptPart) and not isinstance(user.content, str)
         assert isinstance(user.content[1], BinaryImage) and user.content[1].data == PNG

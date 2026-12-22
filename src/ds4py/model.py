@@ -234,7 +234,7 @@ class DS4Model(Model):
         if self.session.media_store is not None:
             from ds4py.media import resolve_media_backed_urls  # noqa: PLC0415 - Lazy harness import.
 
-            messages = await resolve_media_backed_urls(messages, self.session.media_store)
+            await resolve_media_backed_urls(messages, self.session.media_store)
         if self.context_owner is not None:
             messages = self.context_owner.request_messages(messages, run_context)
         messages = self.binder.prepare_model_request(messages, params, note_provider=self.note_provider)

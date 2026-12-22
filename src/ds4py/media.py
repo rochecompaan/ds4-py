@@ -84,25 +84,24 @@ def decode_image(value: BinaryContent | BinaryImage | ImageUrl) -> VisionImage:
 
 
 async def resolve_media_backed_urls(
-    messages: Sequence[ModelMessage],
+    messages: list[ModelMessage],
     media_store: MediaStore,
-) -> list[ModelMessage]:
-    """Resolve media-backed ``ImageUrl`` parts to inline ``BinaryImage``.
+) -> None:
+    """Resolve media-backed ``ImageUrl`` parts to inline ``BinaryImage`` in place.
 
     Walks user prompts and tool results (including nested mappings and
     sequences), resolving every ``media+sha256://`` URL through the harness
     media store. ``data:`` URLs and inline ``BinaryContent`` are left for the
     synchronous decoder. Message and part objects that carry no media-backed URL
-    keep their identity; only parts that actually resolve are replaced with
-    copies, so canonical snapshots retain compact media URLs. Missing or
-    malformed blobs raise :class:`~ds4py.errors.VisionUnsupported`.
+    keep their identity; only messages that actually resolve are replaced with
+    copies, so canonical snapshots retain compact media URLs. The caller's list
+    identity is preserved. Missing or malformed blobs raise
+    :class:`~ds4py.errors.VisionUnsupported`.
     """
     from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart  # noqa: PLC0415 - Lazy harness import.
 
-    resolved: list[ModelMessage] = []
-    for message in messages:
+    for index, message in enumerate(messages):
         if not isinstance(message, ModelRequest):
-            resolved.append(message)
             continue
         new_parts: list[object] = []
         changed = False
@@ -120,8 +119,8 @@ async def resolve_media_backed_urls(
                     changed = True
                     continue
             new_parts.append(part)
-        resolved.append(replace(message, parts=new_parts) if changed else message)
-    return resolved
+        if changed:
+            messages[index] = replace(message, parts=new_parts)
 
 
 async def _fetch_media(url: str, media_store: MediaStore) -> bytes:

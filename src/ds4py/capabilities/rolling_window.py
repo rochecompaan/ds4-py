@@ -308,7 +308,7 @@ class RollingWindow(ContextStrategy):
         if media_store is not None:
             from ds4py.media import resolve_media_backed_urls  # noqa: PLC0415 - Keep the media import out of the capability's import path.
 
-            ctx.messages = await resolve_media_backed_urls(ctx.messages, media_store)
+            await resolve_media_backed_urls(ctx.messages, media_store)
         self._normalize_harness_history(ctx.messages)
         ensure_message_keys(ctx.messages)
         state = self._state
