@@ -84,15 +84,22 @@ def tp_config_to_mapping(tp: TpConfig | None) -> dict[str, object] | None:
 
 
 def tp_config_from_mapping(data: object) -> TpConfig | None:
-    """Reconstruct an immutable TpConfig from plain data, rejecting wrong types."""
+    """Reconstruct an immutable TpConfig from plain data, rejecting wrong types.
+
+    This is the single strict typed boundary for the TpConfig JSON codec: it
+    rejects bool-as-int instead of silently coercing, treats absent/None fields
+    as their defaults, and runs the same ``TpConfig.validate()`` as every other
+    construction path.
+    """
     if data is None:
         return None
     if not isinstance(data, dict):
         raise TypeError("tp settings must be an object or null")
+    data = cast("dict[str, object]", data)
 
     def field(name: str, expected: type[object]) -> object:
         value = data.get(name)
-        if value is not None and not isinstance(value, expected):
+        if value is not None and (isinstance(value, bool) or not isinstance(value, expected)):
             raise TypeError(f"tp.{name} must be a {expected.__name__}")
         return value
 

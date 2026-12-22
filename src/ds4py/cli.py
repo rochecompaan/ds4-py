@@ -22,38 +22,35 @@ def _add_raw_sampling_options(raw: argparse.ArgumentParser) -> None:
     raw.add_argument("--seed", type=int)
 
 
+def _add_engine_options(parser: argparse.ArgumentParser) -> None:
+    """Add the model/context/memory/backend/threads/library options shared by raw and tp-worker."""
+    parser.add_argument("-m", dest="model", default="ds4flash.gguf")
+    parser.add_argument("-c", dest="ctx", type=int, default=100_000)
+    add_memory_options(parser)
+    backends = parser.add_mutually_exclusive_group()
+    backends.add_argument("--backend")
+    for backend in ("cpu", "metal", "cuda"):
+        backends.add_argument(f"--{backend}", dest="backend", action="store_const", const=backend)
+    parser.add_argument("-t", dest="threads", type=int, default=0)
+    parser.add_argument("--lib", type=Path)
+
+
 def _configure_raw(raw: argparse.ArgumentParser) -> None:
     """Add the raw subcommand's prompt, sampling, and engine options."""
     prompts = raw.add_mutually_exclusive_group(required=True)
     prompts.add_argument("prompt", nargs="?")
     prompts.add_argument("-p", dest="prompt_text")
     prompts.add_argument("--prompt-file", type=Path)
-    raw.add_argument("-m", dest="model", default="ds4flash.gguf")
-    raw.add_argument("-c", dest="ctx", type=int, default=100_000)
+    _add_engine_options(raw)
     raw.add_argument("-n", dest="tokens", type=int, default=50_000)
     _add_raw_sampling_options(raw)
-    add_memory_options(raw)
-    backends = raw.add_mutually_exclusive_group()
-    backends.add_argument("--backend")
-    for backend in ("cpu", "metal", "cuda"):
-        backends.add_argument(f"--{backend}", dest="backend", action="store_const", const=backend)
-    raw.add_argument("-t", dest="threads", type=int, default=0)
     raw.add_argument("--trace", type=Path)
-    raw.add_argument("--lib", type=Path)
     add_tp_options(raw)
 
 
 def _configure_tp_worker(tp_worker: argparse.ArgumentParser) -> None:
     """Add the dedicated worker command's model and transport options."""
-    tp_worker.add_argument("-m", dest="model", default="ds4flash.gguf")
-    tp_worker.add_argument("-c", dest="ctx", type=int, default=100_000)
-    add_memory_options(tp_worker)
-    backends = tp_worker.add_mutually_exclusive_group()
-    backends.add_argument("--backend")
-    for backend in ("cpu", "metal", "cuda"):
-        backends.add_argument(f"--{backend}", dest="backend", action="store_const", const=backend)
-    tp_worker.add_argument("-t", dest="threads", type=int, default=0)
-    tp_worker.add_argument("--lib", type=Path)
+    _add_engine_options(tp_worker)
     add_tp_options(tp_worker, default_role="worker")
 
 

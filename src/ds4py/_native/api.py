@@ -160,8 +160,8 @@ def validate_engine_config(config: EngineConfig) -> None:
     # MTP drafting, or the CPU backend; fail before any parent open.
     if config.tp is not None:
         config.tp.validate()
-        if config.backend == "cpu":
-            raise ValueError("tensor parallelism requires --metal, --cuda, or --rocm (not cpu)")
+        if config.backend in ("cpu", "rocm"):
+            raise ValueError(f"tensor parallelism requires --metal or --cuda (not {config.backend})")
         if config.ssd_streaming:
             raise ValueError("tensor parallelism cannot run with --ssd-streaming")
         if config.mtp:

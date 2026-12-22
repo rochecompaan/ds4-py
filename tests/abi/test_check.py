@@ -115,6 +115,23 @@ def test_report_lines_for_unknown_headers_and_optional_bindings() -> None:
     assert "restore:  not verified" in text
 
 
+def test_report_unknown_tp_header() -> None:
+    report = report_with()
+    report.manifest = replace(
+        report.manifest,
+        tp_headers={"ds4_tp.h": "0" * 64},
+        tp_headers_known=False,
+    )
+    report.validation = Validation(
+        report.validation.available,
+        report.validation.absent,
+        (*report.validation.warnings, "unknown tensor-parallel header ds4_tp.h: 000000000000"),
+    )
+    text = format_report(report)
+    assert "tp headers:  unknown" in text
+    assert "unknown tensor-parallel header ds4_tp.h" in text
+
+
 def test_report_non_git_tree_and_core_optional() -> None:
     report = report_with(absent={"optional_core"})
     report.manifest = replace(report.manifest, source_commit=None)

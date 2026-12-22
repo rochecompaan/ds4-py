@@ -124,6 +124,7 @@ def test_tp_config_rdma_gid_requires_rdma_device() -> None:
     ("backend", "overrides", "message"),
     [
         ("cpu", {}, "cpu"),
+        ("rocm", {}, "metal or --cuda"),
         ("metal", {"ssd_streaming": True}, "ssd"),
         ("metal", {"mtp": True}, "mtp"),
     ],
@@ -368,6 +369,41 @@ def test_tp_config_mapping_worker_rejects_after_roundtrip() -> None:
     assert tp_config_from_mapping(tp_config_to_mapping(worker)) == worker
     with pytest.raises(EngineError, match="tp-worker"):
         reject_worker_role(tp_config_from_mapping(tp_config_to_mapping(worker)))
+
+
+def test_tp_config_mapping_rejects_bool_as_int() -> None:
+    from ds4py._native.tp import tp_config_from_mapping
+
+    base = {
+        "role": "leader",
+        "listen_host": None,
+        "listen_port": 7000,
+        "leader_host": None,
+        "leader_port": 0,
+        "transport": "tcp",
+        "rdma_device": None,
+        "rdma_gid_index": None,
+        "debug_hash": 0,
+    }
+    for field in ("listen_port", "leader_port", "debug_hash"):
+        data = {**base, field: True}
+        with pytest.raises(TypeError, match=field):
+            tp_config_from_mapping(data)
+
+
+def test_tp_config_mapping_rejects_missing_required() -> None:
+    from ds4py._native.tp import tp_config_from_mapping
+
+    # Absent role -> None -> TpConfig.validate() rejects it (value, not type).
+    with pytest.raises(ValueError, match="role"):
+        tp_config_from_mapping({})
+
+
+def test_tpconfig_is_publicly_exported() -> None:
+    import ds4py
+
+    assert ds4py.TpConfig is TpConfig
+    assert "TpConfig" in ds4py.__all__
 
 
 def test_native_engine_close_orders_tp_cleanup(cc: str, tmp_path: Path, upstream_headers: Path) -> None:

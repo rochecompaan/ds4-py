@@ -110,6 +110,24 @@ def test_manifest_without_tp_header_validates_as_absent(tmp_path: Path, fork_hea
     assert {b.name for b in TP_BINDINGS} <= validation.absent
 
 
+def test_manifest_unknown_tp_header_warns(cc: str, tmp_path: Path, upstream_headers: Path, make_manifest: Any) -> None:
+    from dataclasses import replace
+
+    from ds4py._native.bindings import CORE_BINDINGS, TP_BINDINGS
+    from ds4py.abi.manifest import file_sha256, validate
+
+    lib, manifest = make_manifest(tmp_path, upstream_headers, bindings=CORE_BINDINGS)
+    manifest = replace(
+        manifest,
+        tp_headers={"ds4_tp.h": "0" * 64},
+        tp_headers_known=False,
+        tp_layouts={"ds4_tp_identity": struct_layout(TpIdentity)},
+    )
+    validation = validate(manifest, lib_sha256=file_sha256(lib), bindings=CORE_BINDINGS, tp_bindings=TP_BINDINGS)
+    assert any("tensor-parallel header ds4_tp.h" in w for w in validation.warnings)
+    assert not manifest.tp_headers_known
+
+
 def test_manifest_tp_write_read_roundtrip(cc: str, tmp_path: Path, upstream_headers: Path, make_manifest: Any) -> None:
     from dataclasses import replace
 

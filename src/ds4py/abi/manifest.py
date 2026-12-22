@@ -23,7 +23,7 @@ from ds4py._native.structs import (
 from ds4py._native.typemap import TYPE_MAP_VERSION
 from ds4py.errors import AbiMismatch
 
-from .pins import KNOWN_HEADERS
+from .pins import KNOWN_HEADERS, KNOWN_TP_HEADERS
 
 MANIFEST_NAME = "libds4.abi.json"
 _REBUILD = " Run `ds4py build` to rebuild the library and its manifest. "
@@ -98,6 +98,7 @@ class Manifest:
     metal_sources: dict[str, str] = field(default_factory=dict)
     # Tensor-parallel header/layout/bindings, probed only when ds4_tp.h exists.
     tp_headers: dict[str, str] = field(default_factory=dict)
+    tp_headers_known: bool = False
     tp_layouts: dict[str, StructLayout] = field(default_factory=dict)
     tp_bindings: dict[str, BindingRecord] = field(default_factory=dict)
 
@@ -250,5 +251,9 @@ def validate(
         f"unknown header {name}: {digest[:12]}"
         for name, digest in m.headers.items()
         if not any(known.get(name) == digest for known in KNOWN_HEADERS)
+    ) + tuple(
+        f"unknown tensor-parallel header {name}: {digest[:12]}"
+        for name, digest in m.tp_headers.items()
+        if not any(known.get(name) == digest for known in KNOWN_TP_HEADERS)
     )
     return Validation(frozenset(available), frozenset(absent), warnings)
