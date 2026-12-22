@@ -41,13 +41,26 @@ def native_for(
 
 
 def run(
-    native: FakeNative, *, mtp: bool, max_tokens: int = 1, hook: bool = False, ctx: int = 100
+    native: FakeNative,
+    *,
+    mtp: bool,
+    max_tokens: int = 1,
+    hook: bool = False,
+    ctx: int = 1000,
+    hooks: tuple[Any, ...] = (),
+    chat: bool = False,
+    think: int = ThinkMode.HIGH,
 ) -> tuple[list[Any], Any]:
-    with ds4py.open("f.gguf", native=native, mtp=mtp, ctx=ctx) as engine:
+    with ds4py.open("f.gguf", native=native, mtp=mtp, ctx=ctx, think=think) as engine:
         session = engine.session()
-        session.append_tokens([5, 6], "user")
+        if chat:
+            session.append_user("hi")
+        else:
+            session.append_tokens([5, 6], "user")
         if hook:
             session.add_logits_hook(lambda view: None)
+        for item in hooks:
+            session.add_logits_hook(item)
         events = list(session.run_round(max_tokens=max_tokens))
         calls = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
     return events, calls
@@ -97,6 +110,245 @@ def test_draft_capacity_one_keeps_plain_step() -> None:
 def test_logits_hooks_force_plain_step() -> None:
     _, calls = run(native_for(), mtp=True, hook=True)
     assert not any(call[0] == "eval_speculative" for call in calls)
+
+
+class CooperativeThinkHook:
+    def __init__(self) -> None:
+        self.calls = 0
+        self.predicate_calls = 0
+        self.predicates = []
+
+    def __call__(self, view: Any) -> None:
+        self.calls += 1
+
+    def requires_plain_decode(self, *, in_think: bool) -> bool:
+        self.predicate_calls += 1
+        self.predicates.append(in_think)
+        return in_think
+
+
+def test_cooperative_hook_outside_think_allows_speculative_chat() -> None:
+    hook = CooperativeThinkHook()
+    _, calls = run(native_for(), mtp=True, max_tokens=2, hooks=(hook,), chat=True, think=ThinkMode.NONE)
+    assert any(call[0] == "eval_speculative" for call in calls)
+    assert hook.calls >= 1
+
+
+def test_cooperative_hook_keeps_raw_rounds_plain() -> None:
+    hook = CooperativeThinkHook()
+    _, calls = run(native_for(), mtp=True, max_tokens=2, hooks=(hook,))
+    assert not any(call[0] == "eval_speculative" for call in calls)
+
+
+def test_mixed_cooperative_and_opaque_hooks_stay_plain() -> None:
+    hook = CooperativeThinkHook()
+    _, calls = run(native_for(), mtp=True, max_tokens=2, hooks=(hook, lambda view: None), chat=True)
+    assert not any(call[0] == "eval_speculative" for call in calls)
+
+
+def test_cooperative_hook_switches_from_plain_to_speculative_after_think_close() -> None:
+    tokens = [*tokenize_rendered("a"), *tokenize_rendered("</think>"), *tokenize_rendered("bc"), FAKE_EOS]
+    host_samples = iter([tokens[0], tokens[1], tokens[2], FAKE_EOS])
+
+    def script(prompt: Any, generated: Any) -> int:
+        return next(host_samples)
+
+    native = native_for(script=script, speculative=lambda first, *args: [first, first + 1])
+    native._info = replace(native._info, family="qwen", is_qwen4=True)
+    hook = CooperativeThinkHook()
+    _, calls = run(native, mtp=True, max_tokens=4, hooks=(hook,), chat=True)
+    names = [call[0] for call in calls]
+    assert "eval_speculative" in names
+    eval_speculative = names.index("eval_speculative")
+    assert len([name for name in names[:eval_speculative] if name == "eval"]) >= 2
+
+
+def test_cooperative_hook_rewinds_block_that_opens_think() -> None:
+    tokens = [*tokenize_rendered("</think>a<think>b"), FAKE_EOS]
+    host_samples = iter([tokens[0], tokens[1], tokens[-2], FAKE_EOS])
+
+    def script(prompt: Any, generated: Any) -> int:
+        return next(host_samples)
+
+    native = native_for(script=script, speculative=lambda *args: list(tokens[1:-1]))
+    native._info = replace(native._info, family="qwen", is_qwen4=True)
+    hook = CooperativeThinkHook()
+    with ds4py.open("f.gguf", native=native, mtp=True, ctx=1000) as engine:
+        session = engine.session()
+        session.append_user("hi")
+        session.add_logits_hook(hook)
+        events = list(session.run_round(max_tokens=10))
+        calls = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
+
+    assert [event.id for event in events if isinstance(event, Token)] == tokens[:-1]
+    speculative_index = next(i for i, call in enumerate(calls) if call[0] == "eval_speculative")
+    # The think opener (tokens[2]) is block token 1. The step rewinds to just
+    # before it and replays it so the next sample recomputes logits at the
+    # boundary position instead of reusing the logits from the end of the block.
+    block_start = sum(call[1] for call in calls[:speculative_index] if call[0] == "sync") + sum(
+        1 for call in calls[:speculative_index] if call[0] == "eval"
+    )
+    assert ("rewind", block_start + 1) in calls
+    rewind_index = next(i for i, call in enumerate(calls) if call == ("rewind", block_start + 1))
+    assert ("eval", tokens[2]) in calls[rewind_index:]
+    assert [call[1] for call in calls if call[0] == "note_output"] == tokens[:-1]
+    assert events[-1] == Stopped("stop_token")
+    assert hook.predicates == [True, False, False, True, True, True]
+    assert hook.calls == 4
+
+
+def test_cooperative_predicate_failure_cleans_up_and_keeps_worker_usable() -> None:
+    class RaisingHook(CooperativeThinkHook):
+        def __init__(self) -> None:
+            super().__init__()
+            self.armed = False
+            self.raised = False
+
+        @override
+        def requires_plain_decode(self, *, in_think: bool) -> bool:
+            if not in_think:
+                self.armed = True
+                return False
+            if self.armed and not self.raised:
+                self.raised = True
+                raise RuntimeError("predicate failed")
+            return True
+
+    tokens = [*tokenize_rendered("</think>a<think>b"), FAKE_EOS]
+    host_samples = iter([tokens[0], tokens[1], tokens[-2], FAKE_EOS])
+
+    def script(prompt: Any, generated: Any) -> int:
+        return next(host_samples)
+
+    native = native_for(script=script, speculative=lambda *args: list(tokens[1:-1]))
+    native._info = replace(native._info, family="qwen", is_qwen4=True)
+    engine = ds4py.open("f.gguf", native=native, mtp=True, ctx=1000)
+    try:
+        session = engine.session()
+        session.append_user("hi")
+        session.add_logits_hook(RaisingHook())
+        # A predicate error inside a committed block rewinds the block, discards
+        # the overlay, and re-raises the original error instead of poisoning the
+        # worker.
+        with pytest.raises(RuntimeError, match="predicate failed"):
+            list(session.run_round(max_tokens=10))
+        # The worker stays usable: a later round completes instead of reporting
+        # a poisoned worker.
+        assert list(session.run_round())[-1] == Stopped("stop_token")
+    finally:
+        engine.close()
+
+
+def test_cooperative_predicate_returning_none_stays_plain() -> None:
+    class NoneReturningHook:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def __call__(self, view: Any) -> None:
+            self.calls += 1
+
+        def requires_plain_decode(self, *, in_think: bool) -> Any:
+            return None
+
+    _, calls = run(
+        native_for(),
+        mtp=True,
+        max_tokens=2,
+        hooks=(NoneReturningHook(),),
+        chat=True,
+        think=ThinkMode.NONE,
+    )
+    assert not any(call[0] == "eval_speculative" for call in calls)
+
+
+def test_cooperative_predicate_returning_none_inside_block_rewinds() -> None:
+    class NoneInsideThinkHook:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def __call__(self, view: Any) -> None:
+            self.calls += 1
+
+        def requires_plain_decode(self, *, in_think: bool) -> Any:
+            return None if in_think else False
+
+    tokens = [*tokenize_rendered("</think>a<think>b"), FAKE_EOS]
+    host_samples = iter([tokens[0], tokens[1], tokens[-2], FAKE_EOS])
+
+    def script(prompt: Any, generated: Any) -> int:
+        return next(host_samples)
+
+    native = native_for(script=script, speculative=lambda *args: list(tokens[1:-1]))
+    native._info = replace(native._info, family="qwen", is_qwen4=True)
+    hook = NoneInsideThinkHook()
+    with ds4py.open("f.gguf", native=native, mtp=True, ctx=1000) as engine:
+        session = engine.session()
+        session.append_user("hi")
+        session.add_logits_hook(hook)
+        events = list(session.run_round(max_tokens=10))
+        calls = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
+
+    assert [event.id for event in events if isinstance(event, Token)] == tokens[:-1]
+    # The None return still fails closed: the think opener is rewound to and
+    # replayed, so native blocks never advance inside the region.
+    assert ("eval", tokens[2]) in calls
+    assert [call[1] for call in calls if call[0] == "note_output"] == tokens[:-1]
+    assert events[-1] == Stopped("stop_token")
+
+
+def test_cooperative_boundary_on_last_block_token_defers_rewind() -> None:
+    tokens = [*tokenize_rendered("</think>a<think>b"), FAKE_EOS]
+    host_samples = iter([tokens[0], tokens[1], tokens[-2], FAKE_EOS])
+
+    def script(prompt: Any, generated: Any) -> int:
+        return next(host_samples)
+
+    native = native_for(script=script, speculative=lambda *args: list(tokens[1:3]))
+    native._info = replace(native._info, family="qwen", is_qwen4=True)
+    hook = CooperativeThinkHook()
+    with ds4py.open("f.gguf", native=native, mtp=True, ctx=1000) as engine:
+        session = engine.session()
+        session.append_user("hi")
+        session.add_logits_hook(hook)
+        events = list(session.run_round(max_tokens=10))
+        calls = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
+
+    assert [event.id for event in events if isinstance(event, Token)] == tokens[:-1]
+    # The opener is the final block token, so the block publishes whole and the
+    # next sample enters the plain path without an unnecessary rewind.
+    assert not any(call[0] == "rewind" for call in calls)
+    assert [call[1] for call in calls if call[0] == "note_output"] == tokens[:-1]
+    assert events[-1] == Stopped("stop_token")
+
+
+def test_cooperative_boundary_on_first_block_token_replays() -> None:
+    tokens = [*tokenize_rendered("</think><think>a"), FAKE_EOS]
+    host_samples = iter([tokens[0], tokens[1], tokens[2], FAKE_EOS])
+
+    def script(prompt: Any, generated: Any) -> int:
+        return next(host_samples)
+
+    native = native_for(script=script, speculative=lambda *args: list(tokens[1:-1]))
+    native._info = replace(native._info, family="qwen", is_qwen4=True)
+    hook = CooperativeThinkHook()
+    with ds4py.open("f.gguf", native=native, mtp=True, ctx=1000) as engine:
+        session = engine.session()
+        session.append_user("hi")
+        session.add_logits_hook(hook)
+        events = list(session.run_round(max_tokens=10))
+        calls = session._worker.call(lambda e, s: list(cast("Any", s).calls)).result()
+
+    assert [event.id for event in events if isinstance(event, Token)] == tokens[:-1]
+    speculative_index = next(i for i, call in enumerate(calls) if call[0] == "eval_speculative")
+    block_start = sum(call[1] for call in calls[:speculative_index] if call[0] == "sync") + sum(
+        1 for call in calls[:speculative_index] if call[0] == "eval"
+    )
+    # The opener is the first block token, so the step rewinds to the block
+    # start and replays that token to recompute logits at the boundary position.
+    assert ("rewind", block_start) in calls
+    assert ("eval", tokens[1]) in calls
+    assert [call[1] for call in calls if call[0] == "note_output"] == tokens[:-1]
+    assert events[-1] == Stopped("stop_token")
 
 
 def test_speculative_step_honors_remaining_budget() -> None:
