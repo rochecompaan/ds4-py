@@ -1,9 +1,9 @@
-"""Process-level tensor-parallel signal and startup-failure tests.
+"""Process-level tensor-parallel signal, peer-failure, and mismatch tests.
 
 These drive the real ``python -m ds4py`` / ``python -m ds4py.tp_worker`` entry
-points against a compiled TP stub, so they exercise the actual signal and
-shutdown path without needing a real Metal model. The stub's blocking calls are
-made deterministic via environment variables.
+points against a compiled TP stub, so they exercise the actual signal, shutdown,
+and peer-failure path without needing a real Metal model. Blocking native calls
+are made deterministic via environment variables.
 """
 
 from __future__ import annotations
@@ -61,8 +61,6 @@ def tp_stub_lib(cc: str, tmp_path: Path, upstream_headers: Path) -> Path:
 
     handle = ctypes.CDLL(str(lib))
 
-    # The stub exports only a subset of the header-declared symbols; record the
-    # actual symbols so load_library never binds a missing one.
     def ok(b: Any) -> bool:
         return signatures[b.name].ok and hasattr(handle, b.name)
 
@@ -110,8 +108,16 @@ def _env(tmp_path: Path, name: str, **extra: str) -> dict[str, str]:
     return env
 
 
+def _assert_lock_released(path: Path) -> None:
+    from ds4py._native.api import InstanceLock
+
+    lock = InstanceLock.acquire(path)
+    lock.close()
+
+
 def test_leader_startup_failure_is_bounded(tp_stub_lib: Path, tmp_path: Path) -> None:
-    """A leader whose worker never connects must not hang after SIGINT."""
+    """A leader whose worker never connects must unwind cleanly on SIGINT."""
+    lock = tmp_path / "leader-fail.lock"
     proc = subprocess.Popen(
         [
             sys.executable,
@@ -147,11 +153,13 @@ def test_leader_startup_failure_is_bounded(tp_stub_lib: Path, tmp_path: Path) ->
         proc.communicate()
         pytest.fail("leader hung after SIGINT during worker-startup failure")
     assert "DS4_TP_STUB_CREATE_BLOCKED" in err, "leader must reach the blocking accept before SIGINT"
-    assert proc.returncode != 0, "leader must exit (KeyboardInterrupt), not return success"
+    assert "DS4_TP_STUB_ENGINE_CLOSED" in err, "leader must run its engine close on interrupt"
+    assert proc.returncode != 0
+    _assert_lock_released(lock)
 
 
-def test_worker_sigint_terminates_while_blocked(tp_stub_lib: Path, tmp_path: Path) -> None:
-    """SIGINT while ds4_tp_worker_run blocks must terminate the worker, not hang."""
+def test_worker_sigint_terminates_and_reaps(tp_stub_lib: Path, tmp_path: Path) -> None:
+    """SIGINT while ds4_tp_worker_run blocks must reap the supervised worker."""
     proc = subprocess.Popen(
         [
             sys.executable,
@@ -169,7 +177,7 @@ def test_worker_sigint_terminates_while_blocked(tp_stub_lib: Path, tmp_path: Pat
             "--tp-leader-port",
             "17032",
         ],
-        env=_env(tmp_path, "worker-sigint"),  # no DS4_TP_STUB_STOP -> loop blocks forever
+        env=_env(tmp_path, "worker-sigint"),  # no stop file -> loop blocks forever
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -213,3 +221,103 @@ def test_worker_clean_stop_exits_zero(tp_stub_lib: Path, tmp_path: Path) -> None
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_peer_kill_leader_death_worker_survives(tp_stub_lib: Path, tmp_path: Path) -> None:
+    """Killing a connected leader makes the worker observe EOF and exit."""
+    port = "17034"
+    lock = tmp_path / "peer-worker.lock"
+    worker = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "ds4py.tp_worker",
+            "-m",
+            "m.gguf",
+            "--cuda",
+            "-c",
+            "64",
+            "--lib",
+            str(tp_stub_lib),
+            "--tp-leader-host",
+            "127.0.0.1",
+            "--tp-leader-port",
+            port,
+        ],
+        env=_env(tmp_path, "peer-worker", DS4_TP_STUB_PORT=port),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    leader = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "ds4py",
+            "raw",
+            "hi",
+            "-m",
+            "m.gguf",
+            "--cuda",
+            "-c",
+            "64",
+            "-n",
+            "5",
+            "--lib",
+            str(tp_stub_lib),
+            "--tp-role",
+            "leader",
+            "--tp-listen-port",
+            port,
+        ],
+        env=_env(tmp_path, "peer-leader", DS4_TP_STUB_PORT=port, DS4_TP_STUB_BLOCK_BIND="1"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    time.sleep(2.0)  # let both connect; the leader is idle in bind, the worker is in its read loop
+    leader.kill()
+    leader.communicate(timeout=10)
+    try:
+        _wout, werr = worker.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        worker.kill()
+        worker.communicate()
+        pytest.fail("worker did not observe the leader's EOF and exit")
+    assert "DS4_TP_STUB_ENGINE_CLOSED" in werr, "worker must run its engine close after peer EOF"
+    assert worker.returncode == 1, "worker reports peer failure (nonzero), not a clean STOP"
+    _assert_lock_released(lock)
+
+
+def test_identity_mismatch_fails_before_bind(tp_stub_lib: Path, tmp_path: Path) -> None:
+    """A mismatched identity must fail ds4_tp_create and clean up, never bind."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "ds4py",
+            "raw",
+            "hi",
+            "-m",
+            "m.gguf",
+            "--cuda",
+            "-c",
+            "64",
+            "-n",
+            "5",
+            "--lib",
+            str(tp_stub_lib),
+            "--tp-role",
+            "leader",
+            "--tp-listen-port",
+            "17035",
+        ],
+        env=_env(tmp_path, "mismatch", DS4_TP_STUB_MISMATCH="1"),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "identity mismatch" in result.stderr
+    assert "DS4_TP_STUB_ENGINE_CLOSED" in result.stderr
