@@ -7,11 +7,11 @@ from typing import override
 
 from ds4py.errors import TypeMapError
 
-from .structs import CANCEL_FN, PROGRESS_FN, STRUCTS
+from .structs import CANCEL_FN, PROGRESS_FN, STRUCTS, TP_STRUCTS
 
 TYPE_MAP_VERSION = 1
 _DOUBLE_POINTER = 2
-_ALL_STRUCTS = STRUCTS
+_ALL_STRUCTS = {**STRUCTS, **TP_STRUCTS}
 
 _SCALARS = {
     "int": ctypes.c_int,
@@ -47,7 +47,7 @@ _TYPE_WORDS: set[str] = {"void", "int", "unsigned", "short", "long", "bool", "fl
 _TYPE_WORDS.update(_SCALARS)
 _TYPE_WORDS.update(_CALLBACKS)
 _TYPE_WORDS.update(_ALL_STRUCTS)
-_TYPE_WORDS.update(("FILE", "ds4_engine", "ds4_session"))
+_TYPE_WORDS.update(("FILE", "ds4_engine", "ds4_session", "ds4_tp"))
 
 
 @dataclass(frozen=True)
@@ -145,13 +145,13 @@ def _ctypes_type(  # noqa: PLR0911 - C declaration mapping is intentionally flat
     if pointers == 1:
         if base == "char" and ctype.const:
             return ctypes.c_char_p
-        if base in ("void", "FILE", "ds4_engine", "ds4_session"):
+        if base in ("void", "FILE", "ds4_engine", "ds4_session", "ds4_tp"):
             return ctypes.c_void_p
         if base in _ALL_STRUCTS:
             return ctypes.POINTER(_ALL_STRUCTS[base])
         if base in _SCALARS:
             return ctypes.POINTER(_SCALARS[base])
-    if pointers == _DOUBLE_POINTER and base in ("ds4_engine", "ds4_session") and not ctype.const:
+    if pointers == _DOUBLE_POINTER and base in ("ds4_engine", "ds4_session", "ds4_tp") and not ctype.const:
         return ctypes.POINTER(ctypes.c_void_p)
     if pointers == _DOUBLE_POINTER and base == "char":
         return ctypes.POINTER(ctypes.c_char_p)

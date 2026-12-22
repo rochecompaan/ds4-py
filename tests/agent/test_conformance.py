@@ -162,11 +162,11 @@ def test_declared_native_binding_is_called_on_worker(ext_site: Any) -> None:
     ds4py_test_ext = importlib.import_module("ds4py_test_ext")
     from ds4py._native.bindings import all_bindings
 
-    assert "ds4_engine_layer_count" in {binding.name for binding in ds4py_test_ext.BINDINGS}
-    assert "ds4_engine_layer_count" in {binding.name for binding in all_bindings()}
-    native = FakeNative(bindings={"ds4_engine_layer_count": lambda engine_ptr: 43})
+    assert "ds4_engine_layer_compress_ratio" in {binding.name for binding in ds4py_test_ext.BINDINGS}
+    assert "ds4_engine_layer_compress_ratio" in {binding.name for binding in all_bindings()}
+    native = FakeNative(bindings={"ds4_engine_layer_compress_ratio": lambda engine_ptr: 43})
     with ds4py.open("f.gguf", ctx=64, native=native) as engine:
-        layer_count = engine.native.bind("ds4_engine_layer_count")
+        layer_count = engine.native.bind("ds4_engine_layer_compress_ratio")
         count, session_ptr, worker_thread = (
             engine.session()
             .on_worker(

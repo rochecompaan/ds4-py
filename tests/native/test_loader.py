@@ -153,7 +153,7 @@ def test_absent_optional_binding_raises_missing_binding(
     lib, m = make_manifest(tmp_path, upstream_headers, bindings=all_bindings())
     m.write(manifest_path(lib))
     loaded = load_library(lib)
-    assert loaded.has("ds4_engine_layer_count") and not loaded.has("ds4_engine_sampling_defaults")
+    assert loaded.has("ds4_engine_layer_compress_ratio") and not loaded.has("ds4_engine_sampling_defaults")
     with pytest.raises(MissingBinding, match="ds4_engine_sampling_defaults is absent from this library"):
         loaded.fn("ds4_engine_sampling_defaults")
 
