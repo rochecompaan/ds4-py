@@ -499,6 +499,7 @@ class Session:
                     span for span in self._history.vision_spans if span.token_start + span.token_count <= bottom
                 ),
                 restore_vision_spans=self._history.vision_spans,
+                snapshot_supported=self._engine.native_snapshot_supported(),
             )
             for _ in self._job_events(job):
                 pass
