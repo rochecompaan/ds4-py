@@ -38,10 +38,9 @@ def check_library(lib: str | Path | None) -> CheckReport:
     except AbiError as exc:
         return CheckReport(path, None, None, {}, str(exc))
     checked = library.validation.available | library.validation.absent
+    all_records = {**library.manifest.bindings, **library.manifest.tp_bindings}
     extensions = {
-        name: record.source
-        for name, record in library.manifest.bindings.items()
-        if name in checked and record.source != "core"
+        name: record.source for name, record in all_records.items() if name in checked and record.source != "core"
     }
     return CheckReport(library.path, library.manifest, library.validation, extensions, None)
 
@@ -67,16 +66,18 @@ def format_report(r: CheckReport) -> str:
             f"          warning: {warning.replace(': ', ' ', 1)}; "
             "bindings and layouts were checked, but this tree is not a tested pin"
         )
-    required = sum(binding_required(m, name) for name in v.available)
+    required = sum(binding_required(m, name) for name in v.available if name in m.bindings)
     lines.extend(["layouts:  ok", f"bindings: {required} required ok"])
+    all_records = {**m.bindings, **m.tp_bindings}
     optional = [
         name
-        for name in m.bindings
-        if name in v.available | v.absent and (not binding_required(m, name) or name in r.extensions)
+        for name in all_records
+        if name in v.available | v.absent
+        and (name in m.tp_bindings or not binding_required(m, name) or name in r.extensions)
     ]
     for name in optional:
         status = "absent" if name in v.absent else "present"
-        source = r.extensions.get(name, m.bindings[name].source)
+        source = r.extensions.get(name, all_records[name].source)
         lines.append(f"optional: {name}  {status}  ({source})")
     if not optional:
         lines.append("optional: none")
