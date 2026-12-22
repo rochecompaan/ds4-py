@@ -12,6 +12,8 @@ if TYPE_CHECKING:
     from concurrent.futures import Future
     from contextlib import AbstractContextManager
 
+    from pydantic_ai_harness.media import MediaStore
+
     from .vision import ChatPart, VisionImage, VisionSpan
 from uuid import uuid4
 
@@ -294,6 +296,7 @@ class Session:
         self._engine, self._worker = engine, engine._worker
         self._history = SessionHistory(self)
         self._system_prefix_store = SessionStore()
+        self._media_store: MediaStore | None = None
         self._rng = Rng(engine.sampling_defaults.seed)
         self._decode_step: DecodeStep | None = None
         self._logits_hooks: list[LogitsHook] = []
@@ -880,6 +883,16 @@ class Session:
         """Bind cache paths to the owning runtime's store between operations."""
         with self._history.edit():
             self._system_prefix_store = store
+
+    def _set_media_store(self, store: MediaStore | None) -> None:
+        """Bind the harness media store used to resolve media-backed URLs."""
+        with self._history.edit():
+            self._media_store = store
+
+    @property
+    def media_store(self) -> MediaStore | None:
+        """The shared harness media store, or ``None`` when not configured."""
+        return self._media_store
 
     def file_payloads_supported(self) -> bool:
         """Return the native file-payload policy on the owning worker."""
