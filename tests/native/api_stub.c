@@ -143,7 +143,11 @@ bool ds4_engine_mtp_exact_sampling(ds4_engine *e) { (void)e; return true; }
 bool ds4_engine_is_mistral5(ds4_engine *e) { (void)e; return true; }
 const char *ds4_engine_mistral5_model_id(ds4_engine *e) { (void)e; return "mistral-5-nano"; }
 #endif
+#ifdef STUB_HAS_VISION
+bool ds4_engine_has_vision(ds4_engine *e) { (void)e; return true; }
+#else
 bool ds4_engine_has_vision(ds4_engine *e) { (void)e; return false; }
+#endif
 int ds4_engine_routed_quant_bits(ds4_engine *e) { (void)e; return 4; }
 int ds4_engine_mtp_draft_tokens(ds4_engine *e) {
     (void)e;
@@ -246,11 +250,8 @@ int stub_sync_multimodal_calls(void) { return sync_multimodal_calls; }
 int ds4_engine_embd_dim(ds4_engine *e) { (void)e; return STUB_EMBD_DIM; }
 #endif
 
-int ds4_engine_vision_encode_memory(ds4_engine *e, const uint8_t *encoded,
-                                    size_t encoded_len, ds4_vision_embedding *out,
-                                    char *error, size_t error_cap) {
-    (void)e; (void)encoded; (void)encoded_len;
-    if (fail_encode) { snprintf(error, error_cap, "encode rejected"); return 0; }
+static int stub_fill_embedding(ds4_vision_embedding *out) {
+    if (fail_encode) return 0;
     memset(out, 0, sizeof(*out));
     if (empty_encode) return 1;  /* Success with a non-finite/empty result. */
     out->token_count = 4;
@@ -263,6 +264,21 @@ int ds4_engine_vision_encode_memory(ds4_engine *e, const uint8_t *encoded,
     }
     for (int i = 0; i < 32; i++) out->fingerprint[i] = (uint8_t)(vision_allocs + i);
     vision_allocs++;
+    return 1;
+}
+
+int ds4_engine_vision_encode_memory(ds4_engine *e, const uint8_t *encoded,
+                                    size_t encoded_len, ds4_vision_embedding *out,
+                                    char *error, size_t error_cap) {
+    (void)e; (void)encoded; (void)encoded_len;
+    if (!stub_fill_embedding(out)) { snprintf(error, error_cap, "encode rejected"); return 0; }
+    return 1;
+}
+
+int ds4_engine_vision_encode_file(ds4_engine *e, const char *path,
+                                  ds4_vision_embedding *out, char *error, size_t error_cap) {
+    (void)e; (void)path;
+    if (!stub_fill_embedding(out)) { snprintf(error, error_cap, "encode rejected"); return 0; }
     return 1;
 }
 
@@ -323,6 +339,8 @@ int ds4_session_sync_multimodal(ds4_session *s, const ds4_tokens *prompt,
 }
 #endif
 
+#ifndef STUB_HIDE_HAS_VISION_STATE
 bool ds4_session_has_vision_state(const ds4_session *s) {
     (void)s; return sync_multimodal_calls != 0;
 }
+#endif

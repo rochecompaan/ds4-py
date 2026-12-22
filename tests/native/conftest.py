@@ -93,3 +93,14 @@ def stub_engine_no_append_sync(cc: Any, upstream_headers: Any, tmp_path: Path) -
     yield from _stub_engine(
         cc, upstream_headers, tmp_path, mellum=False, defs=("STUB_HIDE_APPEND", "STUB_HIDE_SYNC_MM")
     )
+
+
+@pytest.fixture
+def stub_engine_no_has_vision_state(cc: Any, upstream_headers: Any, tmp_path: Path) -> Iterator[Any]:
+    yield from _stub_engine(
+        cc,
+        upstream_headers,
+        tmp_path,
+        mellum=False,
+        defs=("STUB_HAS_VISION", "STUB_HIDE_HAS_VISION_STATE"),
+    )
