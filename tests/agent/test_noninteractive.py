@@ -400,6 +400,14 @@ def test_agent_cli_maps_engine_sampling_policy_history_and_workspace(
         "threads": 2,
         "lib": tmp_path / "libds4.dylib",
         "mtp": False,
+        "vision_path": None,
+        "prefill_chunk": 0,
+        "ssd_streaming": False,
+        "ssd_streaming_cold": False,
+        "ssd_cache_experts": 0,
+        "ssd_cache_bytes": 0,
+        "ssd_full_layers": None,
+        "ssd_preload_experts": 0,
     }
     made = next(item for item in created if item.kind == "model").model
     assert made.kwargs["sampling"] == SamplingPolicy(temperature=0.0, top_k=0, top_p=0.8, min_p=0.0, seed=1)

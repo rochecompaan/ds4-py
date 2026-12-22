@@ -33,11 +33,21 @@ class EngineConfig:
     mtp_path: Path | None = None
     mtp_draft_tokens: int = 1
     mtp: bool = False
+    vision_path: Path | None = None
+    prefill_chunk: int = 0
+    ssd_streaming: bool = False
+    ssd_streaming_cold: bool = False
+    ssd_cache_experts: int = 0
+    ssd_cache_bytes: int = 0
+    ssd_full_layers: int | None = None
+    ssd_preload_experts: int = 0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "model", Path(self.model).absolute())
         if self.mtp_path is not None:
             object.__setattr__(self, "mtp_path", Path(self.mtp_path).absolute())
+        if self.vision_path is not None:
+            object.__setattr__(self, "vision_path", Path(self.vision_path).absolute())
 
 
 @dataclass(frozen=True)

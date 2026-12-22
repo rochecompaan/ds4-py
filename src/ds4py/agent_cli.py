@@ -17,6 +17,7 @@ from ds4py.agent_composition import (
     compose_runtime,
     think_mode,
 )
+from ds4py.cli_memory import add_memory_options
 from ds4py.errors import Ds4pyError
 
 if TYPE_CHECKING:
@@ -73,6 +74,7 @@ def parser(extension: AgentExtension | None = None) -> argparse.ArgumentParser:
     result.add_argument("--presence-penalty", type=float)
     result.add_argument("--embedded-mtp", action="store_true")
     result.add_argument("--seed", type=int)
+    add_memory_options(result)
     think = result.add_mutually_exclusive_group()
     think.add_argument("--think", nargs="?", const="high", choices=tuple(THINK_MODES))
     think.add_argument("--think-level", type=_level)
@@ -154,6 +156,14 @@ def open_runtime(
         presence_penalty=args.presence_penalty,
         mtp=args.embedded_mtp,
         tool_profile=args.tool_profile,
+        vision_path=args.vision_path,
+        prefill_chunk=args.prefill_chunk,
+        ssd_streaming=args.ssd_streaming,
+        ssd_streaming_cold=args.ssd_streaming_cold,
+        ssd_cache_experts=args.ssd_cache_experts,
+        ssd_cache_bytes=args.ssd_cache_bytes,
+        ssd_full_layers=args.ssd_full_layers,
+        ssd_preload_experts=args.ssd_preload_experts,
     )
     runtime, close = compose_runtime(
         options,

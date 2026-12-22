@@ -1,10 +1,12 @@
 """Isolate ds4's inspection-time exits in a child process."""
 
 import ctypes
+import json
 import os
 import subprocess
 import sys
 import traceback
+from collections.abc import Mapping
 from pathlib import Path
 
 from ds4py.errors import EngineError, EngineLockedError, ModelFileError
@@ -31,6 +33,85 @@ def exit_error(status: int, stderr: str, model: Path, lock_file: Path) -> Engine
     return EngineError(f"model inspection exited with status {status}:\n" + "\n".join(lines[-20:]))
 
 
+def _plain(config: EngineConfig) -> str:
+    """Serialize one engine config as validated plain data for the child."""
+    return json.dumps(
+        {
+            "model": str(config.model),
+            "ctx": config.ctx,
+            "backend": config.backend,
+            "threads": config.threads,
+            "mtp_path": None if config.mtp_path is None else str(config.mtp_path),
+            "mtp_draft_tokens": config.mtp_draft_tokens,
+            "mtp": config.mtp,
+            "vision_path": None if config.vision_path is None else str(config.vision_path),
+            "prefill_chunk": config.prefill_chunk,
+            "ssd_streaming": config.ssd_streaming,
+            "ssd_streaming_cold": config.ssd_streaming_cold,
+            "ssd_cache_experts": config.ssd_cache_experts,
+            "ssd_cache_bytes": config.ssd_cache_bytes,
+            "ssd_full_layers": config.ssd_full_layers,
+            "ssd_preload_experts": config.ssd_preload_experts,
+        }
+    )
+
+
+def _require_int(data: Mapping[str, object], name: str) -> int:
+    value = data[name]
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    raise TypeError(f"{name} must be an integer")
+
+
+def _require_int_or_none(data: Mapping[str, object], name: str) -> int | None:
+    value = data[name]
+    if value is None:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    raise TypeError(f"{name} must be an integer or null")
+
+
+def _require_str(data: Mapping[str, object], name: str) -> str:
+    value = data[name]
+    if isinstance(value, str):
+        return value
+    raise TypeError(f"{name} must be a string")
+
+
+def _require_bool(data: Mapping[str, object], name: str) -> bool:
+    value = data[name]
+    if isinstance(value, bool):
+        return value
+    raise TypeError(f"{name} must be a boolean")
+
+
+def _config_from_plain(raw: str) -> EngineConfig:
+    """Reconstruct an EngineConfig from plain data, rejecting wrong types."""
+    data = json.loads(raw)
+    if not isinstance(data, Mapping):
+        raise TypeError("inspection payload must be an object")
+    mtp_path = data.get("mtp_path")
+    vision_path = data.get("vision_path")
+    return EngineConfig(
+        Path(_require_str(data, "model")),
+        ctx=_require_int(data, "ctx"),
+        backend=_require_str(data, "backend"),
+        threads=_require_int(data, "threads"),
+        mtp_path=None if mtp_path is None else Path(_require_str(data, "mtp_path")),
+        mtp_draft_tokens=_require_int(data, "mtp_draft_tokens"),
+        mtp=_require_bool(data, "mtp"),
+        vision_path=None if vision_path is None else Path(_require_str(data, "vision_path")),
+        prefill_chunk=_require_int(data, "prefill_chunk"),
+        ssd_streaming=_require_bool(data, "ssd_streaming"),
+        ssd_streaming_cold=_require_bool(data, "ssd_streaming_cold"),
+        ssd_cache_experts=_require_int(data, "ssd_cache_experts"),
+        ssd_cache_bytes=_require_int(data, "ssd_cache_bytes"),
+        ssd_full_layers=_require_int_or_none(data, "ssd_full_layers"),
+        ssd_preload_experts=_require_int(data, "ssd_preload_experts"),
+    )
+
+
 def inspect_model(lib: Path, config: EngineConfig, lock_file: Path) -> None:
     result = subprocess.run(
         [
@@ -39,9 +120,7 @@ def inspect_model(lib: Path, config: EngineConfig, lock_file: Path) -> None:
             "-m",
             "ds4py._native.modelcheck",
             str(lib),
-            str(config.model),
-            config.backend,
-            str(int(config.mtp)),
+            _plain(config),
         ],
         env={**os.environ, "DS4_LOCK_FILE": str(lock_file)},
         capture_output=True,
@@ -60,7 +139,7 @@ def main(argv: list[str]) -> int:
 
         lib = load_library(Path(argv[0]))
         options = engine_options(
-            EngineConfig(Path(argv[1]), backend=argv[2], mtp=argv[3] == "1"),
+            _config_from_plain(argv[1]),
             inspect_only=True,
             profile=lib.manifest.abi_profile,
         )

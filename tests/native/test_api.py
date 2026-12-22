@@ -17,6 +17,7 @@ from ds4py._native.api import (
     engine_lock_path,
     engine_options,
     lock_path,
+    validate_engine_config,
 )
 from ds4py._native.loader import load_library
 from ds4py._native.modelcheck import NATIVE_REFUSED, PYTHON_ERROR, exit_error
@@ -94,7 +95,8 @@ def test_modelcheck_child_forwards_the_manifest_profile(monkeypatch: pytest.Monk
     monkeypatch.setattr(loader, "load_library", lambda path: lib)
     monkeypatch.setattr(api, "engine_options", spy)
     lib.fn = lambda name: lambda *args: 0 if name == "ds4_engine_open" else None
-    assert modelcheck.main(["library", "model", "cpu", "0"]) == 0
+    payload = modelcheck._plain(EngineConfig(Path("model")))
+    assert modelcheck.main(["library", payload]) == 0
     assert seen == [profile]
 
 
@@ -104,6 +106,53 @@ def test_engine_options_selects_the_manifest_layout(tmp_path: Path) -> None:
     legacy = engine_options(config, profile=ABI_PROFILE_V1)
     assert type(current) is EngineOptions and current.ngrams_in_ram is False
     assert type(legacy) is LegacyEngineOptions and not hasattr(legacy, "ngrams_in_ram")
+
+
+@pytest.mark.parametrize("profile", [ABI_PROFILE_V1, ABI_PROFILE_V2])
+def test_qwen_memory_options_reach_the_c_engine(profile: str, tmp_path: Path) -> None:
+    config = EngineConfig(
+        tmp_path / "model.gguf",
+        backend="metal",
+        vision_path=tmp_path / "vision.gguf",
+        prefill_chunk=1024,
+        ssd_streaming=True,
+        ssd_cache_bytes=2 * 1024**3,
+    )
+    options = engine_options(config, profile=profile)
+    assert options.vision_path == os.fsencode(tmp_path / "vision.gguf")
+    assert options.prefill_chunk == 1024
+    assert options.ssd_streaming is True
+    assert options.ssd_streaming_cache_bytes == 2147483648
+    assert options.glm_mtp is False
+
+
+def test_modelcheck_preserves_memory_options(tmp_path: Path) -> None:
+    from ds4py._native import modelcheck
+
+    config = EngineConfig(
+        tmp_path / "model.gguf",
+        backend="metal",
+        vision_path=tmp_path / "vision.gguf",
+        prefill_chunk=1024,
+        ssd_streaming=True,
+        ssd_cache_bytes=2 * 1024**3,
+        ssd_full_layers=0,
+    )
+    assert modelcheck._config_from_plain(modelcheck._plain(config)) == config
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"backend": "metal", "ssd_cache_bytes": 2147483648}, "requires --ssd-streaming"),
+        ({"ssd_streaming": True}, "requires --metal"),
+        ({"backend": "metal", "ssd_streaming": True, "ssd_cache_bytes": 1 << 64}, "ssd_cache_bytes"),
+        ({"backend": "metal", "prefill_chunk": -1}, "prefill_chunk"),
+    ],
+)
+def test_invalid_memory_options_are_rejected(kwargs: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        validate_engine_config(EngineConfig(Path("model.gguf"), **kwargs))
 
 
 def test_engine_options_requires_an_explicit_profile() -> None:
@@ -185,7 +234,7 @@ def test_modelcheck_forwards_embedded_mtp(monkeypatch: pytest.MonkeyPatch) -> No
 
     monkeypatch.setattr(modelcheck.subprocess, "run", run)
     modelcheck.inspect_model(Path("libds4.so"), EngineConfig(Path("m.gguf"), mtp=True), Path("lock"))
-    assert seen[0][-1] == "1"
+    assert modelcheck._config_from_plain(seen[0][-1]).mtp is True
 
 
 def test_mtp_path_lifetime(stub_engine: Any, tmp_path: Path) -> None:
