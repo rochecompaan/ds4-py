@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from .stream import RoundStream
     from .tool_prompt import ToolDefinition
     from .transcript import Segment
-    from .vision import VisionSpan
+    from .vision import VisionImage, VisionSpan
 
 
 class SessionHistory:
@@ -233,10 +233,10 @@ class SessionHistory:
         with self._lock:
             return self._transcript.append(tokens, kind, meta)
 
-    def append_vision_spans(self, spans: Sequence[VisionSpan]) -> None:
+    def append_vision_spans(self, spans: Sequence[VisionSpan], images: Sequence[VisionImage] | None = None) -> None:
         """Record image spans alongside a just-committed multimodal append."""
         with self._lock:
-            self._transcript.append_vision_spans(spans)
+            self._transcript.append_vision_spans(spans, images)
 
     def append_tokens(self, tokens: Sequence[int], kind: str, meta: Mapping[str, object] | None = None) -> Segment:
         """Append one caller segment between rounds."""
@@ -269,8 +269,9 @@ class SessionHistory:
             # registers the image bytes here, on commit, so a discarded projection
             # never touches the native pool. A failed registration rolls back the
             # whole group together with any already-registered pool entries.
-            if replacement.vision_images:
-                self._session._register_vision_images(replacement.vision_images)
+            images = replacement.register_images()
+            if images:
+                self._session._register_vision_images(images)
             if publish is not None:
                 publish()
         except BaseException:
@@ -329,7 +330,12 @@ class SessionHistory:
             plan = rebind.replace_transcript(self._session, self, replacement, reason=reason)
             with self._lock:
                 self.require_open()
-                self._transcript.replace(replacement.tokens, replacement.segments, replacement.vision_spans)
+                self._transcript.replace(
+                    replacement.tokens,
+                    replacement.segments,
+                    replacement.vision_spans,
+                    replacement.vision_images,
+                )
                 self._clear_pause()
                 return plan
 

@@ -157,3 +157,52 @@ def test_failed_plan_leaves_no_stale_pool_or_spans() -> None:
         assert not session.vision_spans
         assert len(session.transcript) == 0
         assert not native._vision_live
+
+
+def test_sequential_multi_turn_images_register_each_once() -> None:
+    native = FakeNative(info=vision_info())
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=native) as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        first = ModelRequest(
+            [UserPromptPart([BinaryImage(data=b"\x89PNG\r\n\x1a\n" + b"\x00", media_type="image/png"), "one"])]
+        )
+        second = ModelRequest(
+            [UserPromptPart([BinaryImage(data=b"\x89PNG\r\n\x1a\n" + b"\x01", media_type="image/png"), "two"])]
+        )
+        binder.prepare([first])
+        assert len(native._vision_live) == 1
+        assert len(session.vision_spans) == 1
+        binder.prepare([first, second])
+        assert len(native._vision_live) == 2, "second image must register exactly once"
+        assert len(session.vision_spans) == 2
+        assert (
+            session.transcript.tokens.count(IMAGE_TOKEN)
+            == session.vision_spans[0].token_count + session.vision_spans[1].token_count
+        )
+
+
+def test_two_image_single_turn_registers_both() -> None:
+    native = FakeNative(info=vision_info())
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=native) as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        message = ModelRequest(
+            [
+                UserPromptPart(
+                    [
+                        BinaryImage(data=b"\x89PNG\r\n\x1a\n" + b"\x00", media_type="image/png"),
+                        "between",
+                        BinaryImage(data=b"\x89PNG\r\n\x1a\n" + b"\x01", media_type="image/png"),
+                    ]
+                )
+            ]
+        )
+        binder.prepare([message])
+        assert len(native._vision_live) == 2
+        assert len(session.vision_spans) == 2
+        assert session.vision_spans[0].token_start < session.vision_spans[1].token_start
+        # Reversed order keeps distinct fingerprints aligned with the images.
+        first_fp = session.vision_spans[0].fingerprint
+        second_fp = session.vision_spans[1].fingerprint
+        assert first_fp != second_fp

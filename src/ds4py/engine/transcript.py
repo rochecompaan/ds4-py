@@ -48,12 +48,24 @@ def validate_segment_coverage(segments: Sequence[Segment], token_count: int) -> 
 
 @dataclass(frozen=True)
 class TranscriptReplacement:
-    """Validated tokens and provenance that replace a chat transcript."""
+    """Validated tokens and provenance that replace a chat transcript.
+
+    ``vision_images`` is always parallel to ``vision_spans``: ``None`` marks a
+    span that is already registered in the native pool (no bytes to re-register),
+    while a real :class:`~ds4py.engine.vision.VisionImage` marks a newly rendered
+    image that the commit step must register.
+    """
 
     tokens: tuple[int, ...]
     segments: tuple[Segment, ...]
     vision_spans: tuple[VisionSpan, ...] = ()
-    vision_images: tuple[VisionImage, ...] = ()
+    vision_images: tuple[VisionImage | None, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.vision_images and self.vision_spans:
+            # Spans loaded from live history are already registered; pad with
+            # None so the image list stays parallel to the span list.
+            object.__setattr__(self, "vision_images", tuple([None] * len(self.vision_spans)))
 
     def slice(self, start_tokens: int, end_tokens: int | None = None) -> TranscriptReplacement:
         """Return a relative token slice, clipping provenance at its boundaries."""
@@ -63,12 +75,11 @@ class TranscriptReplacement:
         if not 0 <= start_tokens <= end <= len(self.tokens):
             raise ValueError("slice positions are outside the transcript")
         kept_spans: list[VisionSpan] = []
-        kept_images: list[VisionImage] = []
+        kept_images: list[VisionImage | None] = []
         for index, span in enumerate(self.vision_spans):
             if span.token_start >= start_tokens and span.token_start + span.token_count <= end:
                 kept_spans.append(span.shifted(-start_tokens))
-                if index < len(self.vision_images):
-                    kept_images.append(self.vision_images[index])
+                kept_images.append(self.vision_images[index])
         return TranscriptReplacement(
             self.tokens[start_tokens:end],
             tuple(
@@ -88,7 +99,7 @@ class TranscriptReplacement:
         tokens: list[int] = []
         segments: list[Segment] = []
         spans: list[VisionSpan] = []
-        images: list[VisionImage] = []
+        images: list[VisionImage | None] = []
         for part in parts:
             validate_segment_coverage(part.segments, len(part.tokens))
             validate_vision_spans(part.vision_spans, len(part.tokens))
@@ -97,6 +108,10 @@ class TranscriptReplacement:
             images.extend(part.vision_images)
             tokens.extend(part.tokens)
         return TranscriptReplacement(tuple(tokens), tuple(segments), tuple(spans), tuple(images))
+
+    def register_images(self) -> tuple[VisionImage, ...]:
+        """The newly rendered images this replacement must register on commit."""
+        return tuple(image for image in self.vision_images if image is not None)
 
 
 class TranscriptView:
@@ -118,7 +133,7 @@ class TranscriptView:
         return self._transcript.vision_spans
 
     @property
-    def vision_images(self) -> tuple[VisionImage, ...]:
+    def vision_images(self) -> tuple[VisionImage | None, ...]:
         return self._transcript.vision_images
 
     @property
@@ -139,7 +154,7 @@ class Transcript:
         self._tokens: list[int] = []
         self._segments: list[Segment] = []
         self._vision_spans: list[VisionSpan] = []
-        self._vision_images: list[VisionImage] = []
+        self._vision_images: list[VisionImage | None] = []
         self._chat = False
         self._revision = 0
 
@@ -170,7 +185,7 @@ class Transcript:
             return tuple(self._vision_spans)
 
     @property
-    def vision_images(self) -> tuple[VisionImage, ...]:
+    def vision_images(self) -> tuple[VisionImage | None, ...]:
         with self._lock:
             return tuple(self._vision_images)
 
@@ -207,15 +222,19 @@ class Transcript:
             self._revision += 1
             return segment
 
-    def append_vision_spans(self, spans: Sequence[VisionSpan]) -> None:
-        """Record absolute image spans that a multimodal append just committed."""
+    def append_vision_spans(self, spans: Sequence[VisionSpan], images: Sequence[VisionImage] | None = None) -> None:
+        """Record absolute image spans and the bytes of newly rendered images.
+
+        ``images`` parallels ``spans`` for newly rendered images; ``None`` fills
+        already-registered spans with no bytes, so the span and image lists stay
+        one-to-one.
+        """
         with self._lock:
             self._vision_spans.extend(spans)
-
-    def append_vision_images(self, images: Sequence[VisionImage]) -> None:
-        """Record the image bytes bound to just-committed multimodal spans."""
-        with self._lock:
-            self._vision_images.extend(images)
+            if images is not None:
+                self._vision_images.extend(images)
+            else:
+                self._vision_images.extend([None] * len(spans))
 
     def extend(self, tokens: Sequence[int]) -> None:
         with self._lock:
@@ -258,7 +277,7 @@ class Transcript:
         tokens: Sequence[int],
         segments: Sequence[Segment],
         vision_spans: Sequence[VisionSpan] = (),
-        vision_images: Sequence[VisionImage] = (),
+        vision_images: Sequence[VisionImage | None] = (),
     ) -> None:
         """Atomically replace all tokens and provenance with a validated chat history."""
         with self._lock:
@@ -266,10 +285,11 @@ class Transcript:
             replacement_spans = list(vision_spans)
             validate_segment_coverage(replacement_segments, len(replacement_tokens))
             validate_vision_spans(replacement_spans, len(replacement_tokens))
+            replacement_images = list(vision_images) if vision_images else [None] * len(replacement_spans)
             self._tokens = replacement_tokens
             self._segments = replacement_segments
             self._vision_spans = replacement_spans
-            self._vision_images = list(vision_images)
+            self._vision_images = replacement_images
             self._chat = True
             self._revision += 1
 
@@ -325,7 +345,9 @@ class Transcript:
             self._tokens.extend(tokens)
             self._segments.extend(installed)
             self._vision_spans.extend(span.shifted(start) for span in replacement.vision_spans)
-            self._vision_images.extend(replacement.vision_images)
+            # Committed spans are registered by the caller; the live transcript
+            # keeps no re-register bytes (all None), matching the one-to-one list.
+            self._vision_images.extend([None] * len(replacement.vision_spans))
             self._revision += 1
 
     def rollback(self, length: int) -> None:
@@ -346,12 +368,11 @@ class Transcript:
             raise ValueError("truncate position is outside the transcript")
         del self._tokens[n:]
         kept_spans: list[VisionSpan] = []
-        kept_images: list[VisionImage] = []
+        kept_images: list[VisionImage | None] = []
         for index, span in enumerate(self._vision_spans):
             if span.token_start + span.token_count <= n:
                 kept_spans.append(span)
-                if index < len(self._vision_images):
-                    kept_images.append(self._vision_images[index])
+                kept_images.append(self._vision_images[index])
         self._vision_spans = kept_spans
         self._vision_images = kept_images
         while self._segments and self._segments[-1].start >= n:

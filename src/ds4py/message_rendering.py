@@ -48,9 +48,7 @@ class RenderTarget(Protocol):
         meta: Mapping[str, object] | None = None,
     ) -> Segment: ...
 
-    def append_vision_spans(self, spans: Sequence[VisionSpan]) -> None: ...
-
-    def append_vision_images(self, images: Sequence[VisionImage]) -> None: ...
+    def append_vision_spans(self, spans: Sequence[VisionSpan], images: Sequence[VisionImage] | None = None) -> None: ...
 
 
 def stable_text(value: object) -> str:
@@ -448,9 +446,7 @@ class MessageRenderer:
                 segment_meta = None if sampled and segment.kind == "assistant_prefix" else meta
                 target.append_tokens(segment.tokens, segment.kind, segment_meta)
                 if segment.vision_spans:
-                    target.append_vision_spans(segment.vision_spans)
-                if segment.vision_images:
-                    target.append_vision_images(segment.vision_images)
+                    target.append_vision_spans(segment.vision_spans, segment.vision_images)
         return start, len(target.transcript)
 
     def preflight(self, messages: Iterable[ModelMessage]) -> None:

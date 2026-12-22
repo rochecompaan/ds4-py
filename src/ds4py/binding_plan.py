@@ -104,11 +104,8 @@ class ScratchSession:
     def append_tokens(self, tokens: Sequence[int], kind: str, meta: Mapping[str, object] | None = None) -> Segment:
         return self._transcript.append(tokens, kind, meta)
 
-    def append_vision_spans(self, spans: Sequence[VisionSpan]) -> None:
-        self._transcript.append_vision_spans(spans)
-
-    def append_vision_images(self, images: Sequence[VisionImage]) -> None:
-        self._transcript.append_vision_images(images)
+    def append_vision_spans(self, spans: Sequence[VisionSpan], images: Sequence[VisionImage] | None = None) -> None:
+        self._transcript.append_vision_spans(spans, images)
 
 
 @dataclass(frozen=True)
