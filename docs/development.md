@@ -723,15 +723,20 @@ embedded-MTP path.
 
 ### Commands
 
-Run the worker first (it dials the leader with retry), then the leader:
+Run the worker first (it dials the leader with retry), then the leader.
+
+Each rank holds an instance lock for its engine lifetime (`/tmp/ds4.lock` by
+default). On two separate hosts the default lock file works on each host. On
+one host, give each rank its own `DS4_LOCK_FILE`, as in this `127.0.0.1`
+example:
 
 ```bash
 # rank 1: dedicated worker loop (no Python session)
-uv run ds4py tp-worker -m "$MODEL" --metal -c 512 --lib "$LIB" \
+DS4_LOCK_FILE=/tmp/ds4-tp-worker.lock uv run ds4py tp-worker -m "$MODEL" --metal -c 512 --lib "$LIB" \
   --tp-leader-host 127.0.0.1 --tp-leader-port 17017
 
 # rank 0: normal raw generation that mirrors to the worker
-uv run ds4py raw 'hello' -m "$MODEL" --metal -c 512 -n 16 --lib "$LIB" \
+DS4_LOCK_FILE=/tmp/ds4-tp-leader.lock uv run ds4py raw 'hello' -m "$MODEL" --metal -c 512 -n 16 --lib "$LIB" \
   --tp-role leader --tp-listen-port 17017
 ```
 
