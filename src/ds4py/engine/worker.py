@@ -480,6 +480,10 @@ class EngineWorker:
             raise CheckpointError("checkpoint creation is disabled (checkpoint_budget_bytes=0)")
         if session.has_vision_state():
             raise CheckpointError("image-conditioned transcripts cannot be checkpointed")
+        if self.info.is_mistral5:
+            # Upstream ds4_session_payload_bytes has no Mistral branch, so
+            # ds4_session_save_snapshot fails; the disk staged payload still works.
+            raise CheckpointError("native snapshots are unsupported for Mistral 5")
         if not session.checkpoint_valid() or session.pos() <= 0:
             raise CheckpointError("no valid state to checkpoint")
         retained = sum(snapshot.nbytes for key, (_, snapshot) in self._checkpoints.items() if key != job.key)

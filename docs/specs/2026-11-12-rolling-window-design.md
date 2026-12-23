@@ -9,7 +9,9 @@ The baseline's `README.md`, `docs/architecture.md`, source, and tests are the
 normative behavior reference. This document specifies how that behavior maps to
 ds4-py. Where the two conflict, this document wins; otherwise full behavioral
 parity is required, including the later correctness and usability fixes. The
-only approved exception is native image attachment, which remains M5 scope.
+only approved exception is native image attachment, which M5 ships: a
+vision-capable engine returns a real `BinaryImage`, and a non-vision engine
+keeps the explicit M5 refusal (below).
 
 ## Intent
 
@@ -40,26 +42,30 @@ notice, persistence, command, and statistics contracts remain intact.
 - Porting Pi's evaluation harness, Claude bridge, npm packaging, or provider
   plugins.
 - Adding branch navigation, interactive model selection, bookmarks, web tools,
-  subagents, or M5 features.
-- Saving sessions that contain images. The existing refusal remains.
-- Native image attachment from `read_context_output(mode="image")`. Image
-  metadata, handles, privacy, and search behavior are in scope; the attachment
-  itself is the approved M5 exception described below.
+  or subagents.
+- Saving sessions that contain images was deferred to M5; M5 now saves
+  image-conditioned sessions payload-less (`payload_bytes=0`, no KV) and replays
+  them through the multimodal path.
+- Native image attachment from `read_context_output(mode="image")` was the
+  approved M5 exception; image metadata, handles, privacy, and search behavior
+  are in scope here, and M5 now returns a real `BinaryImage` on vision engines
+  (below).
 - Bit-identical token counts across different tokenizers. Parity applies to the
   selection and recovery contracts; ds4's own exact rendered counts govern its
   budget and KV behavior.
 
 ## Approved image-scope exception
 
-The current Python binder, renderer, provenance, transcript, and KV path reject
-images pending M5. Implement all baseline image metadata and exact public part
-handles now, including image-safe search, previews, JSON, and part lists. Never
-serialize image bytes or base64 into text. A valid explicit
-`read_context_output(mode="image")` request raises
-`EngineError("image recovery requires M5 vision support")`; invalid handles and
-non-image selections retain their baseline validation errors. M5 can enable the
-same handle without changing the text protocol. No `BinaryContent` return or
-partial vision binding is added in this milestone.
+The baseline milestone implements all image metadata and exact public part
+handles, including image-safe search, previews, JSON, and part lists. Image
+bytes and base64 are never serialized into text. A valid explicit
+`read_context_output(mode="image")` request follows the multimodal path: on a
+vision-capable engine it returns the recovered attachment as a real
+`BinaryImage`, and on a non-vision engine it keeps the explicit
+`EngineError("image recovery requires M5 vision support")`. Invalid handles and
+non-image selections retain their baseline validation errors. Image-conditioned
+sessions save payload-less and replay through the multimodal path, never through
+the image-unaware text KV fast path.
 
 ## Anti-goals
 
@@ -134,7 +140,7 @@ one capability adapter in `ds4py.capabilities.rolling_window`.
 | `context_paging/navigator.py` | Cached public search corpus, stable IDs and sequences, search/browse/load |
 | `context_paging/recovery_parts.py` | Baseline-compatible public JSON shapes, JSON Pointer selection, part descriptions and image metadata |
 | `context_paging/recovery_response.py` | Serialized UTF-8 byte budgets, deferred loads, plain-text/JSON pages, and continuation handles using `text_units.py` |
-| `context_paging/tools.py` | Four tool functions, strict schemas, disabled refusal, Pydantic `ToolReturn`, and the explicit M5 image-mode error |
+| `context_paging/tools.py` | Four tool functions, strict schemas, disabled refusal, Pydantic `ToolReturn`, and `BinaryImage` image recovery (explicit error on non-vision engines) |
 | `context_paging/stats.py` | Read-only saved-history, latest-request, and cache statistics through an explicit snapshot-store provider |
 | `capabilities/rolling_window.py` | Capability hooks, selected-view state, toolset registration, and disabled-owner delegation only |
 | `capabilities/rolling_window_session.py` | Settings, lifecycle, command, status, and statistics adaptation without TUI imports |
@@ -643,7 +649,8 @@ take case 2 and fresh-render full canonical history. In particular, the disabled
 delegate never receives a paging notice or view-only replacement as compaction
 history.
 
-Image-containing sessions still refuse save. Request-view serialization adds no
+Image-conditioned sessions save payload-less (`payload_bytes=0`, no KV) and
+replay through the multimodal path. Request-view serialization adds no
 image-storage exception.
 
 ## Recovery tools and wire protocol
@@ -677,7 +684,8 @@ returns their part descriptions and handles rather than inlining the item.
 - `text` pages for strings/plain text blocks and exact JSON for other values;
 - offsets and limits in UTF-16 code units, independent of Python string indices;
 - continuation arguments and no split surrogate pairs;
-- the approved M5 error for a valid explicit image-mode request.
+- a real `BinaryImage` for a valid explicit image-mode request on a vision
+  engine, and the explicit M5 error on a non-vision engine.
 
 Use an explicit UTF-16 codec/index adapter; Python code-point slicing is not a
 compatible substitute. Serialize replies through one byte-budget function that
@@ -686,8 +694,9 @@ payloads into a `details` field.
 
 Pydantic adaptation returns model-visible text blocks. Text serialization
 exposes only image metadata and handles. Binary data never enters JSON,
-previews, search, or ordinary text reads. Image mode follows the approved M5
-exception above rather than returning a partial or text-encoded attachment.
+previews, search, or ordinary text reads. Image mode returns a real `BinaryImage`
+on a vision engine and the explicit M5 error on a non-vision engine, never a
+partial or text-encoded attachment.
 
 All four tools refuse with `Context paging recovery tools are disabled.` while
 paging is off. They read canonical history at execution time and invalidate the
@@ -775,7 +784,8 @@ Cover:
   conversation cap, including configured budget above the native/model window;
 - search/browse/load ordering and filters;
 - reply byte limits, deferred parts, UTF-16 pages, selectors, image metadata,
-  unconditional image-item load deferral, and the explicit M5 image-mode error.
+  unconditional image-item load deferral, and `BinaryImage` image recovery
+  (explicit error on non-vision engines).
 
 Where Pi estimates and ds4 exact rendering cannot share numeric inputs, compare
 structure and decisions, then pin ds4's exact totals separately against

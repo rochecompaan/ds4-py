@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from .stream import RoundStream
     from .tool_prompt import ToolDefinition
     from .transcript import Segment
-    from .vision import VisionSpan
+    from .vision import VisionImage, VisionSpan
 
 
 class SessionHistory:
@@ -233,10 +233,10 @@ class SessionHistory:
         with self._lock:
             return self._transcript.append(tokens, kind, meta)
 
-    def append_vision_spans(self, spans: Sequence[VisionSpan]) -> None:
+    def append_vision_spans(self, spans: Sequence[VisionSpan], images: Sequence[VisionImage] | None = None) -> None:
         """Record image spans alongside a just-committed multimodal append."""
         with self._lock:
-            self._transcript.append_vision_spans(spans)
+            self._transcript.append_vision_spans(spans, images)
 
     def append_tokens(self, tokens: Sequence[int], kind: str, meta: Mapping[str, object] | None = None) -> Segment:
         """Append one caller segment between rounds."""
@@ -265,6 +265,13 @@ class SessionHistory:
         if retire_paused:
             self._clear_pause()
         try:
+            # A pure render produced the spans during planning; the live session
+            # registers the image bytes here, on commit, so a discarded projection
+            # never touches the native pool. A failed registration rolls back the
+            # whole group together with any already-registered pool entries.
+            images = replacement.register_images()
+            if images:
+                self._session._register_vision_images(images)
             if publish is not None:
                 publish()
         except BaseException:
@@ -323,7 +330,12 @@ class SessionHistory:
             plan = rebind.replace_transcript(self._session, self, replacement, reason=reason)
             with self._lock:
                 self.require_open()
-                self._transcript.replace(replacement.tokens, replacement.segments, replacement.vision_spans)
+                self._transcript.replace(
+                    replacement.tokens,
+                    replacement.segments,
+                    replacement.vision_spans,
+                    replacement.vision_images,
+                )
                 self._clear_pause()
                 return plan
 
@@ -333,9 +345,11 @@ class SessionHistory:
         self,
         tools: Iterable[ToolDefinition] = (),
         instructions: str | None = None,
+        *,
+        has_vision: bool = False,
     ) -> None:
         with self.binding_transaction() as transaction:
-            transaction.start_chat(tools, instructions)
+            transaction.start_chat(tools, instructions, has_vision=has_vision)
 
     def _stage_chat(
         self,
@@ -349,16 +363,22 @@ class SessionHistory:
             if segment.tokens:
                 self._transcript.append(segment.tokens, segment.kind)
 
-    def _sync_chat(self) -> None:
+    def _sync_chat(self, *, has_vision: bool = False) -> None:
         """Load or sync the staged preamble and hold its system checkpoint."""
         tokens = self._transcript.tokens
         if not tokens:
             return
-        sync_system_prefix(self._session, tokens)
+        sync_system_prefix(self._session, tokens, has_vision=has_vision)
         # An image-conditioned transcript cannot hold a native snapshot
-        # checkpoint. Skip it whenever Python spans or stale native image state
-        # exist, instead of failing chat start (image state is rebuilt on replay).
-        if not vision.image_conditioned(self._session):
+        # checkpoint, and Mistral 5 cannot save one at all (its payload_bytes has
+        # no Mistral branch, so ds4_session_save_snapshot fails). Skip it in both
+        # cases; the text disk cache still prefills/restores, and the image state
+        # is rebuilt on replay.
+        if (
+            not has_vision
+            and not vision.image_conditioned(self._session)
+            and self._session.engine.native_snapshot_supported()
+        ):
             self._checkpoint_native(SYSTEM)
 
     def _set_chat(self) -> None:
@@ -435,6 +455,8 @@ class BindingTransaction:
         self,
         tools: Iterable[ToolDefinition] = (),
         instructions: str | None = None,
+        *,
+        has_vision: bool = False,
     ) -> None:
         """Render, sync and hold the system preamble; roll Python state back on failure."""
         history = self._history
@@ -448,7 +470,7 @@ class BindingTransaction:
                 self._committed()
                 raise
         try:
-            history._sync_chat()
+            history._sync_chat(has_vision=has_vision)
         except BaseException:
             with history.mutation_lock:
                 history.rollback(start)

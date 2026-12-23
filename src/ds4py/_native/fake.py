@@ -329,6 +329,27 @@ class FakeEngine(_Handle):
             data = data.read_bytes()
         return self._native.encode_vision(data)
 
+    def render_multimodal(
+        self,
+        prefix: Sequence[int],
+        role: str,
+        text_parts: Sequence[str],
+        data: Sequence[bytes],
+    ) -> tuple[list[int], tuple[VisionSpan, ...]]:
+        """Compute a pure multimodal render and free the transient embeddings."""
+        self._check()
+        if not self._info.has_vision:
+            raise VisionUnsupported("this engine has no vision encoder")
+        embeddings: list[FakeVisionEmbedding] = []
+        try:
+            for item in data:
+                embeddings.append(self.encode_vision(item))
+            delta, spans = fake_chat.multimodal_message(self, prefix, role, text_parts, embeddings)
+            return list(delta), tuple(spans)
+        finally:
+            for embedding in embeddings:
+                embedding.close()
+
     def has_vision_encoder(self) -> bool:
         self._check()
         return self._info.has_vision and not any(name in self._native.absent for name in vision.REQUIRED_VISION_SYMBOLS)
@@ -699,6 +720,14 @@ class FakeSession(_Handle):
         self._vision_pool.extend(fake_embeddings)
         self._vision_spans.extend(spans)
         return list(delta), tuple(spans)
+
+    def register_vision(self, embeddings: Sequence[VisionEmbedding]) -> None:
+        """Register already-encoded embeddings into the retained pool."""
+        self._check()
+        fake_embeddings = [cast("FakeVisionEmbedding", embedding) for embedding in embeddings]
+        for embedding in fake_embeddings:
+            embedding.transfer()
+        self._vision_pool.extend(fake_embeddings)
 
     def set_vision_spans(self, spans: Sequence[VisionSpan]) -> None:
         self._check()

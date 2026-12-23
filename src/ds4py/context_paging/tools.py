@@ -163,6 +163,7 @@ def create_context_paging_toolset(  # noqa: C901, PLR0915 - The four public tool
     is_enabled: Callable[[], bool],
     public_items: Callable[[], Sequence[PublicHistoryItem]] | None = None,
     history_source: Callable[[], HistoryProjection | Sequence[ModelMessage]] | None = None,
+    vision_image: Callable[[Mapping[str, object]], object] | None = None,
 ) -> FunctionToolset[object]:
     """Build the four real tools; history is read at execution time, not registration."""
     if (public_items is None) == (history_source is None):
@@ -292,7 +293,9 @@ def create_context_paging_toolset(  # noqa: C901, PLR0915 - The four public tool
             image = select_history_part(item, part)
             if not is_recovery_image(image):
                 raise ValueError("The selected public part is not an image.")
-            raise EngineError("image recovery requires M5 vision support")
+            if vision_image is None:
+                raise EngineError("image recovery requires M5 vision support")
+            return ToolReturn(return_value=vision_image(image))
 
         return disabled_result(execute)
 

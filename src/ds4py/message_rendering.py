@@ -24,11 +24,15 @@ from ds4py._pydantic_ai_compat import LegacyRetryPromptPart, is_legacy_retry_pro
 from ds4py.engine.chat_markers import chat_markers
 from ds4py.engine.prompt import PromptBuilder, RenderedSegment
 from ds4py.engine.tool_syntax.render import render_tool_call
+from ds4py.engine.vision import parts_of
+from ds4py.errors import VisionUnsupported
+from ds4py.media import contains_image, tool_chat_parts, user_chat_parts
 from ds4py.message_metadata import DS4_SAMPLED, DS4_SOURCE
 
 if TYPE_CHECKING:
     from ds4py.engine.session import Engine
     from ds4py.engine.transcript import Segment, TranscriptView
+    from ds4py.engine.vision import ChatPart, VisionImage, VisionSpan
 
 DSML_FAMILIES = ("deepseek4", "deepseek41")
 
@@ -43,6 +47,8 @@ class RenderTarget(Protocol):
         kind: str,
         meta: Mapping[str, object] | None = None,
     ) -> Segment: ...
+
+    def append_vision_spans(self, spans: Sequence[VisionSpan], images: Sequence[VisionImage] | None = None) -> None: ...
 
 
 def stable_text(value: object) -> str:
@@ -125,7 +131,11 @@ class MessageRenderer:
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
 
-    def request_segments(
+    def _require_vision_encoder(self) -> None:
+        if not self.engine.has_vision_encoder():
+            raise VisionUnsupported("image input requires M5 vision support")
+
+    def request_segments(  # noqa: C901, PLR0915 - Message-part rendering handles every harness request part.
         self,
         builder: PromptBuilder,
         prefix: Sequence[int],
@@ -147,6 +157,21 @@ class MessageRenderer:
                 segments.append(RenderedSegment("tool", tokens))
                 prefix = (*prefix, *tokens)
 
+        def append_parts(role: str, chat_parts: Sequence[ChatPart]) -> None:
+            nonlocal prefix
+            text_parts, images = parts_of(chat_parts)
+            if not images:
+                tokens = builder.message(prefix, role, text_parts[0])
+                if tokens:
+                    segments.append(RenderedSegment(role, tokens))
+                    prefix = (*prefix, *tokens)
+                return
+            self._require_vision_encoder()
+            tokens, spans = builder.multimodal_render(prefix, role, text_parts, images)
+            if tokens:
+                segments.append(RenderedSegment(role, tokens, spans, images))
+                prefix = (*prefix, *tokens)
+
         parts = list(message.parts)
         index = 0
         while index < len(parts):
@@ -159,26 +184,58 @@ class MessageRenderer:
                 append("system", part.content)
                 index += 1
             elif isinstance(part, UserPromptPart):
-                append("user", cast("str", part.content))
+                if isinstance(part.content, str):
+                    append("user", part.content)
+                else:
+                    append_parts("user", user_chat_parts(part.content))
                 index += 1
             else:
-                results = []
+                group: list[object] = []
+                has_image = False
                 while index < len(parts) and (
                     isinstance(parts[index], (ToolReturnPart, RetryFeedbackPart))
                     or is_legacy_retry_prompt(parts[index])
                 ):
                     current = parts[index]
                     if isinstance(current, ToolReturnPart) and current.outcome != "retried":
-                        results.append(
-                            f"Tool result {len(results) + 1} ({current.tool_name}):\n{stable_text(current.content)}"
-                        )
-                    else:
-                        results.append(
-                            _retry_text(cast("LegacyRetryPromptPart | RetryFeedbackPart | ToolReturnPart", current))
-                        )
+                        has_image = has_image or contains_image(current.content)
+                    group.append(current)
                     index += 1
-                append_results(results)
+                if has_image:
+                    append_parts("tool", self._tool_group_parts(group))
+                else:
+                    results = [
+                        f"Tool result {position} ({current.tool_name}):\n{stable_text(current.content)}"
+                        if isinstance(current, ToolReturnPart) and current.outcome != "retried"
+                        else _retry_text(cast("LegacyRetryPromptPart | RetryFeedbackPart | ToolReturnPart", current))
+                        for position, current in enumerate(group, start=1)
+                    ]
+                    append_results(results)
         return segments
+
+    @staticmethod
+    def _tool_group_parts(group: Sequence[object]) -> list[ChatPart]:
+        """Build ordered text/image chat parts for one image-containing tool group."""
+        combined: list[ChatPart] = []
+        counter = 0
+        for current in group:
+            if combined:
+                combined.append("\n\n")
+            if isinstance(current, ToolReturnPart) and current.outcome != "retried":
+                counter += 1
+                label = f"Tool result {counter} ({current.tool_name}):\n"
+                decoded = list(tool_chat_parts(current.content))
+                if decoded and isinstance(decoded[0], str):
+                    combined.append(label + decoded[0])
+                    combined.extend(decoded[1:])
+                else:
+                    combined.append(label)
+                    combined.extend(decoded)
+            else:
+                combined.append(
+                    _retry_text(cast("LegacyRetryPromptPart | RetryFeedbackPart | ToolReturnPart", current))
+                )
+        return combined
 
     def _dsml_calls(self, parts: Sequence[ToolCallPart], sampled: bool) -> str:
         family = self.engine.info.family
@@ -388,6 +445,8 @@ class MessageRenderer:
             if segment.tokens:
                 segment_meta = None if sampled and segment.kind == "assistant_prefix" else meta
                 target.append_tokens(segment.tokens, segment.kind, segment_meta)
+                if segment.vision_spans:
+                    target.append_vision_spans(segment.vision_spans, segment.vision_images)
         return start, len(target.transcript)
 
     def preflight(self, messages: Iterable[ModelMessage]) -> None:

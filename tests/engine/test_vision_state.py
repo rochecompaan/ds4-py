@@ -2,6 +2,7 @@
 
 import threading
 from collections.abc import Sequence
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any, cast
 
@@ -442,3 +443,58 @@ def test_empty_restore_clears_native_spans() -> None:
             lambda e, s: restore_native_tokens(s, (), valid=False, poison=session._poison_worker, vision_spans=())
         ).result()
         assert not session._worker.call(lambda e, s: cast("FakeSession", s).has_vision_state()).result()
+
+
+def test_initial_image_chat_skips_system_cache_and_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ds4py.store import SessionStore
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("DS4PY_HOME", str(home))
+    with vision_engine() as engine:
+        session = engine.session()
+        session._set_system_prefix_store(SessionStore())
+        session.start_chat(has_vision=True)
+        # The text-only system-prefix KV cache and in-memory checkpoint are skipped.
+        assert session.history.checkpoint_tokens == {}
+        sysprompt = home / "sysprompt"
+        assert not sysprompt.exists() or not list(sysprompt.glob("*.kv"))
+
+
+def test_binder_first_image_request_skips_cache_and_checkpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pydantic_ai.messages import BinaryImage, ModelRequest, UserPromptPart
+
+    from ds4py.binding import MessageBinder
+    from ds4py.store import SessionStore
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("DS4PY_HOME", str(home))
+    with vision_engine() as engine:
+        session = engine.session()
+        session._set_system_prefix_store(SessionStore())
+        binder = MessageBinder(session)
+        message = ModelRequest(
+            [UserPromptPart([BinaryImage(data=b"\x89PNG\r\n\x1a\n" + b"\x00", media_type="image/png"), "describe"])]
+        )
+        binder.prepare([message])
+        assert session.history.checkpoint_tokens == {}
+        sysprompt = home / "sysprompt"
+        assert not sysprompt.exists() or not list(sysprompt.glob("*.kv"))
+
+
+def test_replace_transcript_registers_replacement_images() -> None:
+    from ds4py.engine.prompt import PromptBuilder
+
+    native = vision_native()
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=native) as engine:
+        session = engine.session()
+        image = VisionImage(b"\x89PNG\r\n\x1a\n" + b"\x00", "image/png")
+        builder = PromptBuilder(engine)
+        tokens, spans = builder.multimodal_render([], "user", ["describe", ""], [image])
+        segments = (Segment(0, len(tokens), "user", MappingProxyType({})),)
+        replacement = TranscriptReplacement(tuple(tokens), segments, spans, (image,))
+        session.replace_transcript(replacement, reason="recovery")
+        # The replacement introduced a newly rendered image: it must be registered
+        # exactly once and the sync's set_vision_spans must rebuild by fingerprint.
+        assert len(native._vision_live) == 1
+        assert session.vision_spans == spans
+        assert not session.file_payloads_supported()

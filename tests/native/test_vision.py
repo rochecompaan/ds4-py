@@ -178,3 +178,13 @@ def test_prune_vision_pool_keeps_originals_until_commit(stub_engine: Any) -> Non
     session.set_vision_spans(spans)  # rollback restores the full span set
     session.prune_vision_pool()
     assert handle.stub_vision_live() == 2  # Nothing was freed.
+
+
+def test_render_multimodal_empty_delta_closes_transient_embeddings(stub_engine: Any) -> None:
+    engine, handle = stub_engine
+    handle.stub_empty_append(1)
+    delta, spans = engine.render_multimodal([], "user", ["describe", ""], [b"image"])
+    assert delta == []
+    assert spans == ()
+    # The transient embedding was closed deterministically, not leaked.
+    assert handle.stub_vision_live() == 0

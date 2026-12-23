@@ -80,12 +80,21 @@ class RollingWindow(ContextStrategy):
             trim_to_explicit=trim_to is not None,
         )
         self.disabled_owner = disabled_owner
+        from ds4py.media import has_native_vision, recovery_image_result  # noqa: PLC0415 - Keep the media import out of the capability's import path.
+
+        media_store = getattr(binder.session, "media_store", None)
+        vision_image = (
+            (lambda image: recovery_image_result(image, media_store=media_store))
+            if has_native_vision(binder.session.engine) and media_store is not None
+            else None
+        )
         self._tools: FunctionToolset[object] = create_context_paging_toolset(
             is_enabled=lambda: self._state.settings.enabled,
             history_source=lambda: project_history(
                 self._state.canonical_messages,
                 restore_ids=self._state.restore_ids,
             ),
+            vision_image=vision_image,
         )
         self._initial_settings = settings
         self._base_settings = settings
@@ -295,6 +304,7 @@ class RollingWindow(ContextStrategy):
     async def before_model_request(
         self, ctx: RunContext[object], request_context: ModelRequestContext
     ) -> ModelRequestContext:
+        await self.resolve_media(ctx.messages)
         self._normalize_harness_history(ctx.messages)
         ensure_message_keys(ctx.messages)
         state = self._state
