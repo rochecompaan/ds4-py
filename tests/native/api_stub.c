@@ -144,7 +144,14 @@ const char *ds4_engine_mistral5_model_id(ds4_engine *e) { (void)e; return "mistr
 #endif
 bool ds4_engine_has_vision(ds4_engine *e) { (void)e; return false; }
 int ds4_engine_routed_quant_bits(ds4_engine *e) { (void)e; return 4; }
-int ds4_engine_mtp_draft_tokens(ds4_engine *e) { (void)e; return 1; }
+int ds4_engine_mtp_draft_tokens(ds4_engine *e) {
+    (void)e;
+#ifdef STUB_MISTRAL5
+    return 2;
+#else
+    return 1;
+#endif
+}
 int ds4_engine_vocab_size(ds4_engine *e) { (void)e; return 256; }
 static unsigned char staged_payload[4096];
 static size_t staged_size;
