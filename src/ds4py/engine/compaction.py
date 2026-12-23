@@ -52,6 +52,14 @@ _TOOL_MARKERS = (
     "<tool_response>",
     "</tool_response>",
 )
+_MISTRAL_TOOL_MARKERS = (
+    "[TOOL_CALLS]",
+    "[ARGS]",
+    "[TOOL_RESULTS]",
+    "[/TOOL_RESULTS]",
+    "[AVAILABLE_TOOLS]",
+    "[/AVAILABLE_TOOLS]",
+)
 
 
 def summary_budget(ctx: int) -> int:
@@ -101,7 +109,12 @@ class _SummaryDecode:
             if not engine.info().is_mistral5
             else (think_markers.think_open.decode(), think_markers.think_close.decode())
         )
-        markers = _TOOL_MARKERS + reasoning + (_QWEN_TOOL_MARKERS if engine.info().family == "qwen" else ())
+        markers = (
+            _TOOL_MARKERS
+            + reasoning
+            + (_MISTRAL_TOOL_MARKERS if engine.info().is_mistral5 else ())
+            + (_QWEN_TOOL_MARKERS if engine.info().family == "qwen" else ())
+        )
         self._literal_markers = (_DSML, *(marker.encode() for marker in markers))
         # Mask dedicated tokens and sanitize ordinary spellings of the same set.
         self._masked = {ids[0] for marker in markers if len(ids := engine.tokenize(marker, rendered=True)) == 1}

@@ -218,6 +218,9 @@ class StopEngine:
         self.chat_stops.append((token, mode))
         return token == 0
 
+    def eos(self) -> int:
+        return 0
+
     def token_text(self, token: Any) -> bytes:
         return bytes(self.texts.get(token, b"x"))
 

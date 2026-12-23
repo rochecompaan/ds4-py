@@ -58,6 +58,7 @@ class _DecodeOverlay:
     finalized: bool
     finish_parser: bool | None
     verdict: Verdict
+    terminal_eos: bool
     token_ids: list[int] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
 
@@ -92,6 +93,7 @@ class DecodeContext:
         self._overlay: _DecodeOverlay | None = None
         self.finalized = False
         self._finish_parser: bool | None = None
+        self._terminal_eos = False
 
     def poison(self, error: BaseException) -> Never:
         """Mark native state as uncertain and re-raise the exact fatal error."""
@@ -135,6 +137,7 @@ class DecodeContext:
             finalized=self.finalized,
             finish_parser=self._finish_parser,
             verdict=self._verdict,
+            terminal_eos=self._terminal_eos,
         )
 
     def discard(self) -> None:
@@ -144,6 +147,7 @@ class DecodeContext:
         self.finalized = overlay.finalized
         self._finish_parser = overlay.finish_parser
         self._verdict = overlay.verdict
+        self._terminal_eos = overlay.terminal_eos
         self._overlay = None
 
     def _publish(self, event: Event) -> None:
@@ -222,6 +226,7 @@ class DecodeContext:
         if self.finalized:
             return Verdict.STOP_AFTER
         if self.is_stop(token):
+            self._terminal_eos = token == self.eos()
             self.finish("stop_token")
             self._verdict = Verdict.STOP_BEFORE
             return self._verdict
@@ -357,7 +362,7 @@ class DecodeContext:
         finish_parser = self._finish_parser
         if finish_parser is None:
             finish_parser = self.reason in ("stop_token", "max_tokens")
-        stream.finalize(parser=finish_parser, emit=self._publish)
+        stream.finalize(parser=finish_parser, end_of_turn=self._terminal_eos, emit=self._publish)
         if stream.malformed:
             self.reason = "parser_error"
         elif stream.complete:

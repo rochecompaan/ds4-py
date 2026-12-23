@@ -193,6 +193,60 @@ def test_summary_masks_dedicated_tool_tokens_before_argmax(
         assert session._worker.call(lambda e, s: cast("FakeSession", s).samples).result() == []
 
 
+@pytest.mark.parametrize("marker", ["[TOOL_CALLS]", "[ARGS]", "[TOOL_RESULTS]", "[/TOOL_RESULTS]"])
+def test_summary_masks_mistral_tool_tokens_before_argmax(monkeypatch: pytest.MonkeyPatch, marker: str) -> None:
+    def distribution(self: FakeSession) -> list[float]:
+        logits = [0.0] * self._engine.info().vocab_size
+        generated = len(self._tokens) - self._prompt_length
+        logits[FAKE_EOS if generated else 121] = 1.0
+        if not generated:
+            logits[SPECIAL_TOKENS[marker]] = 2.0
+        if self._logits is None:
+            self._logits = logits
+        return self._logits
+
+    monkeypatch.setattr(FakeSession, "_distribution", distribution)
+    info = replace(
+        FakeNative()._info,
+        family="mistral5",
+        is_mistral5=True,
+        model_id=8,
+        mistral5_model_id="mistral-5-nano",
+    )
+    with ds4py.open("f.gguf", ctx=4096, native=FakeNative(info=info)) as engine:
+        session = engine.session()
+        seed(session)
+        result = session.prepare_summary(2)
+        assert (result.summary, result.tokens) == ("x", (121,))
+        assert session._worker.call(lambda e, s: cast("FakeSession", s).samples).result() == []
+
+
+@pytest.mark.parametrize(
+    "leak",
+    [b"safe[TOOL_CALLS]bad", b"safe[TOOL_CALLS]read[ARGS]{}bad", b"safe[TOOL_RESULTS]bad"],
+)
+def test_summary_does_not_leak_mistral_tool_markers(leak: bytes) -> None:
+    def script(prompt: Sequence[int], generated: Sequence[int]) -> int:
+        return reply(leak)(prompt, generated)
+
+    info = replace(
+        FakeNative()._info,
+        family="mistral5",
+        is_mistral5=True,
+        model_id=8,
+        mistral5_model_id="mistral-5-nano",
+    )
+    with ds4py.open("f.gguf", ctx=4096, native=FakeNative(info=info, script=script)) as engine:
+        session = engine.session()
+        seed(session)
+        observed: list[object] = []
+        session.on_event(lambda e: observed.append(e.payload.get("event")))
+        result = session.prepare_summary(2)
+        assert result.summary == "safe"
+        assert b"TOOL_CALLS" not in b"".join(getattr(e, "text_bytes", b"") for e in observed)
+        assert b"TOOL_RESULTS" not in b"".join(getattr(e, "text_bytes", b"") for e in observed)
+
+
 @pytest.mark.parametrize("phase", ["sync", "argmax", "eval"])
 def test_summary_failure_restores_native_and_history(phase: str, monkeypatch: pytest.MonkeyPatch) -> None:
     with ds4py.open("f.gguf", ctx=4096, native=FakeNative()) as engine:

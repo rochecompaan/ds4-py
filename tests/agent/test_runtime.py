@@ -64,6 +64,7 @@ def fake_engine(
         is_deepseek41=False,
         is_glm_dsa=False,
         is_qwen4=family == "qwen",
+        is_mistral5=family == "mistral5",
     )
     native = (
         FakeNative(info=info, payload_support=payload_support)
