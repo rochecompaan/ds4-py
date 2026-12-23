@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from pydantic_ai.messages import UserPromptPart
 
 sys.path.insert(0, str(Path(__file__).parents[2]))
 
@@ -87,7 +88,7 @@ def test_restore_check_script_loads_outside_repository(tmp_path: Path) -> None:
     assert completed.stderr.startswith("usage: restore_check.py attempt|restore|same-history|check [options]")
 
 
-def restore_fake_engine(script: Any) -> Engine:
+def restore_fake_engine(script: Any, *, ctx: int = 65536) -> Engine:
     info = replace(
         FakeNative()._info,
         name="fake-ds4",
@@ -99,7 +100,7 @@ def restore_fake_engine(script: Any) -> Engine:
     )
     return ds4py.open(
         "f.gguf",
-        ctx=65536,
+        ctx=ctx,
         think=ThinkMode.NONE,
         native=FakeNative(info=info, script=script),
     )
@@ -406,6 +407,78 @@ def test_stripped_copy_has_zero_payload_and_preserves_snapshot_and_record(
     assert (stripped / "save.json").read_bytes() == (save / "save.json").read_bytes()
     assert (stripped / "steps").is_dir()
     assert (stripped / "session.kv").stat().st_size == KV_HEADER.size
+
+
+LARGE_TEXT = "word " * 14_000
+
+
+def save_large_text(root: Path) -> tuple[Path, str]:
+    project = root / "large-project"
+    project.mkdir()
+    store = SessionStore(root / "home")
+    with restore_fake_engine(restore_script("saved answer"), ctx=200_000) as engine:
+        model = DS4Model(engine.session(), sampling=SamplingPolicy(seed=1))
+        runtime = AgentRuntime(model, project, store=store, interactive=False, read_only=False)
+
+        async def scenario() -> SaveRecord:
+            await runtime.run(LARGE_TEXT)
+            return await runtime.save()
+
+        try:
+            record = asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+    return store.session_dir(record.session_id), record.session_id
+
+
+def restore_large_text(root: Path, home: Path, session_id: str) -> None:
+    project = root / "large-restore-project"
+    project.mkdir(parents=True, exist_ok=True)
+    store = SessionStore(home)
+    with restore_fake_engine(restore_script("follow-up answer"), ctx=200_000) as engine:
+        model = DS4Model(engine.session(), sampling=SamplingPolicy(seed=1))
+        runtime = AgentRuntime(model, project, store=store, interactive=False, read_only=False)
+        try:
+            asyncio.run(runtime.switch(session_id))
+            assert any(
+                isinstance(part, UserPromptPart) and part.content == LARGE_TEXT
+                for message in runtime.messages
+                for part in message.parts
+            )
+        finally:
+            asyncio.run(runtime.close())
+
+
+def test_validate_save_reads_large_text_from_the_shared_media_store(tmp_path: Path) -> None:
+    save, session_id = save_large_text(tmp_path)
+
+    evidence = validate_save(save)
+
+    assert evidence.record.session_id == session_id
+    assert list((tmp_path / "home" / "media").glob("*.bin"))
+
+
+def test_stripped_copy_keeps_large_text_from_the_shared_media_store_restorable(tmp_path: Path) -> None:
+    save, session_id = save_large_text(tmp_path)
+    home = tmp_path / "stripped-home"
+
+    stripped = make_stripped_copy(save, home)
+
+    assert SessionStore().read_kv_header(stripped / "session.kv") == 0
+    assert list((home / "media").glob("*.bin"))
+    restore_large_text(tmp_path, home, session_id)
+
+
+def test_validate_and_stripped_copy_keep_legacy_session_media_working(tmp_path: Path) -> None:
+    save, session_id = save_large_text(tmp_path)
+    (tmp_path / "home" / "media").rename(save / "steps" / "media")
+
+    evidence = validate_save(save)
+    home = tmp_path / "stripped-home"
+    make_stripped_copy(save, home)
+
+    assert evidence.record.session_id == session_id
+    restore_large_text(tmp_path, home, session_id)
 
 
 def test_restore_uses_same_history_and_c_rebuild_references(tmp_path: Path) -> None:

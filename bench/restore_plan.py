@@ -174,9 +174,11 @@ def validate_save(save_dir: str | Path) -> SaveEvidence:
         events_path = _events(save_dir / "events.jsonl")
         steps_root = save_dir / "steps"
         _require(condition=steps_root.is_dir(), message=f"missing step store: {steps_root}")
-        from pydantic_ai_harness.step_persistence import FileStepStore
+        from pydantic_ai_harness.media import FileMediaStore
 
-        snapshots = FileStepStore(steps_root)
+        from ds4py.runtime_persistence import DS4FileStepStore
+
+        snapshots = DS4FileStepStore(steps_root, media_store=FileMediaStore(save_dir.parent.parent / "media"))
         snapshot = asyncio.run(
             snapshots.latest_snapshot(
                 run_id=record.run_id,
@@ -213,6 +215,9 @@ def make_stripped_copy(save_dir: str | Path, home: str | Path) -> Path:
         raise RestoreError(f"stripped destination already exists: {destination}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(save_dir, destination)
+    source_media = save_dir.parent.parent / "media"
+    if source_media.is_dir():
+        shutil.copytree(source_media, Path(home) / "media", dirs_exist_ok=True)
     SessionStore().write_kv_atomic(destination / "session.kv", b"")
     return destination
 
