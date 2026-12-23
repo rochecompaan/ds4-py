@@ -1,5 +1,7 @@
 """Compile isolated signature checks and measure public C struct layouts."""
 
+from __future__ import annotations
+
 import hashlib
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -10,11 +12,13 @@ from ds4py._native.structs import (
     ABI_PROFILE_V1,
     ABI_PROFILE_V2,
     PROFILE_STRUCTS,
+    TP_STRUCTS,
     StructLayout,
     struct_layout,
 )
 
 if TYPE_CHECKING:
+    import ctypes
     from collections.abc import Sequence
     from pathlib import Path
 
@@ -22,7 +26,7 @@ if TYPE_CHECKING:
 from ds4py._native.typemap import parse_prototype, probe_declaration
 from ds4py.errors import AbiMismatch
 
-from .pins import HEADER_FILES, KNOWN_HEADERS
+from .pins import HEADER_FILES, KNOWN_HEADERS, KNOWN_TP_HEADERS, TP_HEADER_FILES
 
 
 @dataclass(frozen=True)
@@ -39,19 +43,35 @@ def headers_known(hashes: dict[str, str]) -> bool:
     return hashes in KNOWN_HEADERS
 
 
-def probe_signatures(
+def tp_header_hashes(include_dir: Path) -> dict[str, str]:
+    """Hash the optional TP header(s) that exist in a source tree."""
+    return {
+        name: hashlib.sha256((include_dir / name).read_bytes()).hexdigest()
+        for name in TP_HEADER_FILES
+        if (include_dir / name).is_file()
+    }
+
+
+def tp_headers_known(hashes: dict[str, str]) -> bool:
+    """True when every present TP header is a known pin, including none."""
+    return not hashes or hashes in KNOWN_TP_HEADERS
+
+
+def _probe_signatures(
     include_dir: Path,
-    bindings: Sequence[Binding],
     cc: str,
     workdir: Path,
+    headers: tuple[str, ...],
+    bindings: Sequence[Binding],
 ) -> dict[str, ProbeResult]:
-    """Compile each declaration independently, retaining compiler diagnostics."""
+    """Compile each declaration against the given headers, retaining diagnostics."""
     workdir.mkdir(parents=True, exist_ok=True)
+    includes = "".join(f'#include "{header}"\n' for header in headers)
 
     def compile_binding(binding: Binding) -> tuple[str, ProbeResult]:
         source = workdir / f"{binding.name}.c"
         declaration = probe_declaration(parse_prototype(binding.prototype))
-        source.write_text(f'#include "ds4.h"\n#include "ds4_kvstore.h"\n{declaration} = {binding.name};\n')
+        source.write_text(f"{includes}{declaration} = {binding.name};\n")
         result = subprocess.run(
             [
                 cc,
@@ -74,19 +94,38 @@ def probe_signatures(
         return dict(executor.map(compile_binding, bindings))
 
 
-def probe_layouts(
-    include_dir: Path, cc: str, workdir: Path, *, profile: str = ABI_PROFILE_V2
+def probe_signatures(
+    include_dir: Path,
+    bindings: Sequence[Binding],
+    cc: str,
+    workdir: Path,
+) -> dict[str, ProbeResult]:
+    """Compile each core declaration against ds4.h and ds4_kvstore.h."""
+    return _probe_signatures(include_dir, cc, workdir, ("ds4.h", "ds4_kvstore.h"), bindings)
+
+
+def probe_tp_signatures(
+    include_dir: Path,
+    bindings: Sequence[Binding],
+    cc: str,
+    workdir: Path,
+) -> dict[str, ProbeResult]:
+    """Compile each TP declaration against ds4_tp.h, which includes ds4.h."""
+    return _probe_signatures(include_dir, cc, workdir, ("ds4_tp.h",), bindings)
+
+
+def _probe_struct_layouts(
+    include_dir: Path,
+    cc: str,
+    workdir: Path,
+    headers: tuple[str, ...],
+    structs: dict[str, type[ctypes.Structure]],
 ) -> dict[str, StructLayout]:
-    """Build and run a program reporting one profile's sizeof/offsetof values."""
+    """Build and run a program reporting the sizeof/offsetof of each struct."""
     workdir.mkdir(parents=True, exist_ok=True)
-    lines = [
-        '#include "ds4.h"',
-        '#include "ds4_kvstore.h"',
-        "#include <stddef.h>",
-        "#include <stdio.h>",
-        "int main(void) {",
-    ]
-    for name, cls in PROFILE_STRUCTS[profile].items():
+    lines = [f'#include "{header}"' for header in headers]
+    lines += ["#include <stddef.h>", "#include <stdio.h>", "int main(void) {"]
+    for name, cls in structs.items():
         lines.append(f'printf("{name} size %zu\\n", sizeof({name}));')
         for field in struct_layout(cls).fields:
             lines.append(f'printf("{name} field {field} %zu\\n", offsetof({name}, {field}));')
@@ -106,7 +145,7 @@ def probe_layouts(
         text=True,
         check=True,
     )
-    layouts = {}
+    layouts: dict[str, StructLayout] = {}
     for line in result.stdout.splitlines():
         name, kind, *values = line.split()
         if kind == "size":
@@ -115,6 +154,20 @@ def probe_layouts(
             field, offset = values
             layouts[name].fields[field] = int(offset)
     return layouts
+
+
+def probe_layouts(
+    include_dir: Path, cc: str, workdir: Path, *, profile: str = ABI_PROFILE_V2
+) -> dict[str, StructLayout]:
+    """Measure one profile's global v1/v2 struct layouts."""
+    return _probe_struct_layouts(include_dir, cc, workdir, ("ds4.h", "ds4_kvstore.h"), PROFILE_STRUCTS[profile])
+
+
+def probe_tp_layout(include_dir: Path, cc: str, workdir: Path) -> StructLayout | None:
+    """Measure ds4_tp_identity when ds4_tp.h exists; None otherwise."""
+    if not (include_dir / "ds4_tp.h").is_file():
+        return None
+    return _probe_struct_layouts(include_dir, cc, workdir, ("ds4_tp.h",), TP_STRUCTS)["ds4_tp_identity"]
 
 
 def probe_abi(include_dir: Path, cc: str, workdir: Path) -> tuple[str, dict[str, StructLayout]]:

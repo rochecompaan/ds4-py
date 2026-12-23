@@ -266,6 +266,7 @@ class FakeEngine(_Handle):
             has_qwen4_sampling_defaults=has_defaults,
         )
         self._sessions: set[FakeSession] = set()
+        self.tp_bound = False
 
     def info(self) -> EngineInfo:
         self._check()
@@ -353,6 +354,11 @@ class FakeEngine(_Handle):
     def has_vision_encoder(self) -> bool:
         self._check()
         return self._info.has_vision and not any(name in self._native.absent for name in vision.REQUIRED_VISION_SYMBOLS)
+
+    def bind_tp_transport(self) -> None:
+        """Fake engines do not create a real transport; record the call."""
+        self._check()
+        self.tp_bound = True
 
     def eos(self) -> int:
         self._check()

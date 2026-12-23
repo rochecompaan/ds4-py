@@ -25,6 +25,7 @@ from ds4py._native.protocol import (
     EngineInfo,
     Native,
     ThinkMode,
+    TpConfig,
 )
 from ds4py.errors import CheckpointError, EngineError, VisionUnsupported
 from ds4py.store import SessionStore
@@ -91,6 +92,7 @@ def open(  # noqa: PLR0913 - Engine construction mirrors the public CLI options.
     ssd_cache_bytes: int = 0,
     ssd_full_layers: int | None = None,
     ssd_preload_experts: int = 0,
+    tp: TpConfig | None = None,
     lib: str | Path | None = None,
     native: Native | None = None,
     cancel: threading.Event | None = None,
@@ -110,6 +112,9 @@ def open(  # noqa: PLR0913 - Engine construction mirrors the public CLI options.
     GPU setup failures, also terminate Python. M1 does not guarantee process
     survival or universal exception safety for native failures.
     """
+    from ds4py._native.tp import reject_worker_role  # noqa: PLC0415 - Keep native TP import out of the facade path.
+
+    reject_worker_role(tp)
     native = native or LibNative(load_library(lib))
     if backend is not None and backend != native.backend:
         raise EngineError(
@@ -131,6 +136,7 @@ def open(  # noqa: PLR0913 - Engine construction mirrors the public CLI options.
         ssd_cache_bytes=ssd_cache_bytes,
         ssd_full_layers=ssd_full_layers,
         ssd_preload_experts=ssd_preload_experts,
+        tp=tp,
     )
     worker = EngineWorker(native, config, cancel=cancel)
     try:

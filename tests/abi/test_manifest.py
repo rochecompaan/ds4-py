@@ -144,7 +144,7 @@ def test_unprobed_extension_binding_is_refused(
     make_manifest: Any, tmp_path: Path, upstream_headers: Any, ext_site: Any
 ) -> None:
     lib, m = make_manifest(tmp_path, upstream_headers)  # probed before the extension was installed
-    with pytest.raises(AbiMismatch, match="ds4_engine_layer_count"):
+    with pytest.raises(AbiMismatch, match="ds4_engine_layer_compress_ratio"):
         manifest.validate(
             m,
             lib_sha256=manifest.file_sha256(lib),

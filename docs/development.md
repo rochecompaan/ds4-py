@@ -710,3 +710,75 @@ This warning does not invalidate replay when capture completes and `pytest` repo
 See [`tests/live/REPLAY.md`](../tests/live/REPLAY.md) for trace semantics and bake-off captures.
 When you report a result, include the backend, operating system, GPU or chip, and test output.
 If a command fails, include its complete output rather than only the final error line.
+
+## Tensor parallelism
+
+Two identical machines (or two ranks on one host) run the same logical Mistral 5
+model in lockstep, each owning one contiguous half of the routed experts. Rank 0
+(the leader) is the normal frontend session; rank 1 (the worker) mirrors every
+`sync`/`eval` over a TCP control socket, and per-token partials are exchanged at
+the decode gates. Only Mistral 5 (and upstream Metal/CUDA models that expose the
+transport) support this; it is never a CPU, ROCm, SSD-streaming, distributed, or
+embedded-MTP path.
+
+### Commands
+
+Run the worker first (it dials the leader with retry), then the leader.
+
+Each rank holds an instance lock for its engine lifetime (`/tmp/ds4.lock` by
+default). On two separate hosts the default lock file works on each host. On
+one host, give each rank its own `DS4_LOCK_FILE`, as in this `127.0.0.1`
+example:
+
+```bash
+# rank 1: dedicated worker loop (no Python session)
+DS4_LOCK_FILE=/tmp/ds4-tp-worker.lock uv run ds4py tp-worker -m "$MODEL" --metal -c 512 --lib "$LIB" \
+  --tp-leader-host 127.0.0.1 --tp-leader-port 17017
+
+# rank 0: normal raw generation that mirrors to the worker
+DS4_LOCK_FILE=/tmp/ds4-tp-leader.lock uv run ds4py raw 'hello' -m "$MODEL" --metal -c 512 -n 16 --lib "$LIB" \
+  --tp-role leader --tp-listen-port 17017
+```
+
+The stock agent and Pax accept the same `--tp-*` options through `ds4py.open`;
+`python -m ds4py.tp_worker` is the equivalent of the `tp-worker` command.
+
+### Options
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--tp-role` | unset | `leader` or `worker`; required for any tensor parallelism. |
+| `--tp-listen-host` | unset | Leader binds here (unset means `0.0.0.0`). |
+| `--tp-listen-port` | unset | Leader listen port (leader requires a positive value). |
+| `--tp-leader-host` | unset | Worker dials this leader host (worker requires it). |
+| `--tp-leader-port` | unset | Worker dials this leader port (worker requires a positive value). |
+| `--tp-transport` | `tcp` | `tcp`, `rdma`, or `auto`. ds4-py defaults to `tcp`; native upstream defaults to `auto`. |
+| `--tp-rdma-device` | unset | verbs device for RDMA (requires `--tp-transport rdma`/`auto`). |
+| `--tp-rdma-gid-index` | unset | local verbs GID index (requires `--tp-rdma-device`). |
+| `--tp-debug-hash` | `0` | cross-check hidden state every N tokens (0 disables). |
+
+Every explicit TP option is validated by one shared path (`cli_tp.resolve_tp_config`);
+an option passed without `--tp-role` is rejected rather than dropped. A worker
+role is rejected by every normal engine/session path (`ds4py.open`, raw, stock,
+Pax) and only `ds4py tp-worker` may run one. A mismatched leader/worker model,
+quantization, context, or gate schedule fails the transport hello before any
+inference runs.
+
+### Validation and lifecycle caveats
+
+- Backend: Metal or CUDA only. `cpu` and `rocm` are rejected before native open.
+- The leader binds the transport after the model opens and before the session is
+  created, and keeps it for the engine lifetime. Close order is session free →
+  STOP → engine close/unbind → transport free.
+- The dedicated worker runs upstream's blocking `ds4_tp_worker_run`, which reads
+  the control socket and cannot be interrupted by a signal. `ds4py tp-worker`
+  therefore forks that open+loop into a supervised child: the parent handles
+  SIGINT/SIGTERM, terminates and reaps the child, and the leader observes the
+  worker's EOF and runs its own close path.
+- The leader's transport accept has no upstream cancel API. During leader startup
+  only, ds4-py installs a refcounted no-op SIGUSR1 handler and interrupts the
+  worker thread with `pthread_kill` on shutdown so a hung accept fails cleanly
+  instead of leaking the engine, listener, and instance lock. The original
+  disposition is restored afterwards. This mechanism is skipped for a
+  background-thread `ds4py.open`, which still opens but cannot be interrupted by
+  signal; the process-level/CLI path is the supported cancellation surface.

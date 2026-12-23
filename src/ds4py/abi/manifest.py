@@ -16,13 +16,14 @@ if TYPE_CHECKING:
 from ds4py._native.structs import (
     PROFILE_REQUIRED_BINDINGS,
     PROFILE_STRUCTS,
+    TP_STRUCTS,
     StructLayout,
     struct_layout,
 )
 from ds4py._native.typemap import TYPE_MAP_VERSION
 from ds4py.errors import AbiMismatch
 
-from .pins import KNOWN_HEADERS
+from .pins import KNOWN_HEADERS, KNOWN_TP_HEADERS
 
 MANIFEST_NAME = "libds4.abi.json"
 _REBUILD = " Run `ds4py build` to rebuild the library and its manifest. "
@@ -61,6 +62,25 @@ def _validate_live_checks(records: object) -> None:
             raise TypeError(f"manifest live check {name} requires boolean ok and string message")
 
 
+def _require_object_sections(data: dict[str, object], sections: tuple[str, ...]) -> None:
+    for section in sections:
+        if not isinstance(data.get(section, {}), dict):
+            raise TypeError(f"manifest {section} must be an object")
+
+
+def _require_string_map(data: dict[str, object], sections: tuple[str, ...]) -> None:
+    for section in sections:
+        for name, value in cast("dict[str, object]", data.get(section, {})).items():
+            if not isinstance(name, str) or not isinstance(value, str):
+                raise TypeError(f"manifest {section} entries must map strings to strings")
+
+
+def _require_layouts(data: dict[str, object], section: str, label: str) -> None:
+    for name, layout in cast("dict[str, object]", data.get(section, {})).items():
+        if not isinstance(layout, dict) or not isinstance(layout.get("fields"), dict):
+            raise TypeError(f"manifest {label} fields must be an object for {name}")
+
+
 @dataclass
 class Manifest:
     type_map_version: int
@@ -76,6 +96,11 @@ class Manifest:
     layouts: dict[str, StructLayout]
     live_checks: dict[str, dict[str, JsonValue]] = field(default_factory=dict)
     metal_sources: dict[str, str] = field(default_factory=dict)
+    # Tensor-parallel header/layout/bindings, probed only when ds4_tp.h exists.
+    tp_headers: dict[str, str] = field(default_factory=dict)
+    tp_headers_known: bool = False
+    tp_layouts: dict[str, StructLayout] = field(default_factory=dict)
+    tp_bindings: dict[str, BindingRecord] = field(default_factory=dict)
 
     @classmethod
     def read(cls, path: Path) -> Manifest:
@@ -86,21 +111,19 @@ class Manifest:
             raise ValueError("manifest abi_profile is missing; rebuild with `ds4py build`")
         if not isinstance(data["abi_profile"], str) or data["abi_profile"] not in PROFILE_STRUCTS:
             raise ValueError(f"unknown manifest abi_profile {data['abi_profile']!r}")
-        for section in ("headers", "bindings", "layouts", "metal_sources"):
-            if not isinstance(data.get(section, {}), dict):
-                raise TypeError(f"manifest {section} must be an object")
-        for section in ("headers", "metal_sources"):
-            for name, value in data.get(section, {}).items():
-                if not isinstance(name, str) or not isinstance(value, str):
-                    raise TypeError(f"manifest {section} entries must map strings to strings")
+        _require_object_sections(
+            data, ("headers", "bindings", "layouts", "metal_sources", "tp_headers", "tp_layouts", "tp_bindings")
+        )
+        _require_string_map(data, ("headers", "metal_sources", "tp_headers"))
         if data.get("source_commit") is not None and not isinstance(data["source_commit"], str):
             raise TypeError("manifest source_commit must be a string or null")
-        for name, layout in data["layouts"].items():
-            if not isinstance(layout, dict) or not isinstance(layout.get("fields"), dict):
-                raise TypeError(f"manifest layout fields must be an object for {name}")
+        _require_layouts(data, "layouts", "layout")
+        _require_layouts(data, "tp_layouts", "tp layout")
         _validate_live_checks(data.get("live_checks", {}))
         data["bindings"] = {name: BindingRecord(**record) for name, record in data["bindings"].items()}
         data["layouts"] = {name: StructLayout(**layout) for name, layout in data["layouts"].items()}
+        data["tp_bindings"] = {name: BindingRecord(**record) for name, record in data.get("tp_bindings", {}).items()}
+        data["tp_layouts"] = {name: StructLayout(**layout) for name, layout in data.get("tp_layouts", {}).items()}
         return cls(**data)
 
     def write(self, path: Path) -> None:
@@ -174,11 +197,24 @@ def _validate_layout(m: Manifest, name: str, expected: StructLayout) -> None:
             raise AbiMismatch(f"{name}.{field_name}: offset {recorded} differs from {offset}." + _REBUILD)
 
 
+def _validate_tp_layout(m: Manifest, name: str, expected: StructLayout) -> None:
+    actual = m.tp_layouts.get(name)
+    if actual is None:
+        raise AbiMismatch(f"{name}: no tensor-parallel layout recorded." + _REBUILD)
+    if actual.size != expected.size:
+        raise AbiMismatch(f"{name}: size {actual.size} differs from {expected.size}." + _REBUILD)
+    for field_name, offset in expected.fields.items():
+        recorded = actual.fields.get(field_name)
+        if recorded != offset:
+            raise AbiMismatch(f"{name}.{field_name}: offset {recorded} differs from {offset}." + _REBUILD)
+
+
 def validate(
     m: Manifest,
     *,
     lib_sha256: str,
     bindings: Sequence[Binding],
+    tp_bindings: Sequence[Binding] = (),
 ) -> Validation:
     expected_layouts = _expected_layouts(m)
     effective_required = PROFILE_REQUIRED_BINDINGS[m.abi_profile]
@@ -194,9 +230,30 @@ def validate(
         (available if ok else absent).add(binding.name)
     for name, expected in expected_layouts.items():
         _validate_layout(m, name, expected)
+    # Tensor-parallel structs are probed only when ds4_tp.h exists. A present
+    # header must carry a matching ds4_tp_identity layout; a missing header
+    # skips the check entirely (old FORK).
+    if m.tp_headers:
+        for name, expected in {name: struct_layout(cls) for name, cls in TP_STRUCTS.items()}.items():
+            _validate_tp_layout(m, name, expected)
+    for binding in tp_bindings:
+        record = m.tp_bindings.get(binding.name)
+        if record is None or not record.ok:
+            absent.add(binding.name)
+            continue
+        if record.prototype != binding.normalized:
+            raise AbiMismatch(
+                f"{binding.name}: the library was probed with\n  {record.prototype}"
+                f"\nbut ds4py declares\n  {binding.normalized}" + _REBUILD
+            )
+        available.add(binding.name)
     warnings = tuple(
         f"unknown header {name}: {digest[:12]}"
         for name, digest in m.headers.items()
         if not any(known.get(name) == digest for known in KNOWN_HEADERS)
+    ) + tuple(
+        f"unknown tensor-parallel header {name}: {digest[:12]}"
+        for name, digest in m.tp_headers.items()
+        if not any(known.get(name) == digest for known in KNOWN_TP_HEADERS)
     )
     return Validation(frozenset(available), frozenset(absent), warnings)

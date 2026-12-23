@@ -29,6 +29,7 @@ from ds4py._native.protocol import (
     EngineConfig,
     ModelInspection,
     ThinkMode,
+    TpConfig,
     family_of,
 )
 from ds4py._native.structs import ABI_PROFILE_V1, ABI_PROFILE_V2, EngineOptions, LegacyEngineOptions
@@ -316,6 +317,25 @@ def test_modelcheck_plain_round_trips_memory_and_ssd_fields(tmp_path: Path, monk
         ssd_preload_experts=6,
     )
     assert modelcheck._config_from_plain(modelcheck._plain(config)) == config
+
+
+def test_modelcheck_plain_round_trips_tp_config() -> None:
+    from ds4py._native import modelcheck
+    from ds4py._native.tp import tp_config_from_mapping, tp_config_to_mapping
+
+    config = EngineConfig(
+        Path("/m.gguf"),
+        backend="metal",
+        tp=TpConfig(role="leader", listen_host="127.0.0.1", listen_port=7000, transport="rdma", rdma_device="rdma0"),
+    )
+    round_tripped = modelcheck._config_from_plain(modelcheck._plain(config))
+    assert round_tripped.tp == config.tp
+    # The child codec is the single strict boundary, not a divergent copy.
+    payload = json.loads(modelcheck._plain(config))
+    assert payload["tp"] == tp_config_to_mapping(config.tp)
+    assert modelcheck._config_from_plain(modelcheck._plain(config)).tp == tp_config_from_mapping(
+        tp_config_to_mapping(config.tp)
+    )
 
 
 def test_modelcheck_config_from_plain_rejects_non_int_ssd_full_layers() -> None:

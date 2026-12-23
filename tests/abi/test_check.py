@@ -76,6 +76,9 @@ def test_report_known_headers_and_optional_core_binding() -> None:
         "optional: ds4_engine_is_mistral5  present  (core)",
         "optional: ds4_engine_mistral5_model_id  present  (core)",
         "optional: ds4_engine_embd_dim  present  (core)",
+        "optional: ds4_engine_model_bytes  present  (core)",
+        "optional: ds4_engine_layer_count  present  (core)",
+        "optional: ds4_engine_tp_gate_schedule  present  (core)",
         "optional: ds4_session_supports_payload  present  (core)",
         "optional: ds4_engine_vision_encode_file  present  (core)",
         "optional: ds4_engine_vision_encode_memory  present  (core)",
@@ -98,7 +101,7 @@ def test_report_lines_for_unknown_headers_and_optional_bindings() -> None:
             headers_known=False,
             absent={"ds4_engine_sampling_defaults"},
             extensions={
-                "ds4_engine_layer_count": "test_ext",
+                "ds4_engine_layer_compress_ratio": "test_ext",
                 "ds4_engine_sampling_defaults": "test_ext",
             },
         )
@@ -108,8 +111,25 @@ def test_report_lines_for_unknown_headers_and_optional_bindings() -> None:
         in text
     )
     assert "ds4_engine_sampling_defaults  absent  (test_ext)" in text
-    assert "ds4_engine_layer_count  present  (test_ext)" in text
+    assert "ds4_engine_layer_compress_ratio  present  (test_ext)" in text
     assert "restore:  not verified" in text
+
+
+def test_report_unknown_tp_header() -> None:
+    report = report_with()
+    report.manifest = replace(
+        report.manifest,
+        tp_headers={"ds4_tp.h": "0" * 64},
+        tp_headers_known=False,
+    )
+    report.validation = Validation(
+        report.validation.available,
+        report.validation.absent,
+        (*report.validation.warnings, "unknown tensor-parallel header ds4_tp.h: 000000000000"),
+    )
+    text = format_report(report)
+    assert "tp headers:  unknown" in text
+    assert "unknown tensor-parallel header ds4_tp.h" in text
 
 
 def test_report_non_git_tree_and_core_optional() -> None:
@@ -152,7 +172,7 @@ def test_check_fork_build_lists_extension(built_fork: Any) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     assert "headers:  known" in result.stdout
     assert "ds4_engine_sampling_defaults  present  (test_ext)" in result.stdout
-    assert "ds4_engine_layer_count  present  (test_ext)" in result.stdout
+    assert "ds4_engine_layer_compress_ratio  present  (test_ext)" in result.stdout
 
 
 def test_report_shows_the_live_checks() -> None:

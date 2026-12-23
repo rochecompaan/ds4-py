@@ -66,7 +66,7 @@ def test_fork_only_binding_fails_upstream(
     ext = discover_extension_bindings()
     up = probe.probe_signatures(upstream_headers, ext, cc, tmp_path / "u")
     fk = probe.probe_signatures(fork_headers, ext, cc, tmp_path / "f")
-    assert up["ds4_engine_layer_count"].ok and fk["ds4_engine_sampling_defaults"].ok
+    assert up["ds4_engine_layer_compress_ratio"].ok and fk["ds4_engine_sampling_defaults"].ok
     assert not up["ds4_engine_sampling_defaults"].ok
     assert "ds4_engine_sampling_defaults" in up["ds4_engine_sampling_defaults"].message
 

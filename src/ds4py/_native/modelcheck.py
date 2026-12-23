@@ -9,6 +9,7 @@ import traceback
 from collections.abc import Mapping
 from pathlib import Path
 
+from ds4py._native.tp import tp_config_from_mapping, tp_config_to_mapping
 from ds4py.errors import EngineError, EngineLockedError, ModelFileError
 
 from .protocol import EngineConfig, ModelInspection
@@ -52,6 +53,7 @@ def _plain(config: EngineConfig) -> str:
             "ssd_cache_bytes": config.ssd_cache_bytes,
             "ssd_full_layers": config.ssd_full_layers,
             "ssd_preload_experts": config.ssd_preload_experts,
+            "tp": tp_config_to_mapping(config.tp),
         }
     )
 
@@ -109,6 +111,7 @@ def _config_from_plain(raw: str) -> EngineConfig:
         ssd_cache_bytes=_require_int(data, "ssd_cache_bytes"),
         ssd_full_layers=_require_int_or_none(data, "ssd_full_layers"),
         ssd_preload_experts=_require_int(data, "ssd_preload_experts"),
+        tp=tp_config_from_mapping(data.get("tp")),
     )
 
 

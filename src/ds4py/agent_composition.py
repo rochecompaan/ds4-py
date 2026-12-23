@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, Self, runtime_checkable
 
 from ds4py import ThinkMode
-from ds4py._native.protocol import THINK_LEVEL_BASE
+from ds4py._native.protocol import THINK_LEVEL_BASE, TpConfig
 
 type ToolProfile = Literal["auto", "native", "pi"]
 
@@ -76,6 +76,7 @@ class EngineOpenOptions:
     ssd_cache_bytes: int = 0
     ssd_full_layers: int | None = None
     ssd_preload_experts: int = 0
+    tp: TpConfig | None = None
 
 
 @dataclass(frozen=True)
@@ -159,6 +160,7 @@ class DefaultAgentExtension:
                     ssd_cache_bytes=options.ssd_cache_bytes,
                     ssd_full_layers=options.ssd_full_layers,
                     ssd_preload_experts=options.ssd_preload_experts,
+                    tp=options.tp,
                 )
             )
             sampling = engine.configure_sampling(

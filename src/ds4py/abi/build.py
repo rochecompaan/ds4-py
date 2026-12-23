@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, TextIO
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-from ds4py._native.bindings import Binding, all_bindings
+from ds4py._native.bindings import TP_BINDINGS, Binding, all_bindings
 from ds4py._native.loader import LIB_NAME
 from ds4py._native.typemap import TYPE_MAP_VERSION
 from ds4py.errors import AbiMismatch, BuildError
@@ -176,6 +176,12 @@ def _build_manifest(  # noqa: PLR0913, PLR0917 - Manifest construction mirrors t
     known = probe.headers_known(hashes)
     if not known:
         print("warning: unknown ds4 header hashes", file=log)
+    tp_hashes = probe.tp_header_hashes(src)
+    tp_known = probe.tp_headers_known(tp_hashes)
+    if not tp_known:
+        print("warning: unknown ds4_tp.h header hashes", file=log)
+    tp_layout = probe.probe_tp_layout(src, cc, work / "tp-layout") if tp_hashes else None
+    tp_signatures = probe.probe_tp_signatures(src, TP_BINDINGS, cc, work / "tp-signatures")
     try:
         git = shutil.which("git")
         if git is None:
@@ -198,6 +204,19 @@ def _build_manifest(  # noqa: PLR0913, PLR0917 - Manifest construction mirrors t
         backend=backend,
         headers=hashes,
         headers_known=known,
+        tp_headers=tp_hashes,
+        tp_headers_known=tp_known,
+        tp_layouts={"ds4_tp_identity": tp_layout} if tp_layout is not None else {},
+        tp_bindings={
+            b.name: BindingRecord(
+                b.normalized,
+                required=False,
+                source=b.source,
+                ok=tp_signatures[b.name].ok,
+                message=tp_signatures[b.name].message,
+            )
+            for b in TP_BINDINGS
+        },
         bindings={
             b.name: BindingRecord(
                 b.normalized,

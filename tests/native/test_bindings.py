@@ -9,7 +9,7 @@ from ds4py._native import bindings, typemap
 
 def test_core_bindings_include_the_optional_probes() -> None:
     names = [b.name for b in bindings.CORE_BINDINGS]
-    assert len(names) == len(set(names)) == 74
+    assert len(names) == len(set(names)) == 77
     optional = {
         "ds4_engine_is_mellum",
         "ds4_session_supports_payload",
@@ -17,6 +17,9 @@ def test_core_bindings_include_the_optional_probes() -> None:
         "ds4_engine_is_mistral5",
         "ds4_engine_mistral5_model_id",
         "ds4_engine_embd_dim",
+        "ds4_engine_model_bytes",
+        "ds4_engine_layer_count",
+        "ds4_engine_tp_gate_schedule",
         "ds4_apply_qwen4_sampling_defaults",
         "ds4_session_begin_sampling",
         "ds4_session_note_output",
@@ -36,7 +39,7 @@ def test_core_bindings_include_the_optional_probes() -> None:
     }
     assert all(b.required for b in bindings.CORE_BINDINGS if b.name not in optional)
     probes = [b for b in bindings.CORE_BINDINGS if b.name in optional]
-    assert len(probes) == 22
+    assert len(probes) == 25
     assert all(not probe.required and probe.source == "core" for probe in probes)
     assert {
         "ds4_session_sync",
@@ -86,9 +89,9 @@ def test_no_extensions_installed_by_default() -> None:
 
 def test_extension_discovered_through_entry_point(ext_site: Any) -> None:
     found = {b.name: b for b in bindings.discover_extension_bindings()}
-    assert found["ds4_engine_layer_count"].required
+    assert found["ds4_engine_layer_compress_ratio"].required
     assert not found["ds4_engine_sampling_defaults"].required
-    assert found["ds4_engine_layer_count"].source == "test_ext"
+    assert found["ds4_engine_layer_compress_ratio"].source == "test_ext"
     combined = bindings.all_bindings()
     assert combined[: len(bindings.CORE_BINDINGS)] == bindings.CORE_BINDINGS
     assert [b.name for b in combined][-2:] == list(found)
