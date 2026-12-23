@@ -96,6 +96,12 @@ class Decoder:
                 raise RuntimeError("display marker buffer exceeded its bound")
         return deltas
 
+    def feed_text(self, data: bytes) -> list[TextDelta]:
+        """Return display deltas for bytes known to hold no control marker."""
+        deltas: list[TextDelta] = []
+        self._decode(data, deltas)
+        return deltas
+
     def finish(self) -> list[TextDelta]:
         """Flush ambiguous marker bytes and incomplete UTF-8 deterministically."""
         deltas = []

@@ -11,11 +11,12 @@ from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, Tool
 import ds4py
 from ds4py import ThinkMode
 from ds4py._native.fake import FAKE_EOS, FakeNative
-from ds4py._native.fake_chat import SPECIAL_TOKENS, tokenize_rendered
+from ds4py._native.fake_chat import SPECIAL_TOKENS, special_token_text, tokenize_rendered
 from ds4py._native.protocol import EngineConfig
 from ds4py.binding import MessageBinder
 from ds4py.engine.decode import GenerateJob, generate
 from ds4py.engine.events import Stopped, TextDelta, ToolCalls
+from ds4py.engine.pause import ControlSpan
 from ds4py.engine.prompt import PromptBuilder
 from ds4py.engine.sampling import Rng, SamplingPolicy
 from ds4py.engine.stream import RoundStream
@@ -304,6 +305,43 @@ def test_mistral_thinking_before_call_is_allowed(workers: Any) -> None:
     assert len(event_calls(events)) == 1
 
 
+def plain_tokens(text: str) -> list[int]:
+    """Spell text with ordinary byte tokens, never a dedicated control token."""
+    return [byte + 1 for byte in text.encode()]
+
+
+def display(events: Any, *, thinking: bool) -> Any:
+    return "".join(event.text for event in events if isinstance(event, TextDelta) and event.thinking is thinking)
+
+
+def test_mistral_quoted_markers_in_answer_are_text(workers: Any) -> None:
+    text = "Use `[TOOL_CALLS]name[ARGS]{}`, `[THINK]` or `[/THINK]`."
+    native = FakeNative(info=mistral_info(), script=scripted(plain_tokens(text)))
+    events, _, stream, _ = run_native(workers, native)
+    assert events[-1] == Stopped("stop_token")
+    assert event_calls(events) == []
+    assert display(events, thinking=False) == text
+    assert not stream.snapshot.in_think
+
+
+def test_mistral_quoted_markers_in_thinking_do_not_block_a_real_call(workers: Any) -> None:
+    quoted = "write [TOOL_CALLS]x[ARGS]{} and [/THINK] verbatim"
+    script = scripted(
+        tokenize_rendered("[THINK]") + plain_tokens(quoted) + tokenize_rendered("[/THINK]" + MISTRAL_CALL)
+    )
+    events, _, _, _ = run_native(workers, FakeNative(info=mistral_info(), script=script), think=ThinkMode.HIGH)
+    assert events[-1] == Stopped("tool_call_complete")
+    assert [call.name for call in event_calls(events)[0].calls] == ["read"]
+    assert display(events, thinking=True) == quoted
+
+
+def test_mistral_quoted_marker_text_still_matches_stop_sequences() -> None:
+    stream = RoundStream(mistral_info(), ThinkMode.NONE, control=ControlSpan((b"[ARGS]",)))
+    for token in plain_tokens("see [ARGS]"):
+        stream.observe(token, token_bytes(token), lambda event: None)
+    assert stream.stop_sequence == b"[ARGS]"
+
+
 def test_mistral_tool_calls_inside_thinking_are_an_error(workers: Any) -> None:
     events, _, _, _ = run_native(workers, native_for("[THINK]" + MISTRAL_CALL), think=ThinkMode.HIGH)
     assert events[-1] == Stopped("parser_error")
@@ -315,6 +353,11 @@ def test_mistral_malformed_second_call_clears_group(workers: Any) -> None:
     events, _, _, _ = run_native(workers, native_for(text))
     assert events[-1] == Stopped("parser_error")
     assert event_calls(events) == []
+
+
+def token_bytes(token: int) -> bytes:
+    special = special_token_text(token)
+    return special if special is not None else bytes([token - 1])
 
 
 class _ThinkControlEngine:
@@ -337,7 +380,7 @@ class _ThinkControlEngine:
             return b"[/THINK]"
         if token == 0:
             return b"</s>"
-        return bytes([token - 1])
+        return token_bytes(token)
 
 
 class _ThinkControlSession:
@@ -365,7 +408,7 @@ class _ThinkControlSession:
 
 
 def test_non_eos_think_control_stop_does_not_commit_mistral_calls() -> None:
-    call_ids = [byte + 1 for byte in MISTRAL_CALL.encode()]
+    call_ids = tokenize_rendered(MISTRAL_CALL)
     transcript = Transcript()
     stream = RoundStream(_ThinkControlEngine().info(), ThinkMode.NONE)
     reason = generate(
@@ -389,8 +432,7 @@ def test_non_eos_think_control_stop_does_not_commit_mistral_calls() -> None:
 
 
 def test_mistral_cancellation_mid_stanza_discards_the_partial_call() -> None:
-    partial = b'[TOOL_CALLS]read[ARGS]{"path":"README'
-    ids = [byte + 1 for byte in partial]
+    ids = tokenize_rendered('[TOOL_CALLS]read[ARGS]{"path":"README')
     transcript = Transcript()
     stream = RoundStream(_ThinkControlEngine().info(), ThinkMode.NONE)
     remaining = iter([False] * len(ids) + [True])
@@ -412,12 +454,13 @@ def test_mistral_cancellation_mid_stanza_discards_the_partial_call() -> None:
     )
     assert reason == "interrupted"
     assert not stream.finalized
+    assert stream.snapshot.state == "STRUCTURAL"
     assert event_calls(events) == []
 
 
-def _observe_bytes(stream: Any, data: bytes, events: list[Any]) -> None:
-    for byte in data:
-        stream.observe(byte, bytes([byte]), events.append)
+def _observe_tokens(stream: Any, tokens: list[int], events: list[Any]) -> None:
+    for token in tokens:
+        stream.observe(token, token_bytes(token), events.append)
 
 
 def _finish_stream(stream: Any, events: list[Any]) -> None:
@@ -426,19 +469,20 @@ def _finish_stream(stream: Any, events: list[Any]) -> None:
 
 
 def test_mistral_round_stream_fork_matches_uninterrupted_reference() -> None:
-    data = ("before " + MISTRAL_CALL).encode()
+    data = tokenize_rendered("before " + MISTRAL_CALL)
     reference = RoundStream(mistral_info(), ThinkMode.NONE)
     reference_events: list[Any] = []
-    _observe_bytes(reference, data, reference_events)
+    _observe_tokens(reference, data, reference_events)
     _finish_stream(reference, reference_events)
+    assert reference.snapshot.state == "DONE"
 
     stream = RoundStream(mistral_info(), ThinkMode.NONE)
     events: list[Any] = []
-    _observe_bytes(stream, data[:16], events)
+    _observe_tokens(stream, data[:16], events)
     captured = stream.capture()
     fork = stream.fork()
     fork_events = list(events)
-    _observe_bytes(fork, data[16:], fork_events)
+    _observe_tokens(fork, data[16:], fork_events)
     _finish_stream(fork, fork_events)
 
     assert fork.snapshot == reference.snapshot
@@ -448,7 +492,7 @@ def test_mistral_round_stream_fork_matches_uninterrupted_reference() -> None:
     # Replay: restoring the captured prefix must match the uninterrupted run.
     stream.restore(captured)
     replay_events = list(events)
-    _observe_bytes(stream, data[16:], replay_events)
+    _observe_tokens(stream, data[16:], replay_events)
     _finish_stream(stream, replay_events)
     assert stream.snapshot == reference.snapshot
     assert stream.sampled_tokens == reference.sampled_tokens
