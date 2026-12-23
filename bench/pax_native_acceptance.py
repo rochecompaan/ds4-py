@@ -50,8 +50,9 @@ async def save_and_check(runtime: AgentRuntime, label: str) -> None:
 async def compaction_cancel(runtime: AgentRuntime) -> None:
     session_id = await runtime.new()
     print("session", session_id, flush=True)
+    # The dropped turns must outweigh the generated summary, whatever its length.
     for marker in ("SEED_ONE_OK", "SEED_TWO_OK", "SEED_THREE_OK"):
-        seeded = await runtime.run(f"Reply with only {marker}.")
+        seeded = await runtime.run("word " * 1200 + f"\nReply with only {marker}.")
         require_marker(seeded.output, marker)
 
     before = await runtime.run("Reply with only BEFORE_COMPACTION_OK.")
