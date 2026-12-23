@@ -165,13 +165,13 @@ Run Step 1 tests. Expected: PASS.
 
 - [ ] **Step 3: Write failing step-selection and budget tests**
 
-Test default/off and `mtp_draft_tokens <= 1` retain `PlainStep`; supported MTP with `has_speculative=true` selects `SpeculativeStep`; a library without the symbol never selects it; logits hooks force `PlainStep`; Qwen4-off never calls speculative eval. Add `test_speculative_step_honors_remaining_budget` and `DecodeContext.remaining` read-only coverage.
+Test default/off and `mtp_draft_tokens <= 1` retain `PlainStep`; supported MTP with `has_speculative=true` selects `SpeculativeStep`; a library without the symbol never selects it; opaque logits hooks force one-token decoding; cooperative hooks permit native blocks only outside their selected regions; Qwen4-off never calls speculative eval. Add `test_speculative_step_honors_remaining_budget` and `DecodeContext.remaining` read-only coverage.
 
 Run `tests/engine/test_multi_token_step.py` and focused selection tests. Expected: FAIL because production selection/remaining API is absent.
 
 - [ ] **Step 4: Implement minimal block loop and selection**
 
-Add `SpeculativeStep.hooks_every_sample=False`, cancellation before blocks, stop-first handling, and remaining-budget reads before accepting the first token. Native owns evaluation of the entire returned block: do not call ordinary `eval` for returned tokens. Use staging around returned blocks, publish only retained prefixes, and note only retained output. Select only with `mtp_draft_tokens > 1 && has_speculative` and no hook fallback after block start.
+Add `SpeculativeStep.hooks_every_sample=False`, cancellation before blocks, stop-first handling, and remaining-budget reads before accepting the first token. Native owns evaluation of the entire returned block: do not call ordinary `eval` for returned tokens. Use staging around returned blocks, publish only retained prefixes, and note only retained output. Select only with `mtp_draft_tokens > 1 && has_speculative`. Cooperative region transitions after a native block rewind and re-sync the retained prefix before resuming one-token hook invocation.
 
 Run Step 3 tests. Expected: PASS.
 
