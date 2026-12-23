@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
+from pydantic_ai_harness.media import FileMediaStore
 from pydantic_ai_harness.step_persistence import FileStepStore
 
 from ds4py.agent_cli import open_runtime, parser
@@ -37,7 +38,7 @@ def require_marker(output: object, marker: str) -> None:
 async def save_and_check(runtime: AgentRuntime, label: str) -> None:
     session_dir = runtime.store.session_dir(runtime.session_id)
     record = await runtime.save()
-    snapshots = FileStepStore(session_dir / "steps")
+    snapshots = FileStepStore(session_dir / "steps", media_store=FileMediaStore(runtime.store.root / "media"))
     snapshot = await snapshots.latest_snapshot(run_id=record.run_id)
     if snapshot is None:
         raise AssertionError("native save snapshot is missing")

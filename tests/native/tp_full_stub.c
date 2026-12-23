@@ -467,11 +467,18 @@ void ds4_tp_free(ds4_tp *tp) {
     (void)tp;
     if (tp_peer_fd >= 0) { close(tp_peer_fd); tp_peer_fd = -1; }
 }
+/* macOS gives a forked child no Metal compiler service, so real engines cannot
+ * open there. Reject a worker that runs in a forked copy of this library. */
+static int forked_copy = 0;
+static void mark_forked_copy(void) { forked_copy = 1; }
+__attribute__((constructor)) static void watch_fork(void) { (void)pthread_atfork(NULL, NULL, mark_forked_copy); }
+
 static int tp_worker_started = 0;
 int tp_stub_worker_started(void) { return tp_worker_started; }
 int tp_stub_mirror_failed(void) { return tp_mirror_failed; }
 int ds4_tp_worker_run(ds4_engine *engine, const ds4_tp_options *opt) {
     (void)engine;
+    if (forked_copy) { fprintf(stderr, "worker runs in a forked process\n"); return 1; }
     tp_worker_started = 1;
     if (getenv("DS4_TP_STUB_PORT")) {
         /* Connected pair: read mirrored commands; EOF means the leader died. */

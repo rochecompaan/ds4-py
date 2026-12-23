@@ -130,6 +130,33 @@ def test_text_only_save_still_uses_kv(tmp_path: Path) -> None:
         asyncio.run(instance.close())
 
 
+def test_large_text_saved_in_the_session_media_directory_still_restores(tmp_path: Path) -> None:
+    """Sessions saved before the shared media store keep blobs under ``steps/media``."""
+    instance = runtime(tmp_path)
+
+    async def scenario() -> None:
+        message = ModelRequest([UserPromptPart("word " * 14_000)])
+        instance.model.binder.prepare([message])
+        instance._messages = [message]
+        saved = await instance.save()
+        shared = instance.store.root / "media"
+        legacy = instance.store.session_dir(saved.session_id) / "steps" / "media"
+        assert list(shared.glob("*.bin"))
+        shared.rename(legacy)
+
+        await instance.new()
+        await instance.switch(saved.session_id)
+        assert instance.messages == [message]
+        # A new save publishes the text to the shared store again.
+        await instance.save()
+        assert list(shared.glob("*.bin"))
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        asyncio.run(instance.close())
+
+
 def test_fork_keeps_image_state_without_second_store(tmp_path: Path) -> None:
     instance = runtime(tmp_path)
 
