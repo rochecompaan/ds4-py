@@ -148,11 +148,22 @@ class RoundStream:
                 del self._control_pending[:1]
         self.snapshot = self.parser._snapshot()
 
+    def _observe_text(self, data: bytes) -> None:
+        """Observe one ordinary token of a family whose markers are control tokens."""
+        self.parser.feed_text(data)
+        if not self.parser.in_think:
+            self._match_control(data)
+        self.snapshot = self.parser._snapshot()
+
     def observe(self, token: int, data: bytes, emit: Callable[[Event], None]) -> None:
         self.sampled_tokens.append(token)
         was_thinking = self.snapshot.in_think
-        self._observe_control(data)
-        deltas = self.decoder.feed(data)
+        if self.markers.control and data not in self.markers.control:
+            self._observe_text(data)
+            deltas = self.decoder.feed_text(data)
+        else:
+            self._observe_control(data)
+            deltas = self.decoder.feed(data)
         if self.snapshot.in_think:
             self.think_tokens = self.think_tokens + 1 if was_thinking else 1
         else:

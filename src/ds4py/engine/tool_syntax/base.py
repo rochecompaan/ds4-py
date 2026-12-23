@@ -199,6 +199,16 @@ class ToolParser:
             self._feed_byte(byte)
         return self._snapshot()
 
+    def feed_text(self, data: bytes) -> None:
+        """Consume bytes known to hold no control marker: payload in a call, else prose."""
+        if self._active:
+            self.feed(data)
+            return
+        for byte in bytes(data):
+            if self.state in ("DONE", "ERROR"):
+                break
+            self._note_ordinary_byte(byte)
+
     def _feed_byte(self, byte: int) -> None:
         """Apply one byte without copying the parser's accumulated state."""
         if self._active:
