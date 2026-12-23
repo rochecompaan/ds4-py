@@ -11,7 +11,7 @@ class Pin:
 
 UPSTREAM = Pin(
     "https://github.com/antirez/ds4.git",
-    "f9d70f7b2b962523c4d93624d1ff1651153031df",
+    "dd23541a2df726dae82fbba1cbb4fb233a6e5f02",
 )
 FORK = Pin(
     "https://github.com/pauleveritt/ds4.git",
@@ -19,6 +19,10 @@ FORK = Pin(
 )
 HEADER_FILES = ("ds4.h", "ds4_kvstore.h")
 KNOWN_HEADERS: tuple[dict[str, str], ...] = (
+    {
+        "ds4.h": "e66a7474c1590c0ddef043616a1629c9fd3de2b9e9bacd7fe67a0775d95da0e1",
+        "ds4_kvstore.h": "e6d0e2836385285718436d89292d1052099b7cc9a2c8a1c79d3d59e214d81c3b",
+    },
     {
         "ds4.h": "effb97b68c03041e5f596343e33f4ec6cf6c77179dff25bab31d3d055cf30908",
         "ds4_kvstore.h": "e6d0e2836385285718436d89292d1052099b7cc9a2c8a1c79d3d59e214d81c3b",

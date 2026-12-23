@@ -18,6 +18,7 @@ from ds4py.errors import EmptyPromptError, EngineError, MissingBinding
 from . import fake_chat, structs
 from .bindings import all_bindings
 from .protocol import (
+    MISTRAL5_MINI_MODEL_ID,
     CancelFn,
     EngineConfig,
     EngineInfo,
@@ -103,21 +104,6 @@ class FakeClock:
 _DEFAULT_REPLY = reply(b"ok")
 
 
-def _apply_qwen4_sampling_defaults(_engine: int, mode: int, options: Any) -> None:
-    # FakeEngine passes the structure directly; NativeEngine supplies byref at C.
-    thinking = mode != ThinkMode.NONE
-    if not options.temperature_set:
-        options.temperature = 1.0 if thinking else 0.7
-    if not options.top_p_set:
-        options.top_p = 0.95 if thinking else 0.8
-    if not options.top_k_set:
-        options.top_k = 20
-    if not options.min_p_set:
-        options.min_p = 0.0
-    if not options.presence_penalty_set:
-        options.presence_penalty = 0.0 if thinking else 1.5
-
-
 class FakeNative:
     backend = "cpu"
 
@@ -142,7 +128,7 @@ class FakeNative:
         self.clock = clock if clock is not None else FakeClock()
         self.chunk_seconds = chunk_seconds
         self.bindings, self.absent = dict(bindings), set(absent)
-        self.bindings.setdefault("ds4_apply_qwen4_sampling_defaults", _apply_qwen4_sampling_defaults)
+        self.bindings.setdefault("ds4_apply_qwen4_sampling_defaults", self._apply_sampling_defaults)
         self.restore_enabled = restore_enabled
         self.library_identity = (
             library_identity
@@ -169,6 +155,24 @@ class FakeNative:
             )
         )
 
+    def _apply_sampling_defaults(self, _engine: int, mode: int, options: Any) -> None:
+        """Mirror the shared Qwen4/Mistral native sampling-helper behavior."""
+        if self._info.is_mistral5:
+            if not options.min_p_set:
+                options.min_p = 0.005 if self._info.model_id == MISTRAL5_MINI_MODEL_ID else 0.05
+            return
+        thinking = mode != ThinkMode.NONE
+        if not options.temperature_set:
+            options.temperature = 1.0 if thinking else 0.7
+        if not options.top_p_set:
+            options.top_p = 0.95 if thinking else 0.8
+        if not options.top_k_set:
+            options.top_k = 20
+        if not options.min_p_set:
+            options.min_p = 0.0
+        if not options.presence_penalty_set:
+            options.presence_penalty = 0.0 if thinking else 1.5
+
     def open_engine(self, config: EngineConfig) -> FakeEngine:
         return FakeEngine(self, config)
 
@@ -190,6 +194,10 @@ class FakeNative:
         return 1000 + level if level <= 100 else None
 
     def think_mode_for_context(self, mode: int, ctx: int) -> int:
+        # ds4_think_mode_for_context exempts Mistral from the MAX->HIGH
+        # downgrade at small context; other families keep the existing policy.
+        if self._info.is_mistral5:
+            return mode
         return ThinkMode.HIGH if mode == ThinkMode.MAX and ctx < 393216 else mode
 
 
@@ -213,9 +221,11 @@ class FakeEngine(_Handle):
         super().__init__()
         config = config or EngineConfig(Path("f"))
         self._native = native
+        has_defaults = "ds4_apply_qwen4_sampling_defaults" not in native.absent
         self._info = replace(
             native._info,
-            has_qwen4_sampling_defaults="ds4_apply_qwen4_sampling_defaults" not in native.absent,
+            has_native_sampling_defaults=has_defaults,
+            has_qwen4_sampling_defaults=has_defaults,
         )
         self._sessions: set[FakeSession] = set()
 
@@ -229,7 +239,7 @@ class FakeEngine(_Handle):
             return fake_chat.tokenize_rendered(text)
         return [byte + 1 for byte in text.encode()]
 
-    def apply_qwen4_sampling_defaults(self, mode: int, options: SamplingOptionsInput) -> SamplingOptionsInput:
+    def apply_native_sampling_defaults(self, mode: int, options: SamplingOptionsInput) -> SamplingOptionsInput:
         self._check()
         native = structs.SamplingOptions(**asdict(options))
         self._native.bind("ds4_apply_qwen4_sampling_defaults")(self.raw, mode, native)
@@ -241,6 +251,10 @@ class FakeEngine(_Handle):
             top_k=native.top_k,
             presence_penalty=native.presence_penalty,
         )
+
+    def apply_qwen4_sampling_defaults(self, mode: int, options: SamplingOptionsInput) -> SamplingOptionsInput:
+        """Compatibility alias for the shared Qwen4/Mistral sampling helper."""
+        return self.apply_native_sampling_defaults(mode, options)
 
     def token_text(self, token: int) -> bytes:
         self._check()
@@ -279,14 +293,15 @@ class FakeEngine(_Handle):
 
     def is_stop_for_think_mode(self, token: int, mode: int) -> bool:
         self._check()
+        if self.is_stop(token):
+            return True
+        if self._info.is_mistral5:
+            # ds4 excludes Mistral thinking-control tokens from stop scanning.
+            return False
         enabled = mode in (1, 2, 3, 4) or 1001 <= mode <= 1100
-        return self.is_stop(token) or (
-            not enabled
-            and token
-            in (
-                fake_chat.SPECIAL_TOKENS["<think>"],
-                fake_chat.SPECIAL_TOKENS["</think>"],
-            )
+        return not enabled and token in (
+            fake_chat.SPECIAL_TOKENS["<think>"],
+            fake_chat.SPECIAL_TOKENS["</think>"],
         )
 
     def create_session(self, ctx: int) -> FakeSession:

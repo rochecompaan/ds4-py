@@ -24,8 +24,13 @@ $(LIBDS4): $(CORE_OBJS) ds4_kvstore.o
 else ifeq ($(LIBDS4_BACKEND),cuda)
 $(LIBDS4): $(CORE_OBJS) ds4_kvstore.o
 	$(DS4_LINK) $(LIBDS4_SHARED) -o $@ $^ $(DS4_LINK_LIBS)
+else ifeq ($(LIBDS4_BACKEND),rocm)
+CFLAGS += $(ROCM_HOST_CFLAGS) -DDS4_ROCM_BUILD
+ROCM_CORE_OBJS := ds4.o ds4_image.o ds4_distributed.o ds4_tp.o ds4_ssd.o ds4_rocm.o ds4_rocm_compat.o ds4_rocm_unavailable.o ds4_layer_pack.o ds4_engram.o $(ROCM_MMQ_OBJS)
+$(LIBDS4): $(ROCM_CORE_OBJS) ds4_kvstore.o
+	$(HIPCC) $(ROCM_CFLAGS) $(LIBDS4_SHARED) -o $@ $^ $(ROCM_LDLIBS)
 else
-$(error LIBDS4_BACKEND must be cpu, metal or cuda)
+$(error LIBDS4_BACKEND must be cpu, metal, cuda or rocm)
 endif
 
 .PHONY: libds4

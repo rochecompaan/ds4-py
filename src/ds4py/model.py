@@ -46,6 +46,7 @@ from typing_extensions import sentinel
 
 from ds4py.async_session import await_retained, cancel_session_operation, drain_operation
 from ds4py.binding import MessageBinder
+from ds4py.engine.chat_markers import chat_markers
 from ds4py.engine.events import (
     Event,
     Interrupted,
@@ -182,6 +183,7 @@ class DS4Model(Model):
 
     @override
     def _instance_profile_defaults(self, profile: ModelProfile) -> ModelProfile:
+        markers = chat_markers(self.session.engine.info)
         return ModelProfile(
             **{
                 **profile,
@@ -193,7 +195,7 @@ class DS4Model(Model):
                 "supports_json_object_output": False,
                 "default_structured_output_mode": "prompted",
                 "json_schema_transformer": OpenAIJsonSchemaTransformer,
-                "thinking_tags": ("<think>", "</think>"),
+                "thinking_tags": (markers.think_open.decode(), markers.think_close.decode()),
             }
         )
 

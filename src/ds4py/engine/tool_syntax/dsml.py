@@ -29,7 +29,7 @@ class DsmlParserState:
 class Dsml(ToolParser):
     """Streaming DeepSeek DSML parser; v41 selects the spaced tag spellings."""
 
-    def __init__(self, *, v41: bool = False) -> None:
+    def __init__(self, *, v41: bool = False, think_open: bytes = b"<think>", think_close: bytes = b"</think>") -> None:
         self.v41 = v41
         self._calls_name = " calls" if v41 else "tool_calls"
         self._invoke_name = " invoke" if v41 else "invoke"
@@ -45,7 +45,7 @@ class Dsml(ToolParser):
         self._param_is_string = False
         self._param_value_start = 0
         self._param_scan_pos = 0
-        super().__init__()
+        super().__init__(think_open, think_close)
 
     @override
     def _opening_forms(self) -> tuple[tuple[bytes, bool], ...]:

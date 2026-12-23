@@ -1,5 +1,6 @@
 from typing import Any
 
+from ds4py.engine.chat_markers import chat_markers
 from ds4py.engine.decoder import Decoder
 from ds4py.engine.events import TextDelta
 from ds4py.engine.tool_syntax.glm import Glm
@@ -90,3 +91,27 @@ def test_display_decoding_does_not_mutate_transcript_or_tool_parser() -> None:
     decoder.finish()
     assert transcript.tokens == () and transcript.segments == ()
     assert parser.feed(b"") == before
+
+
+def test_mistral_markers_label_thinking() -> None:
+    decoder = Decoder(think_open=b"[THINK]", think_close=b"[/THINK]")
+    data = b"before[THINK]inside[/THINK]after"
+    expected = [("before", False), ("inside", True), ("after", False)]
+    assert collapse(decoder.feed(data)) == expected
+    for split in range(len(data) + 1):
+        decoder = Decoder(think_open=b"[THINK]", think_close=b"[/THINK]")
+        deltas = decoder.feed(data[:split]) + decoder.feed(data[split:])
+        assert collapse(deltas) == expected, split
+
+
+def test_chat_markers_select_family_delimiters() -> None:
+    from dataclasses import replace
+
+    from ds4py._native.fake import FakeNative
+
+    info = FakeNative()._info
+    assert chat_markers(info).think_open == b"<think>"
+    assert chat_markers(info).think_close == b"</think>"
+    mistral = replace(info, is_mistral5=True)
+    assert chat_markers(mistral).think_open == b"[THINK]"
+    assert chat_markers(mistral).think_close == b"[/THINK]"

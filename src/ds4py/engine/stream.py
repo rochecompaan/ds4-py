@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 
     from .tool_syntax.base import ToolParserState
 
+from .chat_markers import chat_markers
 from .decoder import Decoder, DecoderState
 
 _MAX_CUSTOM_THINK_LEVEL = THINK_LEVEL_BASE + 100
@@ -45,7 +46,9 @@ class RoundStream:
         thinking = int(think_mode) in (1, 2, 3, 4) or THINK_LEVEL_BASE < int(think_mode) <= _MAX_CUSTOM_THINK_LEVEL
         self.parser = make_parser(info)
         self.parser.in_think = thinking
-        self.decoder = Decoder(thinking=thinking)
+        markers = chat_markers(info)
+        self.markers = markers
+        self.decoder = Decoder(thinking=thinking, think_open=markers.think_open, think_close=markers.think_close)
         self.control = control or ControlSpan()
         self.snapshot = self.parser.feed(b"")
         self.sampled_tokens: list[int] = []
@@ -88,6 +91,7 @@ class RoundStream:
         stream.parser = self.parser.fork()
         stream.decoder = self.decoder.fork()
         stream.control = self.control.fork()
+        stream.markers = self.markers
         stream.sampled_tokens = []
         stream._control_pending = bytearray()
         stream.restore(self.capture())
@@ -122,7 +126,7 @@ class RoundStream:
     def _observe_control(self, data: bytes) -> None:
         # Control scans sampled bytes, not display deltas. Only actual think
         # markers outside argument values are withheld from the matcher.
-        markers = (b"<think>", b"</think>")
+        markers = (self.markers.think_open, self.markers.think_close)
         for byte in data:
             literal = self.parser.state == "PARAM_VALUE"
             thinking = self.parser.in_think

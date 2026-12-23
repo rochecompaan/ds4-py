@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from ds4py._native.protocol import SyncStatus, ThinkMode
 from ds4py.errors import EngineError
 
+from .chat_markers import chat_markers
 from .decode import PlainStep, Verdict
 from .events import SummaryToken
 from .native_restore import restore_native_tokens
@@ -94,7 +95,13 @@ class _SummaryDecode:
         self._tokens: list[SummaryToken] = []
         self._text = bytearray()
         self._dsml_ids = engine.tokenize(_DSML_TEXT, rendered=True)
-        markers = _TOOL_MARKERS + (_QWEN_TOOL_MARKERS if engine.info().family == "qwen" else ())
+        think_markers = chat_markers(engine.info())
+        reasoning = (
+            ()
+            if not engine.info().is_mistral5
+            else (think_markers.think_open.decode(), think_markers.think_close.decode())
+        )
+        markers = _TOOL_MARKERS + reasoning + (_QWEN_TOOL_MARKERS if engine.info().family == "qwen" else ())
         self._literal_markers = (_DSML, *(marker.encode() for marker in markers))
         # Mask dedicated tokens and sanitize ordinary spellings of the same set.
         self._masked = {ids[0] for marker in markers if len(ids := engine.tokenize(marker, rendered=True)) == 1}

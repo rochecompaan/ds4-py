@@ -240,7 +240,7 @@ class HermesState:
 class Hermes(ToolParser):
     """Parse one strict JSON object inside each Hermes tool-call stanza."""
 
-    def __init__(self) -> None:
+    def __init__(self, think_open: bytes = b"<think>", think_close: bytes = b"</think>") -> None:
         self._call_start = 0
         self._body_start = 0
         self._scan_pos = 0
@@ -253,7 +253,7 @@ class Hermes(ToolParser):
         self._string_value = False
         self._pending_call: ToolCall | None = None
         self._deferred_error: str | None = None
-        super().__init__()
+        super().__init__(think_open, think_close)
 
     @override
     def _opening_forms(self) -> tuple[tuple[bytes, bool], ...]:
