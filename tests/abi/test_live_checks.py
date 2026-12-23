@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -106,3 +107,22 @@ def test_different_stop_points_report_the_end_reason() -> None:
     assert r["restore"]["message"] == (
         "the runs differ at token 0: end (stop_token) after a restore, 98 after a rebuild"
     )
+
+
+def test_mistral_skips_the_snapshot_restore_check() -> None:
+    info = replace(FakeNative()._info, family="mistral5", is_mistral5=True)
+
+    r = live(info=info)
+
+    assert r["sync_plans"]["ok"]
+    assert r["sync_plans"]["prefilled"] == {"extend": 16, "rebuild": 128}
+    assert r["sync_plans"]["seconds"] == pytest.approx({"extend": 0.04, "rebuild": 0.32})
+    assert r["sync_plans"]["message"] == (
+        "extend of 16 tokens took 0.040 s, rebuild of 128 took 0.320 s; "
+        "restore check skipped: native snapshots are unsupported for Mistral 5"
+    )
+    assert r["restore"] == {
+        "ok": False,
+        "skipped": True,
+        "message": "native snapshots are unsupported for Mistral 5",
+    }

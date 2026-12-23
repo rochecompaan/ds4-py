@@ -122,7 +122,7 @@ class Engine:
         in-memory ``SYSTEM`` checkpoint is skipped for Mistral; the text disk
         cache and old families are unchanged.
         """
-        return not self.info.is_mistral5
+        return self._worker.native_snapshot_supported()
 
     def _chat_begin(self) -> list[int]:
         return self._worker.call(lambda e, s: e.chat_begin()).result()

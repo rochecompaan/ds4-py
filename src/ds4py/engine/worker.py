@@ -320,6 +320,10 @@ class EngineWorker:
         target = tuple(tokens)
         return self.call(lambda e, s: self._plan(s, target, has_vision=has_vision or s.has_vision_state())).result()
 
+    def native_snapshot_supported(self) -> bool:
+        """True when the worker can create an in-memory session snapshot."""
+        return not self.info.is_mistral5
+
     def _poison(self, error: BaseException) -> None:
         self._poisoned_by = error
 

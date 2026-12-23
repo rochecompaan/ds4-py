@@ -195,6 +195,29 @@ def test_report_shows_the_live_checks() -> None:
     assert "sync:" not in format_report(report_with())
 
 
+def test_report_shows_a_skipped_restore_check() -> None:
+    text = format_report(
+        report_with(
+            live_checks={
+                "sync_plans": {
+                    "ok": True,
+                    "message": "extend and rebuild passed; restore check skipped: native snapshots are unsupported for Mistral 5",
+                },
+                "restore": {
+                    "ok": False,
+                    "skipped": True,
+                    "message": "native snapshots are unsupported for Mistral 5",
+                },
+            }
+        )
+    )
+    assert (
+        "sync:     ok (extend and rebuild passed; restore check skipped: native snapshots are unsupported for Mistral 5)"
+        in text
+    )
+    assert "restore:  skipped (native snapshots are unsupported for Mistral 5)" in text
+
+
 def test_live_needs_a_model(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as e:
         cli.main(["check", "--live"])

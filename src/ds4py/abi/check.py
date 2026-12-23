@@ -88,7 +88,8 @@ def format_report(r: CheckReport) -> str:
         lines.append(f"sync:     {'ok' if bool(sync['ok']) else 'failed'} ({sync.get('message', '')})")
     if "restore" in m.live_checks:
         restore = m.live_checks["restore"]
-        lines.append(f"restore:  {'ok' if bool(restore['ok']) else 'disabled'} ({restore.get('message', '')})")
+        status = "skipped" if bool(restore.get("skipped")) else "ok" if bool(restore["ok"]) else "disabled"
+        lines.append(f"restore:  {status} ({restore.get('message', '')})")
     else:
         lines.append("restore:  not verified (run `ds4py check --live --model PATH`)")
     return "\n".join(lines)
@@ -157,6 +158,29 @@ def _compare_runs(
     }
 
 
+def _sync_plan_message(
+    steps: dict[str, tuple[Synced, float]],
+    *,
+    prefix: int,
+    tail: int,
+) -> str | None:
+    message = None
+    for step, (event, _) in steps.items():
+        expected = prefix if step == "rebuild" else tail
+        plan = event.plan
+        if (
+            plan.kind != step
+            or plan.to_prefill != expected
+            or (step == "restore" and plan.checkpoint != LIVE_CHECKPOINT)
+        ):
+            message = f"the {step} sync planned {plan.kind} of {plan.to_prefill} tokens, expected {step} of {expected}"
+        elif event.prefilled != plan.to_prefill:
+            message = f"the {step} sync prefilled {event.prefilled} tokens; its plan prefills {plan.to_prefill}"
+        if message is not None:
+            break
+    return message
+
+
 def run_live_checks(
     worker: EngineWorker,
     *,
@@ -176,9 +200,35 @@ def run_live_checks(
         tokens = worker.call(lambda e, s, text=text: e.tokenize(text)).result()
     tokens = tokens[:prefix]
     _timed_sync(worker, tokens[: prefix - tail], clock)
-    list(worker.submit(CheckpointJob(LIVE_CHECKPOINT)))
+    snapshot_supported = worker.native_snapshot_supported()
+    if snapshot_supported:
+        list(worker.submit(CheckpointJob(LIVE_CHECKPOINT)))
     extend = _timed_sync(worker, tokens, clock)
     worker.call(lambda e, s: s.invalidate()).result()
+    if not snapshot_supported:
+        rebuild = _timed_sync(worker, tokens, clock)
+        steps = {"extend": extend, "rebuild": rebuild}
+        message = _sync_plan_message(steps, prefix=prefix, tail=tail)
+        ok = message is None
+        if ok:
+            message = (
+                f"extend of {tail} tokens took {extend[1]:.3f} s, "
+                f"rebuild of {prefix} took {rebuild[1]:.3f} s; "
+                "restore check skipped: native snapshots are unsupported for Mistral 5"
+            )
+        return {
+            "sync_plans": {
+                "ok": ok,
+                "message": message,
+                "prefilled": {k: v[0].prefilled for k, v in steps.items()},
+                "seconds": {k: v[1] for k, v in steps.items()},
+            },
+            "restore": {
+                "ok": False,
+                "skipped": True,
+                "message": "native snapshots are unsupported for Mistral 5",
+            },
+        }
     restore = _timed_sync(worker, tokens, clock)
     a = _greedy_run(worker, generate)
     list(worker.submit(CheckpointJob(LIVE_CHECKPOINT, drop=True)))
@@ -187,20 +237,7 @@ def run_live_checks(
     b = _greedy_run(worker, generate)
 
     steps = {"extend": extend, "restore": restore, "rebuild": rebuild}
-    message = None
-    for step, (event, _) in steps.items():
-        expected = prefix if step == "rebuild" else tail
-        plan = event.plan
-        if (
-            plan.kind != step
-            or plan.to_prefill != expected
-            or (step == "restore" and plan.checkpoint != LIVE_CHECKPOINT)
-        ):
-            message = f"the {step} sync planned {plan.kind} of {plan.to_prefill} tokens, expected {step} of {expected}"
-        elif event.prefilled != plan.to_prefill:
-            message = f"the {step} sync prefilled {event.prefilled} tokens; its plan prefills {plan.to_prefill}"
-        if message is not None:
-            break
+    message = _sync_plan_message(steps, prefix=prefix, tail=tail)
     ok = message is None
     if ok:
         message = (
