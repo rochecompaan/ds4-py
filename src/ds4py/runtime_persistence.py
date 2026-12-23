@@ -16,7 +16,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
-from pydantic_ai_harness.media import restore_media
+from pydantic_ai_harness.media import FileMediaStore, MediaContext, restore_media
 from pydantic_ai_harness.step_persistence import ContinuableSnapshot, FileStepStore, SnapshotState
 from pydantic_ai_harness.step_persistence._messages import restore_instructions
 
@@ -26,17 +26,39 @@ from ds4py.store import SAVE_FORMAT_VERSION, SAVE_FORMAT_VERSION_V3, SaveRecord,
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+    from pathlib import Path
 
     from pydantic_ai.messages import ModelMessage
+    from pydantic_ai_harness.media import MediaStore
 
     from ds4py.store import SegmentProvenance
 
 
 _LOGGER = logging.getLogger(__name__)
+_EMPTY_CONTEXT = MediaContext()
 
 
 def _optional_string(value: object) -> str | None:
     return value if isinstance(value, str) else None
+
+
+class _FallbackMediaStore(FileMediaStore):
+    """Read a session's own media directory when the configured store lacks a blob.
+
+    Sessions saved before the shared media store kept large text under
+    ``steps/media``. New blobs go only to the configured store.
+    """
+
+    def __init__(self, primary: MediaStore, directory: Path) -> None:
+        super().__init__(directory)
+        self._primary = primary
+
+    @override
+    async def get(self, uri: str, *, context: MediaContext = _EMPTY_CONTEXT) -> bytes:
+        try:
+            return await self._primary.get(uri, context=context)
+        except FileNotFoundError:
+            return await super().get(uri, context=context)
 
 
 class DS4FileStepStore(FileStepStore):
@@ -56,7 +78,8 @@ class DS4FileStepStore(FileStepStore):
     ) -> ContinuableSnapshot:
         raw_messages = data["messages"]
         if self._media_store is not None:
-            messages_json = await restore_media(messages_json, media_store=self._media_store)
+            media_store = _FallbackMediaStore(self._media_store, self._root / "media")
+            messages_json = await restore_media(messages_json, media_store=media_store)
         messages: list[ModelMessage] = ModelMessagesTypeAdapter.validate_python(messages_json)
         preserve_legacy_retry_metadata(messages, raw_messages)
         timestamp = data.get("timestamp")
