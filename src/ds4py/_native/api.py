@@ -18,9 +18,9 @@ if TYPE_CHECKING:
     from .loader import Library
 
 from ds4py.abi.shaders import metal_source_env
-from ds4py.errors import EmptyPromptError, EngineError, EngineLockedError
+from ds4py.errors import EmptyPromptError, EngineError, EngineLockedError, VisionUnsupported
 
-from . import chat, payload, structs
+from . import chat, payload, structs, vision
 from ._results import bool_result, int_result
 from .modelcheck import inspect_model
 from .protocol import (
@@ -33,6 +33,7 @@ from .protocol import (
     SamplingOptionsInput,
     Snapshot,
     SyncStatus,
+    VisionEmbedding,
     family_of,
 )
 
@@ -389,6 +390,22 @@ class NativeEngine(_Handle):
         finally:
             self._lib.free(ptr)
 
+    def encode_vision(self, data: bytes | Path) -> vision.NativeVisionEmbedding:
+        """Encode PNG/JPEG bytes or a file path into an owning embedding."""
+        self._assert_thread()
+        if not self.raw:
+            raise EngineError("native handle is closed")
+        if isinstance(data, bytes):
+            return vision.encode_memory(self, data)
+        return vision.encode_file(self, os.fsdecode(data))
+
+    def has_vision_encoder(self) -> bool:
+        """True only when every symbol a vision session needs is present."""
+        self._assert_thread()
+        if not self.raw:
+            raise EngineError("native handle is closed")
+        return self._info.has_vision and all(self._lib.has(name) for name in vision.REQUIRED_VISION_SYMBOLS)
+
     def eos(self) -> int:
         return int_result(self._call("ds4_token_eos"))
 
@@ -469,6 +486,8 @@ class NativeSession(_Handle):
         self._progress = self._cancel = self._callback_error = None
         self._progress_fn = structs.PROGRESS_FN(self._on_progress)
         self._cancel_fn = structs.CANCEL_FN(self._on_cancel)
+        self._vision_pool: list[structs.VisionSpan] = []
+        self._vision_spans: list[structs.VisionSpan] = []
 
     def _on_progress(self, ud: Any, event: bytes, current: int, total: int) -> None:
         try:
@@ -521,6 +540,121 @@ class NativeSession(_Handle):
             self._call("ds4_session_set_display_progress", structs.PROGRESS_FN(), None)
             self._call("ds4_session_set_cancel", structs.CANCEL_FN(), None)
             self._progress = self._cancel = self._callback_error = None
+
+    def sync_multimodal(
+        self,
+        tokens: Sequence[int],
+        *,
+        progress: ProgressFn | None = None,
+        cancel: CancelFn | None = None,
+    ) -> SyncStatus:
+        """Synchronize a multimodal prompt using this session's retained spans."""
+        self._assert_thread()
+        if not self._lib.has("ds4_session_sync_multimodal"):
+            raise VisionUnsupported("this native library does not expose multimodal sync")
+        self._progress, self._cancel, self._callback_error = progress, cancel, None
+        spans = (structs.VisionSpan * len(self._vision_spans))(*self._vision_spans) if self._vision_spans else None
+        try:
+            self._call("ds4_session_set_progress", self._progress_fn, None)
+            self._call("ds4_session_set_display_progress", self._progress_fn, None)
+            self._call("ds4_session_set_cancel", self._cancel_fn, None)
+            if not tokens:
+                raise EmptyPromptError("empty prompt")
+            error = C.create_string_buffer(512)
+            status = self._call(
+                "ds4_session_sync_multimodal",
+                C.byref(_tokens(tokens)),
+                spans,
+                len(self._vision_spans),
+                error,
+                len(error),
+            )
+            if self._callback_error is not None:
+                raise self._callback_error
+            if status == 0:
+                return SyncStatus.DONE
+            if status == SyncStatus.INTERRUPTED.value:
+                return SyncStatus.INTERRUPTED
+            raise EngineError(error.value.decode(errors="replace"))
+        finally:
+            self._call("ds4_session_set_progress", structs.PROGRESS_FN(), None)
+            self._call("ds4_session_set_display_progress", structs.PROGRESS_FN(), None)
+            self._call("ds4_session_set_cancel", structs.CANCEL_FN(), None)
+            self._progress = self._cancel = self._callback_error = None
+
+    def append_multimodal(
+        self,
+        role: str,
+        text_parts: Sequence[str],
+        embeddings: Sequence[VisionEmbedding],
+        prefix: Sequence[int],
+    ) -> tuple[list[int], tuple[vision.VisionSpan, ...]]:
+        """Append one multimodal message, retaining transferred spans on success."""
+        self._assert_thread()
+        native_embeddings = [cast("vision.NativeVisionEmbedding", embedding) for embedding in embeddings]
+        delta, spans = vision.append_multimodal_delta(self._engine, prefix, role, text_parts, native_embeddings)
+        self._vision_pool.extend(spans)
+        self._vision_spans.extend(spans)
+        return delta, tuple(vision.snapshot(span) for span in spans)
+
+    def set_vision_spans(self, spans: Sequence[vision.VisionSpan]) -> None:
+        """Rebuild the active span order from snapshots, reusing retained data.
+
+        Retained embedding data stays in the pool until close/reset, so a failed
+        replacement can still roll back to an earlier span set without a leak.
+        """
+        self._assert_thread()
+        used = [False] * len(self._vision_pool)
+        rebuilt: list[structs.VisionSpan] = []
+        for snapshot_span in spans:
+            match: int | None = None
+            for index, native_span in enumerate(self._vision_pool):
+                if not used[index] and bytes(native_span.embedding.fingerprint) == snapshot_span.fingerprint:
+                    match = index
+                    break
+            if match is None:
+                raise EngineError("vision span has no retained embedding data to rebuild")
+            used[match] = True
+            native = structs.VisionSpan()
+            native.token_start = snapshot_span.token_start
+            native.embedding = self._vision_pool[match].embedding
+            rebuilt.append(native)
+        self._vision_spans = rebuilt
+
+    def prune_vision_pool(self) -> None:
+        """Free pool embeddings no longer referenced by the active span set.
+
+        Call only after a successful commit, once rollback is impossible; the
+        pool keeps dropped data through ``set_vision_spans`` so a failed
+        replacement can still restore the original span set.
+        """
+        self._assert_thread()
+
+        def address(span: structs.VisionSpan) -> int | None:
+            return C.cast(span.embedding.data, C.c_void_p).value
+
+        active = {address(span) for span in self._vision_spans}
+        kept: list[structs.VisionSpan] = []
+        freed: list[structs.VisionSpan] = []
+        for span in self._vision_pool:
+            (kept if address(span) in active else freed).append(span)
+        self._vision_pool = kept
+        for span in freed:
+            self._lib.fn("ds4_vision_embedding_free")(C.byref(span.embedding))
+
+    def clear_vision_spans(self) -> None:
+        """Free every retained embedding exactly once."""
+        self._assert_thread()
+        for span in self._vision_pool:
+            self._lib.fn("ds4_vision_embedding_free")(C.byref(span.embedding))
+        self._vision_pool.clear()
+        self._vision_spans.clear()
+
+    def has_vision_state(self) -> bool:
+        self._assert_thread()
+        if not self.raw:
+            raise EngineError("native handle is closed")
+        return vision.has_vision_state(self)
 
     def sample(
         self,
@@ -665,6 +799,7 @@ class NativeSession(_Handle):
             # The registry, not a stale wrapper pointer, owns the right to free.
             if raw in self._engine._session_allocations:
                 self._engine._session_allocations.remove(raw)
+                self.clear_vision_spans()
                 self._lib.fn("ds4_session_free")(raw)
 
     def __del__(self) -> None:

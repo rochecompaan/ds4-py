@@ -153,5 +153,5 @@ def plan_tail(binder: MessageBinder, messages: Sequence[ModelMessage]) -> Compac
         cut,
         bottom,
         system_end,
-        TranscriptReplacement(tokens, segments).slice(bottom),
+        TranscriptReplacement(tokens, segments, transcript.vision_spans).slice(bottom),
     )

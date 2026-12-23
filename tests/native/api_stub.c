@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <math.h>
 #include <pthread.h>
 
 struct ds4_session {
@@ -142,7 +143,11 @@ bool ds4_engine_mtp_exact_sampling(ds4_engine *e) { (void)e; return true; }
 bool ds4_engine_is_mistral5(ds4_engine *e) { (void)e; return true; }
 const char *ds4_engine_mistral5_model_id(ds4_engine *e) { (void)e; return "mistral-5-nano"; }
 #endif
+#ifdef STUB_HAS_VISION
+bool ds4_engine_has_vision(ds4_engine *e) { (void)e; return true; }
+#else
 bool ds4_engine_has_vision(ds4_engine *e) { (void)e; return false; }
+#endif
 int ds4_engine_routed_quant_bits(ds4_engine *e) { (void)e; return 4; }
 int ds4_engine_mtp_draft_tokens(ds4_engine *e) {
     (void)e;
@@ -215,3 +220,127 @@ int ds4_session_load_payload(ds4_session *s, FILE *fp, uint64_t payload_bytes,
     payload_loads++;
     return 0;
 }
+
+/* ---- Vision boundary double ---- */
+static int vision_allocs, vision_frees;
+static int fail_encode, empty_encode;
+static int nonfinite_encode;  /* 0 = finite, 1 = NaN, 2 = +Inf */
+static int fail_append_image = -1;
+static int sync_multimodal_calls;
+#define STUB_EMBD_DIM 2
+
+void ds4_tokens_push(ds4_tokens *tv, int token) {
+    if (tv->cap <= tv->len) {
+        int newcap = tv->cap ? tv->cap * 2 : 16;
+        tv->v = realloc(tv->v, (size_t)newcap * sizeof(int));
+        tv->cap = newcap;
+    }
+    tv->v[tv->len++] = token;
+}
+
+void stub_fail_encode(int fail, int empty) { fail_encode = fail; empty_encode = empty; }
+void stub_nonfinite_encode(int mode) { nonfinite_encode = mode; }
+void stub_fail_append_image(int index) { fail_append_image = index; }
+int stub_vision_allocs(void) { return vision_allocs; }
+int stub_vision_frees(void) { return vision_frees; }
+int stub_vision_live(void) { return vision_allocs - vision_frees; }
+int stub_sync_multimodal_calls(void) { return sync_multimodal_calls; }
+
+#ifndef STUB_HIDE_EMBD_DIM
+int ds4_engine_embd_dim(ds4_engine *e) { (void)e; return STUB_EMBD_DIM; }
+#endif
+
+static int stub_fill_embedding(ds4_vision_embedding *out) {
+    if (fail_encode) return 0;
+    memset(out, 0, sizeof(*out));
+    if (empty_encode) return 1;  /* Success with a non-finite/empty result. */
+    out->token_count = 4;
+    size_t count = (size_t)out->token_count * STUB_EMBD_DIM;
+    out->data = malloc(count * sizeof(float));
+    for (size_t i = 0; i < count; i++) {
+        if (nonfinite_encode == 1) out->data[i] = NAN;
+        else if (nonfinite_encode == 2) out->data[i] = INFINITY;
+        else out->data[i] = (float)(i + 1);
+    }
+    for (int i = 0; i < 32; i++) out->fingerprint[i] = (uint8_t)(vision_allocs + i);
+    vision_allocs++;
+    return 1;
+}
+
+int ds4_engine_vision_encode_memory(ds4_engine *e, const uint8_t *encoded,
+                                    size_t encoded_len, ds4_vision_embedding *out,
+                                    char *error, size_t error_cap) {
+    (void)e; (void)encoded; (void)encoded_len;
+    if (!stub_fill_embedding(out)) { snprintf(error, error_cap, "encode rejected"); return 0; }
+    return 1;
+}
+
+int ds4_engine_vision_encode_file(ds4_engine *e, const char *path,
+                                  ds4_vision_embedding *out, char *error, size_t error_cap) {
+    (void)e; (void)path;
+    if (!stub_fill_embedding(out)) { snprintf(error, error_cap, "encode rejected"); return 0; }
+    return 1;
+}
+
+void ds4_vision_embedding_free(ds4_vision_embedding *embedding) {
+    if (!embedding) return;
+    if (embedding->data) { free(embedding->data); vision_frees++; }
+    memset(embedding, 0, sizeof(*embedding));
+}
+
+#ifndef STUB_HIDE_APPEND
+int ds4_chat_append_multimodal_message(ds4_engine *e, ds4_tokens *tokens,
+        const char *role, const char *const *text_parts,
+        ds4_vision_embedding *embeddings, size_t image_count,
+        ds4_vision_span *spans, char *error, size_t error_cap) {
+    (void)e; (void)role; (void)text_parts;
+    if (image_count == 0) return 1;
+    int old_len = tokens->len;
+    size_t moved = 0;
+    for (size_t i = 0; i < image_count; i++) {
+        if ((int)i == fail_append_image) {
+            for (size_t j = 0; j < moved; j++) {
+                embeddings[j] = spans[j].embedding;
+                memset(&spans[j], 0, sizeof(spans[j]));
+            }
+            tokens->len = old_len;
+            snprintf(error, error_cap, "append rejected at image %zu", i);
+            return 0;
+        }
+        if (!embeddings[i].data || embeddings[i].token_count == 0) {
+            for (size_t j = 0; j < moved; j++) {
+                embeddings[j] = spans[j].embedding;
+                memset(&spans[j], 0, sizeof(spans[j]));
+            }
+            tokens->len = old_len;
+            snprintf(error, error_cap, "invalid image embedding");
+            return 0;
+        }
+        memset(&spans[i], 0, sizeof(spans[i]));
+        spans[i].token_start = (uint32_t)tokens->len;
+        spans[i].embedding = embeddings[i];
+        memset(&embeddings[i], 0, sizeof(embeddings[i]));
+        for (uint32_t k = 0; k < spans[i].embedding.token_count; k++) {
+            ds4_tokens_push(tokens, 999);
+        }
+        moved++;
+    }
+    return 1;
+}
+#endif
+
+#ifndef STUB_HIDE_SYNC_MM
+int ds4_session_sync_multimodal(ds4_session *s, const ds4_tokens *prompt,
+                                const ds4_vision_span *images, size_t image_count,
+                                char *err, size_t errlen) {
+    (void)images; (void)image_count;
+    sync_multimodal_calls++;
+    return ds4_session_sync(s, prompt, err, errlen);
+}
+#endif
+
+#ifndef STUB_HIDE_HAS_VISION_STATE
+bool ds4_session_has_vision_state(const ds4_session *s) {
+    (void)s; return sync_multimodal_calls != 0;
+}
+#endif

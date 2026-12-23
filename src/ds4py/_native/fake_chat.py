@@ -1,13 +1,20 @@
 """Deterministic fake-vocabulary mirror of ds4's native chat rendering."""
 
+from __future__ import annotations
+
 from typing import TYPE_CHECKING
+
+from ds4py.engine.vision import VisionSpan
 
 from .protocol import ThinkMode
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from .fake import FakeEngine
+    from .fake import FakeEngine, FakeVisionEmbedding
+
+
+IMAGE_TOKEN = 256  # Fake reserved image-placeholder token, within the byte range.
 
 
 _SPECIAL_TEXTS = (
@@ -338,3 +345,47 @@ def qwen_reasoning_effort(engine: FakeEngine, mode: int) -> str | None:
     if mode == ThinkMode.LOW:
         return _QWEN_LOW
     return None
+
+
+def multimodal_message(
+    engine: FakeEngine,
+    prefix: Sequence[int],
+    role: str,
+    text_parts: Sequence[str],
+    images: Sequence[FakeVisionEmbedding],
+) -> tuple[list[int], list[VisionSpan]]:
+    """Render one multimodal message against a prefix, mirroring native Mistral.
+
+    Returns the appended token delta and the absolute image spans. ``images``
+    expose ``token_count``/``fingerprint``/dimension metadata; the fake uses one
+    reserved placeholder token per embedding token (the native no-breaks layout).
+    """
+    open_marker = "[TOOL_RESULTS]" if role in ("tool", "function") else "[INST]"
+    close_marker = "[/TOOL_RESULTS]" if role in ("tool", "function") else "[/INST]"
+    base = len(prefix)
+    tokens: list[int] = list(engine.tokenize(open_marker, rendered=True))
+    spans: list[VisionSpan] = []
+    for index in range(len(images) + 1):
+        if text_parts[index]:
+            tokens.extend(engine.tokenize(text_parts[index]))
+        if index == len(images):
+            break
+        image = images[index]
+        start = base + len(tokens)
+        tokens.extend([IMAGE_TOKEN] * image.token_count)
+        spans.append(
+            VisionSpan(
+                start,
+                image.token_count,
+                image.layout,
+                image.grid_width,
+                image.grid_height,
+                image.width,
+                image.height,
+                image.content_width,
+                image.content_height,
+                image.fingerprint,
+            )
+        )
+    tokens.extend(engine.tokenize(close_marker, rendered=True))
+    return tokens, spans

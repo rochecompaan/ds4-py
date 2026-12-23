@@ -2,12 +2,14 @@
 
 from typing import TYPE_CHECKING, cast
 
-from ds4py.errors import EngineError, VisionUnsupported
+from ds4py.errors import EngineError
 
+from . import vision
 from .decode import GenerateJob
 from .pause import resolve_control
 from .prompt import PromptBuilder
 from .stream import RoundStream
+from .vision import ChatPart, VisionImage, parts_of
 from .worker import SyncJob
 
 if TYPE_CHECKING:
@@ -40,6 +42,19 @@ def _start_if_empty(session: Session) -> None:
     session.start_chat()
 
 
+def _parts(text: str | Sequence[ChatPart], images: Sequence[object]) -> list[ChatPart]:
+    """Normalize the public str-or-parts spelling plus the legacy images kwarg."""
+    parts: list[ChatPart] = [text] if isinstance(text, str) else list(text)
+    for image in images:
+        if isinstance(image, VisionImage):
+            parts.append(image)
+        elif isinstance(image, bytes):
+            parts.append(VisionImage(image, "image/png"))
+        else:
+            raise TypeError(f"images must be VisionImage or bytes, not {type(image).__name__}")
+    return parts
+
+
 def _require_chat(session: Session) -> None:
     if not session.history.transcript.chat:
         raise EngineError("chat is not initialized")
@@ -48,39 +63,54 @@ def _require_chat(session: Session) -> None:
 def append_message(
     session: Session,
     role: str,
-    text: str,
+    text: str | Sequence[ChatPart],
     *,
     images: Sequence[object] = (),
     meta: Mapping[str, object] | None = None,
 ) -> Segment:
-    """Append one plain-payload chat message, initializing an empty chat if needed."""
-    if images:
-        raise VisionUnsupported("image input requires M5 vision support")
-    _start_if_empty(session)
-    history = session.history
-    with history.edit():
-        retire_paused(session)
-        tokens = PromptBuilder(session.engine).message(history.transcript.tokens, role, text)
-        return history.append_segment(tokens, role, meta)
-
-
-def append_user(
-    session: Session,
-    text: str,
-    images: Sequence[object] = (),
-) -> Segment:
-    if images:
-        raise VisionUnsupported("image input requires M5 vision support")
+    """Append one chat message, initializing an empty chat if needed."""
+    parts = _parts(text, images)
+    text_parts, imgs = parts_of(parts)
+    if imgs:
+        vision.require_vision_encoder(session)
     _start_if_empty(session)
     history = session.history
     with history.edit():
         retire_paused(session)
         builder = PromptBuilder(session.engine)
+        if imgs:
+            tokens, spans = builder.multimodal_message(history.transcript.tokens, role, text_parts, imgs)
+            segment = history.append_segment(tokens, role, meta)
+            history.append_vision_spans(spans)
+            return segment
+        tokens = builder.message(history.transcript.tokens, role, text_parts[0])
+        return history.append_segment(tokens, role, meta)
+
+
+def append_user(
+    session: Session,
+    text: str | Sequence[ChatPart],
+    images: Sequence[object] = (),
+) -> Segment:
+    parts = _parts(text, images)
+    text_parts, imgs = parts_of(parts)
+    if imgs:
+        vision.require_vision_encoder(session)
+    _start_if_empty(session)
+    history = session.history
+    with history.edit():
+        retire_paused(session)
+        builder = PromptBuilder(session.engine)
+        if imgs:
+            tokens, spans = builder.multimodal_message(history.transcript.tokens, "user", text_parts, imgs)
+            segment = cast("Segment", _append(session, tokens, "user"))
+            history.append_vision_spans(spans)
+            return segment
         return cast(
             "Segment",
             _append(
                 session,
-                builder.message(history.transcript.tokens, "user", text),
+                builder.message(history.transcript.tokens, "user", text_parts[0]),
                 "user",
             ),
         )
@@ -124,7 +154,7 @@ def run_round(
         while True:
             tokens = history.transcript.tokens
             if (tokens != last_tokens or len(tokens) < session.engine.config.ctx) and bool(
-                (yield from session._job_events(SyncJob(tokens)))
+                (yield from session._job_events(SyncJob(tokens, vision_spans=history.vision_spans)))
             ):
                 return
             # An unchanged full session is already synced. Generate again so a
