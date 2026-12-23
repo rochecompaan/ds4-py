@@ -473,6 +473,35 @@ class FailingModel(DS4Model):
             yield stream
 
 
+@pytest.mark.parametrize("compacted", [False, True])
+def test_repeated_identical_prompts_save_and_restore(tmp_path: Path, compacted: bool) -> None:
+    async def scenario() -> None:
+        with fake_engine(script=scripted_rounds("done")) as engine:
+            runtime = AgentRuntime(make_model(engine), project_dir(tmp_path), store=SessionStore(tmp_path / "home"))
+            try:
+                await runtime.run("start")
+                await runtime.run("continue")
+                await runtime.run("continue")
+                if compacted:
+                    await runtime.compact()
+                    await runtime.run("continue")
+                prompts = [message for message in runtime.messages if isinstance(message, ModelRequest)]
+                keys = [(message.metadata or {})["ds4.key"] for message in prompts]
+                assert len(set(keys)) == len(keys)
+                assert keys == [record.key for record in runtime.model.binder.records() if record.key in keys]
+                saved = dump(runtime.messages)
+                session_id = runtime.session_id
+                await runtime.save()
+                await runtime.new()
+                await runtime.switch(session_id)
+                assert dump(runtime.messages) == saved
+                assert (await runtime.run("continue")).output == "done"
+            finally:
+                await runtime.close()
+
+    asyncio.run(scenario())
+
+
 def test_failed_run_reports_error_and_keeps_a_loadable_snapshot(tmp_path: Path) -> None:
     project = project_dir(tmp_path)
     store = SessionStore(tmp_path / "home")
