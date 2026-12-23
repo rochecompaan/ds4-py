@@ -350,6 +350,14 @@ def test_packaged_plugin_completes_a_real_pax_turn_with_one_recorder(
                     "threads": 3,
                     "lib": library,
                     "mtp": False,
+                    "vision_path": None,
+                    "prefill_chunk": 0,
+                    "ssd_streaming": False,
+                    "ssd_streaming_cold": False,
+                    "ssd_cache_experts": 0,
+                    "ssd_cache_bytes": 0,
+                    "ssd_full_layers": None,
+                    "ssd_preload_experts": 0,
                 },
             )
         ]

@@ -38,6 +38,16 @@ from .protocol import (
 
 _open_lock = threading.Lock()
 
+_UINT32_MAX = (1 << 32) - 1
+_UINT64_MAX = (1 << 64) - 1
+
+
+def _require_uint(value: int, name: str, maximum: int) -> None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an integer")
+    if value < 0 or value > maximum:
+        raise ValueError(f"{name} must be between 0 and {maximum}")
+
 
 class _PayloadLibrary(Protocol):
     def has(self, name: str) -> bool: ...
@@ -113,14 +123,44 @@ def _open_environment(second: Path, sources: dict[str, str]) -> Generator[None]:
                 os.environ[key] = value
 
 
+def validate_engine_config(config: EngineConfig) -> None:
+    """Reject invalid option values and dependencies before any native open.
+
+    This is the single validation path shared by the parent engine open and the
+    isolated model-inspection child, so both always see the same rules.
+    """
+    _require_uint(config.prefill_chunk, "prefill_chunk", _UINT32_MAX)
+    _require_uint(config.ssd_cache_experts, "ssd_cache_experts", _UINT32_MAX)
+    _require_uint(config.ssd_cache_bytes, "ssd_cache_bytes", _UINT64_MAX)
+    _require_uint(config.ssd_preload_experts, "ssd_preload_experts", _UINT32_MAX)
+    if config.ssd_full_layers is not None:
+        _require_uint(config.ssd_full_layers, "ssd_full_layers", _UINT32_MAX)
+    # Expert-cache and full-layer controls only mean something with SSD streaming.
+    if not config.ssd_streaming:
+        for present, name in (
+            (config.ssd_streaming_cold, "ssd_streaming_cold"),
+            (config.ssd_cache_experts != 0, "ssd_cache_experts"),
+            (config.ssd_cache_bytes != 0, "ssd_cache_bytes"),
+            (config.ssd_full_layers is not None, "ssd_full_layers"),
+            (config.ssd_preload_experts != 0, "ssd_preload_experts"),
+        ):
+            if present:
+                raise ValueError(f"--{name} requires --ssd-streaming")
+    # Routed-expert SSD streaming is Metal/CUDA/ROCm only.
+    if config.ssd_streaming and config.backend == "cpu":
+        raise ValueError("--ssd-streaming requires --metal, --cuda, or --rocm")
+
+
 def engine_options(
     config: EngineConfig, *, inspect_only: bool = False, profile: str
 ) -> structs.EngineOptions | structs.LegacyEngineOptions:
+    validate_engine_config(config)
     if config.backend not in BACKENDS:
         raise ValueError(f"unknown backend: {config.backend}")
     if profile not in structs.PROFILE_STRUCTS:
         raise ValueError(f"unknown ABI profile: {profile}")
     cls = structs.PROFILE_STRUCTS[profile]["ds4_engine_options"]
+    full_layers = config.ssd_full_layers
     return cast(
         "structs.EngineOptions | structs.LegacyEngineOptions",
         cls(
@@ -133,6 +173,15 @@ def engine_options(
             mtp_draft_tokens=config.mtp_draft_tokens,
             glm_mtp=config.mtp,
             mtp_margin=3.0,
+            vision_path=os.fsencode(config.vision_path) if config.vision_path is not None else None,
+            prefill_chunk=config.prefill_chunk,
+            ssd_streaming=config.ssd_streaming,
+            ssd_streaming_cold=config.ssd_streaming_cold,
+            ssd_streaming_cache_experts=config.ssd_cache_experts,
+            ssd_streaming_cache_bytes=config.ssd_cache_bytes,
+            ssd_streaming_full_layers=0 if full_layers is None else full_layers,
+            ssd_streaming_full_layers_set=full_layers is not None,
+            ssd_streaming_preload_experts=config.ssd_preload_experts,
             inspect_only=inspect_only,
         ),
     )
@@ -169,6 +218,7 @@ class LibNative:
         path, take the second lock first, and make native open exit(2). These
         restrictions reduce risk but do not guarantee against process termination.
         """
+        validate_engine_config(config)  # Reject invalid options before the inspection child or native open.
         with _open_lock:
             lock = InstanceLock.acquire(lock_path())
             try:
