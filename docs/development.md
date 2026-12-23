@@ -555,8 +555,8 @@ full-layer options require `--ssd-streaming`, and `--ssd-streaming` requires a
 Metal, CUDA, or ROCm backend.
 
 These options are transport and configuration only. Nano runs resident by
-default and ignores SSD-streaming controls. Flash and larger models can stream
-routed experts from SSD to stay within host memory, but a streamed layout must
+default. With `--ssd-streaming`, Nano, Flash, and larger models stream routed
+experts from SSD to stay within host memory, but a streamed layout must
 keep enough memory headroom for the fixed weights, the context KV cache, and
 the prefill workspace; a cache or full-layer request can still be reduced by
 the native memory fitter. These are placement facts, not performance or
@@ -738,6 +738,11 @@ uv run ds4py raw 'hello' -m "$MODEL" --metal -c 512 -n 16 --lib "$LIB" \
 The stock agent and Pax accept the same `--tp-*` options through `ds4py.open`;
 `python -m ds4py.tp_worker` is the equivalent of the `tp-worker` command.
 
+Two Metal ranks on one Mac share one GPU, so the default busy-wait gates starve
+each other and fail with `gate transport failed`. For such a test only, set
+`DS4_TP_EVENT_GATES=1` and `DS4_TP_GATE_TIMEOUT_MS=60000` for both ranks, and give
+the worker its own `DS4_LOCK_FILE`. It is much slower than one process.
+
 ### Options
 
 | Option | Default | Meaning |
@@ -767,7 +772,8 @@ inference runs.
   STOP → engine close/unbind → transport free.
 - The dedicated worker runs upstream's blocking `ds4_tp_worker_run`, which reads
   the control socket and cannot be interrupted by a signal. `ds4py tp-worker`
-  therefore forks that open+loop into a supervised child: the parent handles
+  therefore runs that open+loop in a new supervised process (not a fork, which
+  has no Metal compiler on macOS): the parent handles
   SIGINT/SIGTERM, terminates and reaps the child, and the leader observes the
   worker's EOF and runs its own close path.
 - The leader's transport accept has no upstream cancel API. During leader startup
