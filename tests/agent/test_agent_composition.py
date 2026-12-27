@@ -323,6 +323,7 @@ def test_noninteractive_extension_receives_one_typed_options_value(
         "project_trusted": False,
         "before_identity_change": extension.before_identity_change,
         "after_identity_change": extension.after_identity_change,
+        "capability_composer": None,
     }
     assert extension.command_calls == []
     assert events[-3:] == [
@@ -533,3 +534,84 @@ def test_default_open_session_closes_engine_when_sampling_setup_fails(
 
     assert caught.value is failure
     assert events == ["engine-enter", "engine-exit"]
+
+
+def test_capability_extension_composes_runtime_components(
+    tmp_path: Path,
+) -> None:
+    from pydantic_ai import Agent
+    from pydantic_ai.capabilities import ModelInstructions
+
+    from ds4py.agent_composition import (
+        CapabilityAgentExtension,
+        DefaultAgentExtension,
+        EngineOpenOptions,
+        compose_runtime,
+    )
+
+    seen: list[tuple[str, Path]] = []
+
+    class CapabilityExtension(DefaultAgentExtension):
+        program = "capability-agent"
+
+        def open_session(
+            self,
+            options: Any,
+            project_dir: Path,
+            extension_config: object,
+        ) -> ConfiguredSession:
+            del options, project_dir, extension_config
+            return ConfiguredSession(
+                session=session,
+                sampling=SamplingPolicy(),
+                close=lambda: None,
+            )
+
+        def compose_capabilities(
+            self,
+            model: Any,
+            project_dir: Path,
+            components: Any,
+        ) -> Any:
+            seen.append((model.session.id, project_dir))
+            capability = ModelInstructions(
+                instructions={"*": "from the extension"},
+                id="test_extension",
+            )
+            components.components.append(capability)
+            components.hosted_components.append(capability)
+            components.agent = Agent(
+                model,
+                capabilities=components.components,
+                instructions=components.instructions,
+            )
+            return components
+
+    extension = CapabilityExtension()
+    assert isinstance(extension, CapabilityAgentExtension)
+    with ds4py.open("f.gguf", native=FakeNative()) as engine:
+        session = engine.session()
+        options = EngineOpenOptions(
+            model="f.gguf",
+            ctx=4096,
+            backend=None,
+            think=0,
+            seed=None,
+            threads=0,
+            lib=None,
+            tokens=100,
+            interactive=False,
+            temperature=None,
+            top_k=None,
+            top_p=None,
+            min_p=None,
+        )
+        runtime, close = compose_runtime(options, tmp_path, extension=extension)
+        try:
+            assert seen == [(session.id, tmp_path)]
+            capability_ids = [getattr(item, "id", None) for item in runtime.components.components]
+            assert "test_extension" in capability_ids
+            assert any(getattr(item, "id", None) == "test_extension" for item in runtime.components.hosted_components)
+        finally:
+            asyncio.run(runtime.close())
+            close()

@@ -100,6 +100,42 @@ child, and the child resolves `resolve_extension_config()` once from that
 invocation and the project directory before opening its custom session.
 Stock-only extensions need no Pax-specific method.
 
+To change the capability set at runtime, implement the optional
+`CapabilityAgentExtension` protocol with a `compose_capabilities()` method.
+`compose_runtime()` passes the hook to the runtime, so the stock and Pax
+frontends use the same composition. The hook receives the selected model, the
+project directory, and the default `AgentComponents`. It returns the components
+that the runtime uses. Rebuild `components.agent` with `Agent(...)` when the
+capability list changes.
+
+```python
+from pydantic_ai import Agent
+from pydantic_ai.capabilities import ModelInstructions
+
+from ds4py.agent import AgentComponents
+from ds4py.model import DS4Model
+
+
+def compose_capabilities(
+    self,
+    model: DS4Model,
+    project_dir: Path,
+    components: AgentComponents,
+) -> AgentComponents:
+    capability = ModelInstructions(instructions={"*": "Extra rule"}, id="example")
+    components.components.append(capability)
+    components.hosted_components.append(capability)
+    components.agent = Agent(
+        model,
+        capabilities=components.components,
+        instructions=components.instructions,
+    )
+    return components
+```
+
+An extension without `compose_capabilities()` keeps the default composition.
+The extension resolves its own policy and inputs before composition.
+
 To contribute Pax commands and status segments, implement the optional
 `PaxAgentExtension` protocol with a `configure_pax()` method:
 

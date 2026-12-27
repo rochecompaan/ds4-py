@@ -40,9 +40,11 @@ if TYPE_CHECKING:
     from pydantic_ai_pax.plugins import Command, PluginHost
     from pydantic_ai_pax.ui.rendering.status import StatusSegment
 
+    from ds4py.agent import AgentComponents
     from ds4py.capabilities.context import ContextComposition
     from ds4py.engine.sampling import SamplingPolicy
     from ds4py.engine.session import Session
+    from ds4py.model import DS4Model
     from ds4py.runtime import AgentRuntime
     from ds4py.store import SessionStore
     from ds4py.tui_commands import SlashCommandRegistry
@@ -175,6 +177,24 @@ class DefaultAgentExtension:
         pass
 
 
+@runtime_checkable
+class CapabilityAgentExtension(Protocol):
+    """Optional hook that composes an agent extension's capability set.
+
+    The runtime calls the hook once after the default components exist and
+    before it wraps the agent. The extension receives the selected model and
+    returns the components that the runtime uses. An extension that does not
+    implement this method keeps the default composition unchanged.
+    """
+
+    def compose_capabilities(
+        self,
+        model: DS4Model,
+        project_dir: Path,
+        components: AgentComponents,
+    ) -> AgentComponents: ...
+
+
 @dataclass(frozen=True)
 class PaxContributions:
     """Downstream commands and status segments for the Pax frontend."""
@@ -215,6 +235,7 @@ def compose_runtime(  # noqa: PLR0913 - Runtime composition mirrors the public r
     from ds4py.runtime import AgentRuntime  # noqa: PLC0415 - Avoid the runtime composition import cycle.
 
     extension = DefaultAgentExtension() if extension is None else extension
+    capability_composer = extension.compose_capabilities if isinstance(extension, CapabilityAgentExtension) else None
     # Keep the extension's context manager alive for the runtime's lifetime: the
     # protocol allows a generator-style open_session, whose cleanup would
     # otherwise run as soon as the temporary manager is collected.
@@ -241,6 +262,7 @@ def compose_runtime(  # noqa: PLR0913 - Runtime composition mirrors the public r
             before_identity_change=before_identity_change,
             after_identity_change=after_identity_change,
             store=store,
+            capability_composer=capability_composer,
         )
     except BaseException:
         stack.close()
