@@ -533,7 +533,7 @@ def test_adopt_recovers_repeated_unkeyed_prompts_only_when_counts_agree(claim_fi
             assert adopted_keys == [bound_keys[2], bound_keys[4]]
         else:
             assert adopted_keys[0] == bound_keys[2]
-            assert bound_keys[4] not in adopted_keys[1:]
+            assert set(adopted_keys[1:]).isdisjoint(bound_keys)
             assert adopted_keys[1] != adopted_keys[2]
 
 

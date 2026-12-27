@@ -33,7 +33,7 @@ from ds4py.binding_provenance import (
     _ensure_key,
     _key_recovery_hash,
     _validate,
-    keyed_messages,
+    ensure_message_keys,
     prepare_provenance,
 )
 from ds4py.engine.prompt import PromptBuilder
@@ -218,13 +218,14 @@ class MessageBinder:
             elif index is not None and _content_hash(candidate) != self._records[index].content_hash:
                 adopted_candidate = deepcopy(self._bound_messages[index])
             elif index is not None:
+                metadata = dict(adopted_candidate.metadata or {})
+                metadata[DS4_KEY] = self._records[index].key
                 sampled = (self._bound_messages[index].metadata or {}).get(DS4_SAMPLED)
                 if sampled is not None:
-                    metadata = dict(adopted_candidate.metadata or {})
                     metadata[DS4_SAMPLED] = deepcopy(sampled)
-                    adopted_candidate.metadata = metadata
+                adopted_candidate.metadata = metadata
             adopted.append(adopted_candidate)
-        keyed_messages(adopted, self._records)
+        ensure_message_keys(adopted)
         return adopted
 
     def _recover_unkeyed(self, candidates: Sequence[ModelMessage]) -> dict[int, int]:
