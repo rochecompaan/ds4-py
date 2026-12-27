@@ -16,6 +16,7 @@ from pydantic_ai.messages import (
     ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
+    TextPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
@@ -26,6 +27,7 @@ import ds4py
 from ds4py import ThinkMode
 from ds4py._native.fake import FAKE_EOS, FakeNative
 from ds4py._native.fake_chat import tokenize_rendered
+from ds4py.binding import MessageBinder
 from ds4py.capabilities.compaction import LLMCompaction
 from ds4py.capabilities.context import ContextComposition, ContextRequest, RoomResult
 from ds4py.engine.decode import PlainStep
@@ -499,6 +501,40 @@ def test_repeated_identical_prompts_save_and_restore(tmp_path: Path, compacted: 
                 await runtime.close()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "claim_first",
+    [
+        pytest.param(False, id="two-unkeyed-pair-in-order"),
+        pytest.param(True, id="count-mismatch-stays-unresolved"),
+    ],
+)
+def test_adopt_recovers_repeated_unkeyed_prompts_only_when_counts_agree(claim_first: bool) -> None:
+    with fake_engine() as engine:
+        binder = MessageBinder(engine.session())
+        history: list[Any] = [
+            ModelRequest([UserPromptPart("other")]),
+            ModelResponse([TextPart("r0")]),
+            ModelRequest([UserPromptPart("same")]),
+            ModelResponse([TextPart("r1")]),
+            ModelRequest([UserPromptPart("same")]),
+            ModelResponse([TextPart("r2")]),
+        ]
+        binder.prepare(history)
+        bound_keys = [cast("str", (message.metadata or {})["ds4.key"]) for message in history]
+        copies = [ModelRequest([UserPromptPart("same")]), ModelRequest([UserPromptPart("same")])]
+        candidates = [history[2], *copies] if claim_first else copies
+
+        adopted = binder.adopt(candidates)
+
+        adopted_keys = [(message.metadata or {}).get("ds4.key") for message in adopted]
+        if not claim_first:
+            assert adopted_keys == [bound_keys[2], bound_keys[4]]
+        else:
+            assert adopted_keys[0] == bound_keys[2]
+            assert bound_keys[4] not in adopted_keys[1:]
+            assert adopted_keys[1] != adopted_keys[2]
 
 
 def test_failed_run_reports_error_and_keeps_a_loadable_snapshot(tmp_path: Path) -> None:
