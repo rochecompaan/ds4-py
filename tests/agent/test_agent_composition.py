@@ -554,6 +554,7 @@ def test_capability_extension_composes_runtime_components(
     class CapabilityExtension(DefaultAgentExtension):
         program = "capability-agent"
 
+        @override
         def open_session(
             self,
             options: Any,
