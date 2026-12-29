@@ -2,15 +2,19 @@
 
 import asyncio
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 from pydantic_ai.messages import (
+    InstructionCapabilityPart,
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    OperatorSource,
+    OperatorText,
     RetryFeedbackPart,
     RetryInfo,
     TextPart,
@@ -50,6 +54,40 @@ def history() -> list[ModelMessage]:
         user("recent"),
         ModelResponse([TextPart("answer")]),
     ]
+
+
+@dataclass(kw_only=True)
+class _WrapUpPart(InstructionCapabilityPart, namespace="test_compaction", name="wrap_up"):
+    pass
+
+
+def test_compaction_handles_instruction_capability_parts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=FakeNative(script=script)) as engine:
+        binder = MessageBinder(engine.session())
+        messages: list[ModelMessage] = [
+            user("old " * 500),
+            ModelResponse([TextPart("old answer")]),
+            ModelRequest(
+                [
+                    _WrapUpPart(
+                        content=OperatorText("Wrap up now."),
+                        source=OperatorSource(),
+                        scope="request",
+                    ),
+                    UserPromptPart("recent"),
+                ]
+            ),
+            ModelResponse([TextPart("answer")]),
+        ]
+        binder.prepare(messages)
+
+        result = asyncio.run(LLMCompaction(binder).compact_messages(messages, reason="manual"))
+
+        assert result.summary == "durable state"
+        assert result.dropped == 2
+        assert result.kept == 2
 
 
 def test_compaction_rewrites_live_history_and_continues_without_rewrite(monkeypatch: pytest.MonkeyPatch) -> None:

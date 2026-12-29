@@ -130,8 +130,11 @@ def plan_tail(binder: MessageBinder, messages: Sequence[ModelMessage]) -> Compac
         for index, message in enumerate(snapshot)
         if isinstance(key := (message.metadata or {}).get(DS4_KEY), str)
     }
-    if any(record.key not in positions for record in records):
-        raise EngineError("compaction history does not cover the bound transcript")
+    missing = [record.key for record in records if record.key not in positions]
+    if missing:
+        raise EngineError(
+            f"compaction history does not cover the bound transcript: missing {missing!r} from {sorted(positions)!r}"
+        )
     system_end = _system_end(segments)
     budget = max(1, min(binder.session.engine.config.ctx // 10, 50_000))
     users = [segment.start for segment in segments if segment.kind == "user"]

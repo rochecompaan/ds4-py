@@ -73,6 +73,7 @@ raise SystemExit(int(os.environ.get("PAX_PROBE_EXIT", "0")))
 def _prepare_launch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SettingsStore:
     home = tmp_path / "pax-home"
     monkeypatch.setenv("DS4_PAX_HOME", str(home))
+    monkeypatch.delenv("DS4PY_HOME", raising=False)
     monkeypatch.delenv("PYTHONPATH", raising=False)
     store = _settings_store(home)
     store.set("sessions.naming", True)
@@ -204,8 +205,24 @@ def test_pax_ui_maps_noninteractive_prompts(
 
     assert cli.main(argv) == 0
     assert json.loads((tmp_path / "argv.json").read_text())[-1] == f"--prompt={prompt}"
-    [plugin] = [plugin for plugin in _settings_store(Path(os.environ["DS4_PAX_HOME"])).plugins() if plugin.id == "ds4"]
+    store = _settings_store(Path(os.environ["DS4_PAX_HOME"]))
+    [plugin] = [plugin for plugin in store.plugins() if plugin.id == "ds4"]
     assert plugin.settings["interactive"] is False
+    assert store.load().permissions == "full"
+    assert store.workspace_trust(Path.cwd().resolve()) is True
+    coder = next(plugin for plugin in store.plugins() if plugin.id == "coder")
+    assert coder.settings["unrestricted_filesystem"] is False
+
+
+def test_pax_headless_honors_ds4py_home_for_the_native_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    native = tmp_path / "native-state"
+    monkeypatch.setenv("DS4PY_HOME", str(native))
+
+    assert cli.main(["--ui", "pax", "--non-interactive", "--prompt", "hello"]) == 0
+
+    [plugin] = [plugin for plugin in _settings_store(Path(os.environ["DS4_PAX_HOME"])).plugins() if plugin.id == "ds4"]
+    assert plugin.settings["store_root"] == str(native.resolve())
 
 
 @pytest.mark.parametrize(

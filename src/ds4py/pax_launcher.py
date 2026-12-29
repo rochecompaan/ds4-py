@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from pydantic_ai_pax.config import PluginSettings
+from pydantic_ai_pax.config.builtins import DEFAULT_PLUGINS
 from pydantic_ai_pax.config.settings_store import SettingsStore
 
 from ds4py.agent_composition import think_mode
@@ -42,6 +43,13 @@ def _home() -> Path:
     return (cache / "ds4py" / "pax").expanduser().resolve()
 
 
+def _store_root(home: Path) -> Path:
+    configured = os.environ.get("DS4PY_HOME")
+    if configured is not None and configured != "":
+        return Path(configured).expanduser().resolve()
+    return home / "ds4-native"
+
+
 def _settings_from_args(args: argparse.Namespace, home: Path) -> DS4Settings:
     return DS4Settings(
         model=args.model,
@@ -62,7 +70,7 @@ def _settings_from_args(args: argparse.Namespace, home: Path) -> DS4Settings:
         read_only=args.read_only,
         interactive=not args.non_interactive,
         system=args.system,
-        store_root=home / "ds4-native",
+        store_root=_store_root(home),
         request_limit=args.request_limit,
     )
 
@@ -102,7 +110,7 @@ def _extension_factory(extension: AgentExtension) -> str:
     return f"{module_name}:{qualname}"
 
 
-def _configure(home: Path, settings: DS4Settings) -> SettingsStore:
+def _configure(home: Path, settings: DS4Settings, *, isolated: bool = False) -> SettingsStore:
     store = SettingsStore(home / "config" / "pydantic-ai-pax" / "config.db")
     store.save_plugin(
         PluginSettings(
@@ -117,6 +125,22 @@ def _configure(home: Path, settings: DS4Settings) -> SettingsStore:
     store.set("run.code_mode", value=False)
     store.set("run.speculative_code_mode", value=False)
     store.set("run.request_limit", settings.request_limit)
+    if isolated:
+        # A non-interactive evaluation owns the current isolated workspace. Do not
+        # ask for tool approval or instruction authority that no user can answer.
+        store.set("run.permissions", value="full")
+        store.set_workspace_trust(Path.cwd().resolve(), trusted=True)
+        coder = next(plugin for plugin in DEFAULT_PLUGINS if plugin.id == "coder")
+        store.save_plugin(
+            coder.model_copy(
+                update={
+                    "settings": {
+                        **coder.settings,
+                        "unrestricted_filesystem": False,
+                    }
+                }
+            )
+        )
     (home / "state").mkdir(parents=True, exist_ok=True)
     return store
 
@@ -132,7 +156,7 @@ def run_pax(
     factory = _extension_factory(extension) if extension is not None else None
     home = _home()
     settings = _settings_from_args(args, home)
-    _configure(home, settings)
+    _configure(home, settings, isolated=not settings.interactive)
     prompt = args.prompt
     if args.prompt_file is not None:
         prompt = args.prompt_file.read_bytes().decode("utf-8")
