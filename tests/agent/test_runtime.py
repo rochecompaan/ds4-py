@@ -16,6 +16,7 @@ from pydantic_ai.messages import (
     ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
+    TextPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
@@ -26,6 +27,7 @@ import ds4py
 from ds4py import ThinkMode
 from ds4py._native.fake import FAKE_EOS, FakeNative
 from ds4py._native.fake_chat import tokenize_rendered
+from ds4py.binding import MessageBinder
 from ds4py.capabilities.compaction import LLMCompaction
 from ds4py.capabilities.context import ContextComposition, ContextRequest, RoomResult
 from ds4py.engine.decode import PlainStep
@@ -470,6 +472,69 @@ class FailingModel(DS4Model):
             if self.requests_seen >= self.fail_from_request:
                 raise RuntimeError("scripted model failure")
             yield stream
+
+
+@pytest.mark.parametrize("compacted", [False, True])
+def test_repeated_identical_prompts_save_and_restore(tmp_path: Path, compacted: bool) -> None:
+    async def scenario() -> None:
+        with fake_engine(script=scripted_rounds("done")) as engine:
+            runtime = AgentRuntime(make_model(engine), project_dir(tmp_path), store=SessionStore(tmp_path / "home"))
+            try:
+                await runtime.run("start")
+                await runtime.run("continue")
+                await runtime.run("continue")
+                if compacted:
+                    await runtime.compact()
+                    await runtime.run("continue")
+                prompts = [message for message in runtime.messages if isinstance(message, ModelRequest)]
+                keys = [(message.metadata or {})["ds4.key"] for message in prompts]
+                assert len(set(keys)) == len(keys)
+                assert keys == [record.key for record in runtime.model.binder.records() if record.key in keys]
+                saved = dump(runtime.messages)
+                session_id = runtime.session_id
+                await runtime.save()
+                await runtime.new()
+                await runtime.switch(session_id)
+                assert dump(runtime.messages) == saved
+                assert (await runtime.run("continue")).output == "done"
+            finally:
+                await runtime.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "claim_first",
+    [
+        pytest.param(False, id="two-unkeyed-pair-in-order"),
+        pytest.param(True, id="count-mismatch-stays-unresolved"),
+    ],
+)
+def test_adopt_recovers_repeated_unkeyed_prompts_only_when_counts_agree(claim_first: bool) -> None:
+    with fake_engine() as engine:
+        binder = MessageBinder(engine.session())
+        history: list[Any] = [
+            ModelRequest([UserPromptPart("other")]),
+            ModelResponse([TextPart("r0")]),
+            ModelRequest([UserPromptPart("same")]),
+            ModelResponse([TextPart("r1")]),
+            ModelRequest([UserPromptPart("same")]),
+            ModelResponse([TextPart("r2")]),
+        ]
+        binder.prepare(history)
+        bound_keys = [cast("str", (message.metadata or {})["ds4.key"]) for message in history]
+        copies = [ModelRequest([UserPromptPart("same")]), ModelRequest([UserPromptPart("same")])]
+        candidates = [history[2], *copies] if claim_first else copies
+
+        adopted = binder.adopt(candidates)
+
+        adopted_keys = [(message.metadata or {}).get("ds4.key") for message in adopted]
+        if not claim_first:
+            assert adopted_keys == [bound_keys[2], bound_keys[4]]
+        else:
+            assert adopted_keys[0] == bound_keys[2]
+            assert set(adopted_keys[1:]).isdisjoint(bound_keys)
+            assert adopted_keys[1] != adopted_keys[2]
 
 
 def test_failed_run_reports_error_and_keeps_a_loadable_snapshot(tmp_path: Path) -> None:

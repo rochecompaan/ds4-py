@@ -33,7 +33,7 @@ from ds4py.binding_provenance import (
     _ensure_key,
     _key_recovery_hash,
     _validate,
-    keyed_messages,
+    ensure_message_keys,
     prepare_provenance,
 )
 from ds4py.engine.prompt import PromptBuilder
@@ -175,25 +175,21 @@ class MessageBinder:
         from the model's request view. A candidate with the same stable key can
         inherit its bound counterpart's content (for example, a partial response
         that the harness later completed). An unkeyed processed copy can recover
-        its key only from a unique match that differs at most by request instructions.
+        its key only from a match that differs at most by request instructions. Bound
+        messages claimed by a keyed candidate are not matches, and repeated identical
+        messages match in order when there are as many copies as bound messages.
         ``publish=False`` returns the same candidate view without updating bound
         bookkeeping or transcript metadata; compaction planning uses that path.
         """
         candidates = self.canonicalize(list(messages))
         _validate(candidates)
         bound = {record.key: index for index, record in enumerate(self._records)}
-        recoverable: dict[str, list[int]] = {}
-        for index, message in enumerate(self._bound_messages):
-            recoverable.setdefault(_key_recovery_hash(message), []).append(index)
+        recovered = self._recover_unkeyed(candidates)
         adopted = []
-        for candidate in candidates:
+        for position, candidate in enumerate(candidates):
             adopted_candidate = candidate
             key = (candidate.metadata or {}).get(DS4_KEY)
-            index = bound.get(key) if key is not None else None
-            if index is None and not key:
-                matches = recoverable.get(_key_recovery_hash(candidate), [])
-                if len(matches) == 1:
-                    index = matches[0]
+            index = bound.get(key) if key else recovered.get(position)
             bound_message = self._bound_messages[index] if index is not None else None
             request_bookkeeping = (
                 index is not None
@@ -222,14 +218,38 @@ class MessageBinder:
             elif index is not None and _content_hash(candidate) != self._records[index].content_hash:
                 adopted_candidate = deepcopy(self._bound_messages[index])
             elif index is not None:
+                metadata = dict(adopted_candidate.metadata or {})
+                metadata[DS4_KEY] = self._records[index].key
                 sampled = (self._bound_messages[index].metadata or {}).get(DS4_SAMPLED)
                 if sampled is not None:
-                    metadata = dict(adopted_candidate.metadata or {})
                     metadata[DS4_SAMPLED] = deepcopy(sampled)
-                    adopted_candidate.metadata = metadata
+                adopted_candidate.metadata = metadata
             adopted.append(adopted_candidate)
-        keyed_messages(adopted, self._records)
+        ensure_message_keys(adopted)
         return adopted
+
+    def _recover_unkeyed(self, candidates: Sequence[ModelMessage]) -> dict[int, int]:
+        """Map unkeyed candidate positions to the bound messages they copy.
+
+        Each content hash resolves only when its unkeyed candidates and its
+        unclaimed bound messages pair up one to one; order then decides. Any
+        other count is ambiguous and stays unresolved.
+        """
+        claimed = {key for candidate in candidates if (key := (candidate.metadata or {}).get(DS4_KEY))}
+        unclaimed: dict[str, list[int]] = {}
+        for index, message in enumerate(self._bound_messages):
+            if self._records[index].key not in claimed:
+                unclaimed.setdefault(_key_recovery_hash(message), []).append(index)
+        unkeyed: dict[str, list[int]] = {}
+        for position, candidate in enumerate(candidates):
+            if not (candidate.metadata or {}).get(DS4_KEY):
+                unkeyed.setdefault(_key_recovery_hash(candidate), []).append(position)
+        return {
+            position: index
+            for content, positions in unkeyed.items()
+            if len(positions) == len(unclaimed.get(content, ()))
+            for position, index in zip(positions, unclaimed[content], strict=True)
+        }
 
     def adopt_failed(self, messages: Sequence[ModelMessage]) -> list[ModelMessage]:
         """Drop an unexecuted suffix while preserving bound trailing requests."""
