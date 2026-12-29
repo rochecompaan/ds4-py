@@ -67,8 +67,9 @@ uv run --extra agent ds4py \
 The CLI validates the whole file before opening the model and preserves each
 prompt's surrounding whitespace. Answers print to stdout in order. The first
 failure stops the sequence and returns its status. `--prefix-file` loads once
-before the first prompt, and `--trace` covers the whole sequence. The option
-cannot be combined with `--prompt` or `--prompt-file`, and Pax rejects it.
+before the first prompt, and `--trace` covers the whole sequence.
+`--prompt-sequence-file` requires `--non-interactive`. It cannot be combined
+with `--prompt` or `--prompt-file`, and Pax rejects it.
 
 Read [the agent guide](docs/agent.md) for workspace access, sessions, restore
 paths, and storage.

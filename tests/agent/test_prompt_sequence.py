@@ -1,5 +1,6 @@
 import json
 import re
+import sys
 from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
@@ -54,6 +55,27 @@ def test_read_prompt_sequence_reports_file_and_utf8_errors(tmp_path: Path, conte
 
     with pytest.raises(Ds4pyError, match=re.escape(f"Cannot read prompt sequence {path}")):
         _read_prompt_sequence(path)
+
+
+def test_prompt_sequence_deep_nesting_reports_path_error(
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    # Python 3.14's C scanner uses a stack guard above sys.getrecursionlimit().
+    depth = sys.getrecursionlimit() * 500
+    sequence = tmp_path / "prompts.json"
+    sequence.write_text("[" * depth + "]" * depth, encoding="utf-8")
+
+    with pytest.raises(Ds4pyError, match=re.escape(f"Cannot read prompt sequence {sequence}")):
+        _read_prompt_sequence(sequence)
+
+    code = agent_cli.main(["--non-interactive", "--prompt-sequence-file", str(sequence)])
+
+    assert code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith(f"ds4py: Cannot read prompt sequence {sequence}: ")
+    assert "Traceback" not in captured.err
 
 
 @pytest.mark.parametrize(
