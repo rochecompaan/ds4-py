@@ -95,16 +95,14 @@ def test_prompt_sequence_accepts_pax_ui_when_launcher_supports_it(
     """The local Pax launcher supports sequences in one conversation."""
     sequence = tmp_path / "prompts.json"
     sequence.write_text('["first", "second"]', encoding="utf-8")
-    calls: list[tuple[object, tuple[str, ...]]] = []
+    calls: list[tuple[Any, tuple[str, ...]]] = []
 
     def fake_run_pax(args: Any, *, extension: Any = None, argv: Any = ()) -> int:
         calls.append((args, tuple(argv)))
         return 0
 
     monkeypatch.setattr(agent_cli, "_run_pax", fake_run_pax)
-    code = agent_cli.main(
-        ["--ui", "pax", "--non-interactive", "--prompt-sequence-file", str(sequence)]
-    )
+    code = agent_cli.main(["--ui", "pax", "--non-interactive", "--prompt-sequence-file", str(sequence)])
     assert code == 0
     assert len(calls) == 1
     assert calls[0][0].ui == "pax"
