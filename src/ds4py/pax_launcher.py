@@ -159,16 +159,87 @@ def _configure(home: Path, settings: DS4Settings, *, isolated: bool = False) -> 
     return store
 
 
-def _pax_command(*, prompt: str | None, session_id: str | None = None, resume: str | None = None) -> list[str]:
-    command = [sys.executable, "-m", "ds4py.pax_entrypoint", "--minimal", "-x", "ds4", "-m", "ds4:current"]
+def _pax_cli_arguments(*, prompt: str | None, session_id: str | None = None, resume: str | None = None) -> list[str]:
+    arguments = ["--minimal", "-x", "ds4", "-m", "ds4:current"]
     if prompt is not None:
         # Join the value so Pax cannot reparse a dash-leading prompt as its own option.
-        command.append(f"--prompt={prompt}")
+        arguments.append(f"--prompt={prompt}")
     if session_id is not None:
-        command.extend(("--session-id", session_id))
+        arguments.extend(("--session-id", session_id))
     if resume is not None:
-        command.extend(("--resume", resume))
-    return command
+        arguments.extend(("--resume", resume))
+    return arguments
+
+
+def _pax_command(*, prompt: str | None, session_id: str | None = None, resume: str | None = None) -> list[str]:
+    return [
+        sys.executable,
+        "-m",
+        "ds4py.pax_entrypoint",
+        *_pax_cli_arguments(prompt=prompt, session_id=session_id, resume=resume),
+    ]
+
+
+def _run_pax_prompt(argv: Sequence[str]) -> int:
+    """Run one Pax prompt in this process so a sandboxed launcher keeps its `/proc/self`."""
+    from pydantic_ai_pax.__main__ import main as pax_main  # noqa: PLC0415 - Keep PAX out of non-Pax startup.
+
+    previous = sys.argv
+    sys.argv = ["pax", *argv]
+    try:
+        try:
+            pax_main()
+        except SystemExit as status:
+            code = status.code
+            if code is None:
+                return 0
+            if isinstance(code, int):
+                return code
+            print(code, file=sys.stderr)
+            return 1
+        return 0
+    finally:
+        sys.argv = previous
+
+
+_PAX_ENVIRONMENT_KEYS = (
+    "DS4_PAX_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+    "DS4_PAX_EXTENSION_FACTORY",
+    "DS4_PAX_EXTENSION_ARGV",
+)
+
+
+def _run_pax_sequence(sequence: tuple[str, ...], env: dict[str, str]) -> int:
+    """Run every prompt in this process through one saved Pax conversation."""
+    previous = {key: os.environ.get(key) for key in _PAX_ENVIRONMENT_KEYS}
+    for key in _PAX_ENVIRONMENT_KEYS:
+        if key in env:
+            os.environ[key] = env[key]
+        else:
+            os.environ.pop(key, None)
+    cwd = Path.cwd()
+    try:
+        session_id = str(uuid.uuid4())
+        for index, prompt in enumerate(sequence):
+            arguments = _pax_cli_arguments(
+                prompt=prompt,
+                session_id=session_id if index == 0 else None,
+                resume=session_id if index > 0 else None,
+            )
+            code = _run_pax_prompt(arguments)
+            if code != 0:
+                return code
+            os.chdir(cwd)
+        return 0
+    finally:
+        os.chdir(cwd)
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
 
 
 def _run_child(command: list[str], env: dict[str, str]) -> int:
@@ -237,17 +308,7 @@ def run_pax(
         env["DS4_PAX_EXTENSION_FACTORY"] = factory
         env["DS4_PAX_EXTENSION_ARGV"] = json.dumps(list(argv))
     if sequence is not None:
-        session_id = str(uuid.uuid4())
-        for index, prompt in enumerate(sequence):
-            command = _pax_command(
-                prompt=prompt,
-                session_id=session_id if index == 0 else None,
-                resume=session_id if index > 0 else None,
-            )
-            code = _run_child(command, env)
-            if code != 0:
-                return code
-        return 0
+        return _run_pax_sequence(sequence, env)
     prompt = args.prompt
     if args.prompt_file is not None:
         prompt = args.prompt_file.read_bytes().decode("utf-8")

@@ -225,37 +225,21 @@ def test_pax_headless_honors_ds4py_home_for_the_native_store(monkeypatch: pytest
     assert plugin.settings["store_root"] == str(native.resolve())
 
 
-def _install_sequence_python(
+def _record_sequence(
     monkeypatch: pytest.MonkeyPatch,
-    root: Path,
     *,
     fail_on: int = 0,
-    python_executable: str | None = None,
-) -> Path:
-    log = root / "sequence.jsonl"
-    executable = root / "bin" / "python"
-    executable.parent.mkdir(parents=True, exist_ok=True)
-    executable.write_text(
-        f"""#!{python_executable or sys.executable}
-import json
-import os
-import sys
-from pathlib import Path
+) -> tuple[list[tuple[str, ...]], list[str]]:
+    calls: list[tuple[str, ...]] = []
+    seen_environment: list[str] = []
 
-log = Path(os.environ["PAX_SEQ_LOG"])
-with log.open("a", encoding="utf-8") as stream:
-    stream.write(json.dumps(sys.argv[1:]) + chr(10))
-count = len(log.read_text(encoding="utf-8").splitlines())
-fail_on = int(os.environ.get("PAX_SEQ_FAIL_ON", "0"))
-raise SystemExit(1 if fail_on == count else 0)
-"""
-    )
-    executable.chmod(0o755)
-    monkeypatch.setenv("PAX_SEQ_LOG", str(log))
-    monkeypatch.setenv("PAX_SEQ_FAIL_ON", str(fail_on))
-    monkeypatch.setattr(sys, "executable", str(executable))
-    monkeypatch.setenv("PATH", str(root / "empty-bin"))
-    return log
+    def fake_run_prompt(argv: list[str]) -> int:
+        calls.append(tuple(argv))
+        seen_environment.append(os.environ.get("XDG_CONFIG_HOME", ""))
+        return 1 if fail_on == len(calls) else 0
+
+    monkeypatch.setattr(pax_launcher, "_run_pax_prompt", fake_run_prompt)
+    return calls, seen_environment
 
 
 def _sequence_args(tmp_path: Path, prompts: list[str]) -> argparse.Namespace:
@@ -270,14 +254,14 @@ def _sequence_args(tmp_path: Path, prompts: list[str]) -> argparse.Namespace:
 def test_pax_headless_sequence_uses_one_conversation_and_stops_on_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    python_executable = sys.executable
     _prepare_launch(monkeypatch, tmp_path)
-    log = _install_sequence_python(monkeypatch, tmp_path, python_executable=python_executable)
+    calls, seen_environment = _record_sequence(monkeypatch)
+    home = Path(os.environ["DS4_PAX_HOME"])
+    original_config = os.environ.get("XDG_CONFIG_HOME")
     args = _sequence_args(tmp_path, ["first", "second", "third", "fourth"])
 
     assert pax_launcher.run_pax(args) == 0
 
-    calls = [json.loads(line) for line in log.read_text().splitlines()]
     assert len(calls) == 4
     session_id = calls[0][calls[0].index("--session-id") + 1]
     assert "--resume" not in calls[0]
@@ -286,33 +270,91 @@ def test_pax_headless_sequence_uses_one_conversation_and_stops_on_error(
         assert call[call.index("--resume") + 1] == session_id
         assert "--session-id" not in call
         assert f"--prompt={prompt}" in call
+    assert seen_environment == [str(home / "config")] * 4
+    assert os.environ.get("XDG_CONFIG_HOME") == original_config
 
-    failed_log = _install_sequence_python(
-        monkeypatch,
-        tmp_path / "fail",
-        fail_on=2,
-        python_executable=python_executable,
-    )
+    failed_calls, _ = _record_sequence(monkeypatch, fail_on=2)
     failed_args = _sequence_args(tmp_path, ["first", "second", "third"])
     assert pax_launcher.run_pax(failed_args) == 1
-    assert len(failed_log.read_text().splitlines()) == 2
+    assert len(failed_calls) == 2
+
+
+def test_run_pax_prompt_reenters_the_pax_cli_in_one_process(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import sqlite3
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    (tmp_path / "fake_agent.py").write_text(
+        "from pydantic_ai import Agent\n"
+        "from pydantic_ai.models.test import TestModel\n"
+        "agent = Agent(TestModel(custom_output_text='ok'))\n",
+        encoding="utf-8",
+    )
+    session_id = "22222222-2222-4222-8222-222222222222"
+
+    assert (
+        pax_launcher._run_pax_prompt(["--agent", "fake_agent:agent", "--prompt", "first", "--session-id", session_id])
+        == 0
+    )
+    assert (
+        pax_launcher._run_pax_prompt(["--agent", "fake_agent:agent", "--prompt", "second", "--resume", session_id]) == 0
+    )
+
+    connection = sqlite3.connect(tmp_path / "config" / "pydantic-ai-pax" / "sessions.db")
+    try:
+        [row] = connection.execute("SELECT id, search_text FROM conversations").fetchall()
+    finally:
+        connection.close()
+    assert row == (session_id, "user: first\nassistant: ok\nuser: second\nassistant: ok")
+
+
+def test_pax_headless_sequence_never_spawns_a_child_process(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _prepare_launch(monkeypatch, tmp_path)
+    _record_sequence(monkeypatch)
+
+    def unexpected_child(*args: object, **kwargs: object) -> int:
+        raise AssertionError("a prompt sequence must not spawn a child process")
+
+    monkeypatch.setattr(pax_launcher, "_run_child", unexpected_child)
+    args = _sequence_args(tmp_path, ["first", "second"])
+
+    assert pax_launcher.run_pax(args) == 0
 
 
 def test_pax_headless_sequence_uses_a_fresh_session_per_trial(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    python_executable = sys.executable
     _prepare_launch(monkeypatch, tmp_path)
-    log = _install_sequence_python(monkeypatch, tmp_path, python_executable=python_executable)
+    calls, _ = _record_sequence(monkeypatch)
     args = _sequence_args(tmp_path, ["first", "second"])
 
     assert pax_launcher.run_pax(args) == 0
     assert pax_launcher.run_pax(args) == 0
 
-    calls = [json.loads(line) for line in log.read_text().splitlines()]
     first_id = calls[0][calls[0].index("--session-id") + 1]
     second_id = calls[2][calls[2].index("--session-id") + 1]
     assert first_id != second_id
     assert calls[1][calls[1].index("--resume") + 1] == first_id
     assert calls[3][calls[3].index("--resume") + 1] == second_id
+
+
+def test_run_pax_prompt_runs_the_pax_cli_in_this_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[list[str], int]] = []
+
+    def fake_main() -> None:
+        seen.append((list(sys.argv), os.getpid()))
+        raise SystemExit(7)
+
+    monkeypatch.setattr("pydantic_ai_pax.__main__.main", fake_main)
+    original = list(sys.argv)
+    pid = os.getpid()
+
+    assert pax_launcher._run_pax_prompt(["--prompt=hello"]) == 7
+
+    assert len(seen) == 1
+    assert seen[0][0] == ["pax", "--prompt=hello"]
+    assert seen[0][1] == pid
+    assert sys.argv == original
 
 
 @pytest.mark.parametrize(
