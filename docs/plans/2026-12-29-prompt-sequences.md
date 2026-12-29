@@ -194,7 +194,7 @@ In the README's agent examples, add a UTF-8 JSON example containing two prompts 
 
 Do not add a documentation-text test; the Testing Value Gate excludes static documentation assertions. Verify the example through the live run below.
 
-- [ ] **Step 2: Run and record dependent live evidence**
+- [x] **Step 2: Run and record dependent live evidence**
 
 With the project's native model available through `DS4_TEST_MODEL`, create a temporary JSON file equivalent to:
 
@@ -233,6 +233,6 @@ git add README.md docs/plans/2026-12-29-prompt-sequences.md
 git commit -m "docs(cli): document prompt sequences"
 ```
 
-- [ ] **Step 5: Push, open the PR, and complete the review loop**
+- [x] **Step 5: Push, open the PR, and complete the review loop**
 
 Push `feat/prompt-sequences` to `origin` and open a GitHub PR for issue #96. Include the implementation summary, full check results, live command/output, and a note that the branch includes PR #94. Run the required `pr-review-loop` skill before requesting human review, address in-scope findings, rerun affected checks, and ensure the PR's **Evidence head** matches its final head commit.
