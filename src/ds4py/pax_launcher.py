@@ -84,19 +84,9 @@ def _prompt_sequence(args: argparse.Namespace) -> tuple[str, ...] | None:
         raise Ds4pyError("--prompt-sequence-file requires --non-interactive with --ui pax")
     if args.prompt is not None or args.prompt_file is not None:
         raise Ds4pyError("--prompt-sequence-file cannot be combined with --prompt or --prompt-file")
-    try:
-        raw = Path(raw_path).read_text(encoding="utf-8")
-        parsed = json.loads(raw)
-    except (OSError, UnicodeError, json.JSONDecodeError) as error:
-        raise Ds4pyError(f"Cannot read prompt sequence {raw_path}: {error}") from error
-    if not isinstance(parsed, list) or not parsed:
-        raise Ds4pyError("Prompt sequence must be a non-empty JSON list of non-empty strings")
-    prompts: list[str] = []
-    for item in parsed:
-        if not isinstance(item, str) or not item.strip():
-            raise Ds4pyError("Prompt sequence must be a non-empty JSON list of non-empty strings")
-        prompts.append(item)
-    return tuple(prompts)
+    from ds4py.agent_cli import _read_prompt_sequence  # noqa: PLC0415 - Shared sequence validation.
+
+    return _read_prompt_sequence(Path(raw_path))
 
 
 def _validate_options(args: argparse.Namespace) -> None:
