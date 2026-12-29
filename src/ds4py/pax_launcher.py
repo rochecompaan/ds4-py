@@ -8,6 +8,7 @@ import os
 import signal
 import subprocess
 import sys
+import uuid
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -73,6 +74,29 @@ def _settings_from_args(args: argparse.Namespace, home: Path) -> DS4Settings:
         store_root=_store_root(home),
         request_limit=args.request_limit,
     )
+
+
+def _prompt_sequence(args: argparse.Namespace) -> tuple[str, ...] | None:
+    raw_path = getattr(args, "prompt_sequence_file", None)
+    if raw_path is None:
+        return None
+    if not args.non_interactive:
+        raise Ds4pyError("--prompt-sequence-file requires --non-interactive with --ui pax")
+    if args.prompt is not None or args.prompt_file is not None:
+        raise Ds4pyError("--prompt-sequence-file cannot be combined with --prompt or --prompt-file")
+    try:
+        raw = Path(raw_path).read_text(encoding="utf-8")
+        parsed = json.loads(raw)
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise Ds4pyError(f"Cannot read prompt sequence {raw_path}: {error}") from error
+    if not isinstance(parsed, list) or not parsed:
+        raise Ds4pyError("Prompt sequence must be a non-empty JSON list of non-empty strings")
+    prompts: list[str] = []
+    for item in parsed:
+        if not isinstance(item, str) or not item.strip():
+            raise Ds4pyError("Prompt sequence must be a non-empty JSON list of non-empty strings")
+        prompts.append(item)
+    return tuple(prompts)
 
 
 def _validate_options(args: argparse.Namespace) -> None:
@@ -145,39 +169,19 @@ def _configure(home: Path, settings: DS4Settings, *, isolated: bool = False) -> 
     return store
 
 
-def run_pax(
-    args: argparse.Namespace,
-    *,
-    extension: AgentExtension | None = None,
-    argv: Sequence[str] = (),
-) -> int:
-    """Configure the isolated Pax home and return the real Pax process status."""
-    _validate_options(args)
-    factory = _extension_factory(extension) if extension is not None else None
-    home = _home()
-    settings = _settings_from_args(args, home)
-    _configure(home, settings, isolated=not settings.interactive)
-    prompt = args.prompt
-    if args.prompt_file is not None:
-        prompt = args.prompt_file.read_bytes().decode("utf-8")
+def _pax_command(*, prompt: str | None, session_id: str | None = None, resume: str | None = None) -> list[str]:
     command = [sys.executable, "-m", "ds4py.pax_entrypoint", "--minimal", "-x", "ds4", "-m", "ds4:current"]
     if prompt is not None:
         # Join the value so Pax cannot reparse a dash-leading prompt as its own option.
         command.append(f"--prompt={prompt}")
-    env = os.environ.copy()
-    env.update(
-        {
-            "DS4_PAX_HOME": str(home),
-            "XDG_CONFIG_HOME": str(home / "config"),
-            "XDG_STATE_HOME": str(home / "state"),
-        }
-    )
-    if factory is None:
-        env.pop("DS4_PAX_EXTENSION_FACTORY", None)
-        env.pop("DS4_PAX_EXTENSION_ARGV", None)
-    else:
-        env["DS4_PAX_EXTENSION_FACTORY"] = factory
-        env["DS4_PAX_EXTENSION_ARGV"] = json.dumps(list(argv))
+    if session_id is not None:
+        command.extend(("--session-id", session_id))
+    if resume is not None:
+        command.extend(("--resume", resume))
+    return command
+
+
+def _run_child(command: list[str], env: dict[str, str]) -> int:
     child = subprocess.Popen(command, env=env)  # noqa: S603 - Fixed argv, never a shell.
     # SIGINT reaches the child through the terminal's process group, but a
     # supervisor's SIGTERM or SIGHUP would only reach this process.
@@ -213,3 +217,48 @@ def run_pax(
             signal.signal(signum, handler)
     # A signalled child reports a negative status; shells expect 128 + signal.
     return 128 - returncode if returncode < 0 else returncode
+
+
+def run_pax(
+    args: argparse.Namespace,
+    *,
+    extension: AgentExtension | None = None,
+    argv: Sequence[str] = (),
+) -> int:
+    """Configure the isolated Pax home and return the real Pax process status."""
+    _validate_options(args)
+    sequence = _prompt_sequence(args)
+    factory = _extension_factory(extension) if extension is not None else None
+    home = _home()
+    settings = _settings_from_args(args, home)
+    _configure(home, settings, isolated=not settings.interactive)
+    env = os.environ.copy()
+    env.update(
+        {
+            "DS4_PAX_HOME": str(home),
+            "XDG_CONFIG_HOME": str(home / "config"),
+            "XDG_STATE_HOME": str(home / "state"),
+        }
+    )
+    if factory is None:
+        env.pop("DS4_PAX_EXTENSION_FACTORY", None)
+        env.pop("DS4_PAX_EXTENSION_ARGV", None)
+    else:
+        env["DS4_PAX_EXTENSION_FACTORY"] = factory
+        env["DS4_PAX_EXTENSION_ARGV"] = json.dumps(list(argv))
+    if sequence is not None:
+        session_id = str(uuid.uuid4())
+        for index, prompt in enumerate(sequence):
+            command = _pax_command(
+                prompt=prompt,
+                session_id=session_id if index == 0 else None,
+                resume=session_id if index > 0 else None,
+            )
+            code = _run_child(command, env)
+            if code != 0:
+                return code
+        return 0
+    prompt = args.prompt
+    if args.prompt_file is not None:
+        prompt = args.prompt_file.read_bytes().decode("utf-8")
+    return _run_child(_pax_command(prompt=prompt), env)

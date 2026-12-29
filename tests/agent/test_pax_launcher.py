@@ -225,6 +225,96 @@ def test_pax_headless_honors_ds4py_home_for_the_native_store(monkeypatch: pytest
     assert plugin.settings["store_root"] == str(native.resolve())
 
 
+def _install_sequence_python(
+    monkeypatch: pytest.MonkeyPatch,
+    root: Path,
+    *,
+    fail_on: int = 0,
+    python_executable: str | None = None,
+) -> Path:
+    log = root / "sequence.jsonl"
+    executable = root / "bin" / "python"
+    executable.parent.mkdir(parents=True, exist_ok=True)
+    executable.write_text(
+        f"""#!{python_executable or sys.executable}
+import json
+import os
+import sys
+from pathlib import Path
+
+log = Path(os.environ["PAX_SEQ_LOG"])
+with log.open("a", encoding="utf-8") as stream:
+    stream.write(json.dumps(sys.argv[1:]) + chr(10))
+count = len(log.read_text(encoding="utf-8").splitlines())
+fail_on = int(os.environ.get("PAX_SEQ_FAIL_ON", "0"))
+raise SystemExit(1 if fail_on == count else 0)
+"""
+    )
+    executable.chmod(0o755)
+    monkeypatch.setenv("PAX_SEQ_LOG", str(log))
+    monkeypatch.setenv("PAX_SEQ_FAIL_ON", str(fail_on))
+    monkeypatch.setattr(sys, "executable", str(executable))
+    monkeypatch.setenv("PATH", str(root / "empty-bin"))
+    return log
+
+
+def _sequence_args(tmp_path: Path, prompts: list[str]) -> argparse.Namespace:
+    source = tmp_path / "prompts.json"
+    source.write_text(json.dumps(prompts), encoding="utf-8")
+    parser = agent_cli.parser(DefaultAgentExtension())
+    args = parser.parse_args(["--ui", "pax", "--non-interactive", "--model", "custom.gguf", "--ctx", "4096"])
+    args.prompt_sequence_file = source
+    return args
+
+
+def test_pax_headless_sequence_uses_one_conversation_and_stops_on_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    python_executable = sys.executable
+    _prepare_launch(monkeypatch, tmp_path)
+    log = _install_sequence_python(monkeypatch, tmp_path, python_executable=python_executable)
+    args = _sequence_args(tmp_path, ["first", "second", "third", "fourth"])
+
+    assert pax_launcher.run_pax(args) == 0
+
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert len(calls) == 4
+    session_id = calls[0][calls[0].index("--session-id") + 1]
+    assert "--resume" not in calls[0]
+    assert "--prompt=first" in calls[0]
+    for call, prompt in zip(calls[1:], ["second", "third", "fourth"], strict=True):
+        assert call[call.index("--resume") + 1] == session_id
+        assert "--session-id" not in call
+        assert f"--prompt={prompt}" in call
+
+    failed_log = _install_sequence_python(
+        monkeypatch,
+        tmp_path / "fail",
+        fail_on=2,
+        python_executable=python_executable,
+    )
+    failed_args = _sequence_args(tmp_path, ["first", "second", "third"])
+    assert pax_launcher.run_pax(failed_args) == 1
+    assert len(failed_log.read_text().splitlines()) == 2
+
+
+def test_pax_headless_sequence_uses_a_fresh_session_per_trial(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    python_executable = sys.executable
+    _prepare_launch(monkeypatch, tmp_path)
+    log = _install_sequence_python(monkeypatch, tmp_path, python_executable=python_executable)
+    args = _sequence_args(tmp_path, ["first", "second"])
+
+    assert pax_launcher.run_pax(args) == 0
+    assert pax_launcher.run_pax(args) == 0
+
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    first_id = calls[0][calls[0].index("--session-id") + 1]
+    second_id = calls[2][calls[2].index("--session-id") + 1]
+    assert first_id != second_id
+    assert calls[1][calls[1].index("--resume") + 1] == first_id
+    assert calls[3][calls[3].index("--resume") + 1] == second_id
+
+
 @pytest.mark.parametrize(
     "option",
     [
