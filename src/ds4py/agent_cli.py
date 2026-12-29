@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import json
 import sys
 from contextlib import contextmanager, nullcontext
 from importlib.util import find_spec
@@ -29,6 +30,28 @@ if TYPE_CHECKING:
 
 
 _MAX_THINK_LEVEL = 100
+
+
+def _number_not_a_prompt(_digits: str) -> None:
+    """Keep JSON numbers out of decimal conversion so item validation reports them."""
+    return
+
+
+def _read_prompt_sequence(path: Path) -> tuple[str, ...]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"), parse_int=_number_not_a_prompt)
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise Ds4pyError(f"Cannot read prompt sequence {path}: {error}") from error
+    if not isinstance(raw, list) or not raw:
+        raise Ds4pyError(f"Prompt sequence {path} must be a non-empty JSON list of non-empty strings")
+    prompts: list[str] = []
+    for index, item in enumerate(raw, start=1):
+        if not isinstance(item, str) or not item.strip():
+            raise Ds4pyError(f"Prompt sequence {path} item {index} must be a non-empty string")
+        if "\x00" in item:
+            raise Ds4pyError(f"Prompt sequence {path} item {index} must not contain a NUL character")
+        prompts.append(item)
+    return tuple(prompts)
 
 
 def _level(value: str) -> int:
