@@ -46,6 +46,30 @@ uv run --extra agent ds4py \
   --trace /tmp/ds4py-prefill.jsonl
 ```
 
+Run an ordered prompt sequence in one runtime and session by putting a
+nonempty JSON list of prompts in a UTF-8 file:
+
+```json
+[
+  "Remember the code word SATYRN-96. Reply with only OK.",
+  "What code word did I ask you to remember?"
+]
+```
+
+```bash
+uv run --extra agent ds4py \
+  --model /absolute/path/ds4f-q2.gguf \
+  --backend cpu \
+  --non-interactive \
+  --prompt-sequence-file prompts.json
+```
+
+The CLI validates the whole file before opening the model and preserves each
+prompt's surrounding whitespace. Answers print to stdout in order. The first
+failure stops the sequence and returns its status. `--prefix-file` loads once
+before the first prompt, and `--trace` covers the whole sequence. The option
+cannot be combined with `--prompt` or `--prompt-file`, and Pax rejects it.
+
 Read [the agent guide](docs/agent.md) for workspace access, sessions, restore
 paths, and storage.
 

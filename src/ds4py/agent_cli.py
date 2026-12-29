@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import json
 import sys
 from contextlib import contextmanager, nullcontext
 from importlib.util import find_spec
@@ -31,6 +32,28 @@ if TYPE_CHECKING:
 _MAX_THINK_LEVEL = 100
 
 
+def _number_not_a_prompt(_digits: str) -> None:
+    """Keep JSON numbers out of decimal conversion so item validation reports them."""
+    return
+
+
+def _read_prompt_sequence(path: Path) -> tuple[str, ...]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"), parse_int=_number_not_a_prompt)
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise Ds4pyError(f"Cannot read prompt sequence {path}: {error}") from error
+    if not isinstance(raw, list) or not raw:
+        raise Ds4pyError(f"Prompt sequence {path} must be a non-empty JSON list of non-empty strings")
+    prompts: list[str] = []
+    for index, item in enumerate(raw, start=1):
+        if not isinstance(item, str) or not item.strip():
+            raise Ds4pyError(f"Prompt sequence {path} item {index} must be a non-empty string")
+        if "\x00" in item:
+            raise Ds4pyError(f"Prompt sequence {path} item {index} must not contain a NUL character")
+        prompts.append(item)
+    return tuple(prompts)
+
+
 def _level(value: str) -> int:
     level = int(value)
     if not 1 <= level <= _MAX_THINK_LEVEL:
@@ -53,6 +76,7 @@ def parser(extension: AgentExtension | None = None) -> argparse.ArgumentParser:
     prompts = result.add_mutually_exclusive_group()
     prompts.add_argument("--prompt")
     prompts.add_argument("--prompt-file", type=Path)
+    prompts.add_argument("--prompt-sequence-file", type=Path)
     result.add_argument("--system")
     result.add_argument("--prefix-file", type=Path)
     result.add_argument("--trace", type=Path)
@@ -186,6 +210,17 @@ def open_runtime(
         close()
 
 
+async def _run_prompt_sequence(runtime: AgentRuntime, prompts: Sequence[str], *, program: str) -> int:
+    from ds4py.noninteractive import run_noninteractive
+
+    for index, prompt in enumerate(prompts, start=1):
+        code = await run_noninteractive(runtime, prompt, program=program)
+        if code != 0:
+            print(f"{program}: prompt {index} of {len(prompts)} failed", file=sys.stderr)
+            return code
+    return 0
+
+
 def command(
     args: argparse.Namespace,
     *,
@@ -203,6 +238,9 @@ def command(
     prompt = args.prompt
     if args.prompt_file is not None:
         prompt = args.prompt_file.read_bytes().decode("utf-8")
+    prompt_sequence = (
+        _read_prompt_sequence(args.prompt_sequence_file) if args.prompt_sequence_file is not None else None
+    )
     with open_runtime(
         args,
         project_dir,
@@ -223,6 +261,8 @@ def command(
         )
         with trace:
             if args.non_interactive:
+                if prompt_sequence is not None:
+                    return asyncio.run(_run_prompt_sequence(runtime, prompt_sequence, program=extension.program))
                 return asyncio.run(run_noninteractive(runtime, prompt, program=extension.program))
             configure_commands = extension.configure_commands if extension_configured else None
             return asyncio.run(_run_tui(runtime, prompt, configure_commands=configure_commands))
@@ -265,8 +305,13 @@ def main(argv: list[str], *, extension: AgentExtension | None = None) -> int:
     active_extension = DefaultAgentExtension() if extension is None else extension
     arg_parser = parser(active_extension)
     args = arg_parser.parse_args(argv)
-    if args.non_interactive and args.prompt is None and args.prompt_file is None:
-        arg_parser.error("--non-interactive requires --prompt or --prompt-file")
+    if args.prompt_sequence_file is not None:
+        if args.ui == "pax":
+            arg_parser.error("--prompt-sequence-file is not supported with --ui pax")
+        if not args.non_interactive:
+            arg_parser.error("--prompt-sequence-file requires --non-interactive")
+    if args.non_interactive and args.prompt is None and args.prompt_file is None and args.prompt_sequence_file is None:
+        arg_parser.error("--non-interactive requires --prompt, --prompt-file, or --prompt-sequence-file")
     project_dir = Path.cwd()
     try:
         if args.ui == "pax":
