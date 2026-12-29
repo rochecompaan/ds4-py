@@ -41,7 +41,7 @@
 - Consumes: `pathlib.Path`, `json.loads`, and `Ds4pyError`.
 - Produces: `_read_prompt_sequence(path: Path) -> tuple[str, ...]`, returning validated prompts without modifying them.
 
-- [ ] **Step 1: Write failing validation tests**
+- [x] **Step 1: Write failing validation tests**
 
 Add `test_read_prompt_sequence_preserves_whitespace`, asserting that a file containing `["  first \\n", "\\tsecond  "]` returns exactly those two strings.
 
@@ -55,7 +55,7 @@ Add parameterized `test_read_prompt_sequence_rejects_invalid_content` cases for:
 
 Add `test_read_prompt_sequence_reports_file_and_utf8_errors` for a missing path and bytes `b'["ok", "' + bytes([0xFF]) + b'"]'`; both diagnostics must name the path.
 
-- [ ] **Step 2: Run the tests and verify they fail**
+- [x] **Step 2: Run the tests and verify they fail**
 
 Run:
 
@@ -65,7 +65,7 @@ devenv shell -- bash -lc 'uv run --frozen --extra agent pytest tests/agent/test_
 
 Expected: collection fails because `ds4py.agent_cli._read_prompt_sequence` does not exist.
 
-- [ ] **Step 3: Implement complete-file validation**
+- [x] **Step 3: Implement complete-file validation**
 
 In `src/ds4py/agent_cli.py`, add `json` as a standard-library import and implement:
 
@@ -77,11 +77,11 @@ Use `path.read_text(encoding="utf-8")` and `json.loads`. Supply a `parse_int` ca
 
 Reject a non-list or empty list with a path-bearing nonempty-list message. Iterate the whole list before returning; reject non-strings and whitespace-only strings with their 1-based positions, then reject NUL-containing strings with their positions. Return a tuple of the original strings.
 
-- [ ] **Step 4: Run the validation tests and verify they pass**
+- [x] **Step 4: Run the validation tests and verify they pass**
 
 Run the Task 1 test command. Expected: all validation tests pass.
 
-- [ ] **Step 5: Commit the validation unit**
+- [x] **Step 5: Commit the validation unit**
 
 ```bash
 git add src/ds4py/agent_cli.py tests/agent/test_prompt_sequence.py
@@ -98,7 +98,7 @@ git commit -m "feat(cli): validate prompt sequence files"
 - Consumes: `_read_prompt_sequence(path: Path) -> tuple[str, ...]`, `open_runtime()`, `run_noninteractive()`, and the existing `AgentExtension` composition path.
 - Produces: parser option `--prompt-sequence-file PATH` and `_run_prompt_sequence(runtime: AgentRuntime, prompts: Sequence[str], *, program: str) -> int`.
 
-- [ ] **Step 1: Write failing option and execution tests**
+- [x] **Step 1: Write failing option and execution tests**
 
 Add parameterized `test_prompt_sequence_rejects_invalid_option_combinations` for:
 
@@ -114,7 +114,7 @@ Add `test_prompt_sequence_validation_precedes_runtime_open` using a valid first 
 
 Add `test_prompt_sequence_loads_prefix_once_and_traces_all_prompts`. Record composition events with the existing fake-runtime style from `test_noninteractive.py`; provide both `--prefix-file` and `--trace`. Assert one prefix load before `trace-enter`, both prompt runs between `trace-enter` and `trace-exit`, and runtime/engine close after tracing.
 
-- [ ] **Step 2: Write the failing real-runtime regression test**
+- [x] **Step 2: Write the failing real-runtime regression test**
 
 Add parameterized `test_prompt_sequence_runs_one_real_runtime_and_session`, with prompt pairs `("first", "second")` and `("repeat", "repeat")`.
 
@@ -125,7 +125,7 @@ Use `fake_engine(script=scripted_rounds("one", "two"))`, a counted `ds4py.open` 
 - Two `run_start` and two `run_end` records in that session's `events.jsonl`.
 - The final step snapshot's string contents are the first prompt, `one`, second prompt, and `two`, proving the second request retained the first exchange and repeated prompts keep both exchanges.
 
-- [ ] **Step 3: Run the new tests and verify they fail**
+- [x] **Step 3: Run the new tests and verify they fail**
 
 Run:
 
@@ -135,7 +135,7 @@ devenv shell -- bash -lc 'uv run --frozen --extra agent pytest tests/agent/test_
 
 Expected: validation tests still pass; new tests fail at argparse because `--prompt-sequence-file` is unrecognized.
 
-- [ ] **Step 4: Wire parser guards and sequence execution**
+- [x] **Step 4: Wire parser guards and sequence execution**
 
 In `parser()`, add `prompts.add_argument("--prompt-sequence-file", type=Path)` to the existing prompt mutual-exclusion group.
 
@@ -160,7 +160,7 @@ Import `Sequence` under `TYPE_CHECKING` and quote the runtime annotation if need
 
 In `command()`, read the sequence into `tuple[str, ...] | None` before `open_runtime()`. Keep single-prompt decoding unchanged. Inside the existing trace context and noninteractive branch, call `_run_prompt_sequence()` when a sequence was supplied; otherwise keep the current single `asyncio.run(run_noninteractive(...))` call. Do not alter interactive routing.
 
-- [ ] **Step 5: Run focused tests and verify they pass**
+- [x] **Step 5: Run focused tests and verify they pass**
 
 Run the Task 2 test command plus the existing noninteractive and composition tests:
 
@@ -170,7 +170,7 @@ devenv shell -- bash -lc 'uv run --frozen --extra agent pytest tests/agent/test_
 
 Expected: all tests pass, including both real-runtime prompt pairs.
 
-- [ ] **Step 6: Commit the CLI feature and regression coverage**
+- [x] **Step 6: Commit the CLI feature and regression coverage**
 
 ```bash
 git add src/ds4py/agent_cli.py tests/agent/test_prompt_sequence.py
@@ -188,7 +188,7 @@ git commit -m "feat(cli): run ordered prompt sequences"
 - Consumes: the completed `ds4py --non-interactive --prompt-sequence-file PATH` CLI.
 - Produces: user documentation, live dependent-prompt evidence, required check results, a pushed branch, and a reviewed pull request.
 
-- [ ] **Step 1: Document the option**
+- [x] **Step 1: Document the option**
 
 In the README's agent examples, add a UTF-8 JSON example containing two prompts and a command using `--non-interactive --prompt-sequence-file prompts.json`. State that prompts share one runtime/session, run in order, preserve whitespace, stop at the first failure, and that `--prefix-file` loads once while `--trace` covers the sequence. State the mutual exclusions and Pax refusal briefly.
 
@@ -213,7 +213,7 @@ devenv shell -- bash -lc 'uv run --frozen --extra agent ds4py --non-interactive 
 
 Expected: exit 0, first answer `OK`, and second answer containing `SATYRN-96`. Save the exact command, status, stdout, and any stderr for the PR body. If no live model is available, report the blocker instead of claiming this criterion is met.
 
-- [ ] **Step 3: Run the complete required verification**
+- [x] **Step 3: Run the complete required verification**
 
 Run:
 
@@ -224,7 +224,7 @@ devenv shell -- bash -lc 'uv run --frozen --extra agent pytest -m "not build and
 
 Expected: the complete static gate passes and the portable suite has no failures. Packaging and CI checks are not required because this branch changes neither.
 
-- [ ] **Step 4: Commit documentation and plan evidence**
+- [x] **Step 4: Commit documentation and plan evidence**
 
 Review `git status` and `git diff`, stage only the README and completed plan checkboxes, then commit:
 
