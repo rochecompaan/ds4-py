@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Protocol, TypeIs, cast
 
 from pydantic_ai.messages import (
     InstructionBaselinePart,
+    InstructionCapabilityPart,
     InstructionDeltaPart,
     InstructionPart,
     ModelMessage,
@@ -156,6 +157,9 @@ class MessageRenderer:
                 index += 1
             elif isinstance(part, (SystemPromptPart, InstructionPart)):
                 append("system", part.content)
+                index += 1
+            elif isinstance(part, InstructionCapabilityPart):
+                append("system", stable_text(part.model_content()))
                 index += 1
             elif isinstance(part, UserPromptPart):
                 append("user", cast("str", part.content))
