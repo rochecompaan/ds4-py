@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from pydantic_ai import Agent, UsageLimits
 from pydantic_ai.messages import (
     InstructionCapabilityPart,
     ModelMessage,
@@ -17,11 +18,13 @@ from pydantic_ai.messages import (
     OperatorText,
     RetryFeedbackPart,
     RetryInfo,
+    SystemPromptPart,
     TextPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
 )
+from pydantic_ai_harness.wrap_up_at_limits import WrapUpAtLimits, wrapped_up_by
 from test_context_strategy import RecordingOwner, _tool_agent, fake_engine, prepared_tool_binder
 
 import ds4py
@@ -35,7 +38,9 @@ from ds4py.capabilities.context import ContextRequest, RoomResult
 from ds4py.capabilities.system_notes import DS4SystemNotes
 from ds4py.context_paging.history import ModelTurnHistoryItem, project_history
 from ds4py.engine.lifecycle import SessionEvent
+from ds4py.engine.sampling import SamplingPolicy
 from ds4py.errors import EngineError
+from ds4py.model import DS4Model
 
 
 def script(prompt: Any, generated: Any) -> int:
@@ -88,6 +93,46 @@ def test_compaction_handles_instruction_capability_parts(
         assert result.summary == "durable state"
         assert result.dropped == 2
         assert result.kept == 2
+
+
+def test_compaction_after_wrap_up_limit_keeps_bound_history() -> None:
+    async def scenario() -> None:
+        with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=FakeNative(script=script)) as engine:
+            session = engine.session()
+            binder = MessageBinder(session)
+            model = DS4Model(session, binder=binder, sampling=SamplingPolicy(seed=1))
+            model.context_owner = LLMCompaction(binder)
+            agent: Agent[Any, str] = Agent(model, capabilities=[WrapUpAtLimits()])
+            first = await agent.run("old " * 500, usage_limits=UsageLimits(request_limit=10))
+            second = await agent.run(
+                "second",
+                message_history=first.all_messages(),
+                usage_limits=UsageLimits(request_limit=1),
+            )
+            messages = list(second.all_messages())
+            assert wrapped_up_by(messages) == "request_limit"
+
+            result = await LLMCompaction(binder).compact_messages(messages, reason="manual")
+
+            assert result.dropped >= 2
+            assert result.kept >= 1
+            assert any(
+                isinstance(message, ModelRequest)
+                and any(
+                    isinstance(part, (SystemPromptPart, InstructionCapabilityPart))
+                    and "budget allows only" in str(getattr(part, "content", ""))
+                    for part in message.parts
+                )
+                for message in messages
+            )
+            third = await agent.run(
+                "third",
+                message_history=messages,
+                usage_limits=UsageLimits(request_limit=10),
+            )
+            assert third.output == "durable state"
+
+    asyncio.run(scenario())
 
 
 def test_compaction_rewrites_live_history_and_continues_without_rewrite(monkeypatch: pytest.MonkeyPatch) -> None:
