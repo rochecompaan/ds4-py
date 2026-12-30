@@ -50,7 +50,8 @@ lists the available commands.
 
 ## Run one prompt
 
-A noninteractive run needs `--prompt` or `--prompt-file`:
+A noninteractive run needs `--prompt`, `--prompt-file`, or
+`--prompt-sequence-file`:
 
 ```bash
 uv run --extra agent ds4py \
