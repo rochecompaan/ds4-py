@@ -23,7 +23,7 @@ from ds4py.engine.session import Engine
 from ds4py.engine.tool_syntax import make_parser
 from ds4py.engine.tool_syntax.render import render_tool_call
 
-FAMILIES = ("deepseek4", "deepseek41", "glm", "qwen")
+FAMILIES = ("deepseek4", "deepseek41", "glm", "qwen", "mistral5")
 
 
 def fake_engine(family: Any, *, think: Any = ThinkMode.NONE, script: Any = None) -> Engine:
@@ -34,6 +34,7 @@ def fake_engine(family: Any, *, think: Any = ThinkMode.NONE, script: Any = None)
         is_glm_dsa=family == "glm",
         is_qwen4=family in ("qwen", "hermes"),
         is_mellum=family == "hermes",
+        is_mistral5=family == "mistral5",
     )
     return ds4py.open(
         "f.gguf",
@@ -54,7 +55,7 @@ def parse(data: Any, engine: Any, *, bytewise: Any = False) -> Any:
             parser.feed(bytes([byte]))
     else:
         parser.feed(data)
-    return parser.finish()
+    return parser.finish(end_of_turn=engine.info.is_mistral5)
 
 
 def contains(tokens: Any, expected: Any) -> Any:
@@ -70,6 +71,7 @@ def test_restored_assistant_tool_call_round_trips_through_family_parser(family: 
         "deepseek41": "</｜DSML｜ parameter>",
         "glm": "</arg_value>",
         "qwen": "</parameter>",
+        "mistral5": "[ARGS]",
     }[family]
     args = {"path": f"before{closing}after"}
     response = ModelResponse(
@@ -90,7 +92,9 @@ def test_restored_assistant_tool_call_round_trips_through_family_parser(family: 
         assert len(snapshot.calls) == 1
         assert snapshot.calls[0].name == "read_file"
         assert dict(snapshot.calls[0].args) == args
-        marker = "｜DSML｜" if family.startswith("deepseek") else "<tool_call>"
+        marker = (
+            "｜DSML｜" if family.startswith("deepseek") else "[TOOL_CALLS]" if family == "mistral5" else "<tool_call>"
+        )
         assert SPECIAL_TOKENS[marker] in tokens
 
 
@@ -454,13 +458,15 @@ def test_qwen_rejects_integers_that_parser_would_restore_as_strings(value: Any) 
 @pytest.mark.parametrize("family", FAMILIES)
 @pytest.mark.parametrize("bytewise", [False, True])
 def test_safe_structural_names_round_trip_exactly(family: Any, bytewise: Any) -> None:
-    response = ModelResponse([ToolCallPart("safe tool", {"safe key": "value"})])
+    name = "safe_tool" if family == "mistral5" else "safe tool"
+    key = "safe_key" if family == "mistral5" else "safe key"
+    response = ModelResponse([ToolCallPart(name, {key: "value"})])
 
     snapshot = restored_snapshot(response, family, bytewise)
 
     assert snapshot.state == "DONE", snapshot.error
-    assert snapshot.calls[0].name == "safe tool"
-    assert dict(snapshot.calls[0].args) == {"safe key": "value"}
+    assert snapshot.calls[0].name == name
+    assert dict(snapshot.calls[0].args) == {key: "value"}
 
 
 @pytest.mark.parametrize("bytewise", [False, True])
@@ -500,6 +506,11 @@ def test_glm_argument_key_uses_existing_closing_tag_escaping(bytewise: Any) -> N
         ("qwen", "safe", " padded "),
         ("qwen", "", "safe"),
         ("qwen", "safe", ""),
+        ("mistral5", "bad[name", "safe"),
+        ("mistral5", "bad name", "safe"),
+        ("mistral5", "bad\tname", "safe"),
+        ("mistral5", "", "safe"),
+        ("mistral5", "safe", ""),
     ],
 )
 def test_render_rejects_nonrepresentable_structural_names(family: Any, name: Any, key: Any) -> None:

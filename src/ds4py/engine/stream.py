@@ -164,11 +164,11 @@ class RoundStream:
         self.control.resume()
         self.finalized = False
 
-    def finalize(self, *, parser: bool, emit: Callable[[Event], None]) -> None:
+    def finalize(self, *, parser: bool, end_of_turn: bool = False, emit: Callable[[Event], None]) -> None:
         if self.finalized:
             return
         if parser:
-            self.snapshot = self.parser.finish()
+            self.snapshot = self.parser.finish(end_of_turn=end_of_turn)
         deltas = self.decoder.finish()
         if not self.snapshot.in_think:
             self._match_control(bytes(self._control_pending))

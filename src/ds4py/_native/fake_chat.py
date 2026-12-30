@@ -46,6 +46,8 @@ _SPECIAL_TEXTS = (
     "[/MODEL_SETTINGS]",
     "[TOOL_RESULTS]",
     "[/TOOL_RESULTS]",
+    "[TOOL_CALLS]",
+    "[ARGS]",
 )
 SPECIAL_TOKENS = {text: 257 + index for index, text in enumerate(_SPECIAL_TEXTS)}
 _SPECIAL_TEXT_BY_ID = {token: text.encode() for text, token in SPECIAL_TOKENS.items()}
