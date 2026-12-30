@@ -64,10 +64,32 @@ def test_no_make(tmp_path: Path, fake_tree: Any, monkeypatch: pytest.MonkeyPatch
         build_library(fake_tree, backend="cpu", out_dir=tmp_path / "out")
 
 
-def test_rocm_is_refused(tmp_path: Path, fake_tree: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_rocm_needs_linux_or_hipcc(tmp_path: Path, fake_tree: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     only_tools(tmp_path, monkeypatch, "cc", "make")
-    with pytest.raises(BuildError, match="backend rocm is not supported by ds4py build yet"):
-        build_library(fake_tree, backend="rocm", out_dir=tmp_path / "out")
+    if sys.platform == "darwin":
+        with pytest.raises(BuildError, match="backend rocm needs Linux"):
+            build_library(fake_tree, backend="rocm", out_dir=tmp_path / "out")
+    else:
+        with pytest.raises(BuildError, match="backend rocm needs hipcc"):
+            build_library(fake_tree, backend="rocm", out_dir=tmp_path / "out")
+
+
+def test_rocm_build_records_rocm_manifest_backend(
+    cc: Any, fake_tree: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ds4py.abi.manifest import Manifest, manifest_path
+
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(build, "_preflight", lambda *a: cc)
+
+    def native_make(farm: Any, backend: Any, *args: Any) -> None:
+        seen["backend"] = backend
+        (farm / LIB_NAME).write_bytes(b"native library")
+
+    monkeypatch.setattr(build, "_run_make", native_make)
+    lib = build_library(fake_tree, backend="rocm", out_dir=tmp_path / "out", cc=cc)
+    assert seen["backend"] == "rocm"
+    assert Manifest.read(manifest_path(lib)).backend == "rocm"
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="metal builds on macOS")

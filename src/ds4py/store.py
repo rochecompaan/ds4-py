@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, SupportsIndex, cast
 
 from ds4py._json import is_string_key_mapping
+from ds4py._native.protocol import LEGACY_MODEL_ID_FOR_RENUMBERED
 from ds4py.errors import StoreError
 
 if TYPE_CHECKING:
@@ -31,6 +32,7 @@ KV_HEADER = struct.Struct(">8sIQ")
 KV_MAGIC = b"DS4PYKV\0"
 KV_VERSION = 1
 SAVE_FORMAT_VERSION = 2
+SAVE_FORMAT_VERSION_V3 = 3
 _KV_FILE = "session.kv"
 _SAVE_FILE = "save.json"
 _MAX_UINT32 = 2**32 - 1
@@ -159,14 +161,24 @@ class SaveRecord:
     tokens_sha256: str
     segments: tuple[SegmentProvenance, ...]
     request_view: tuple[ModelMessage, ...] | None = None
+    model_family: str | None = None
     version: int = SAVE_FORMAT_VERSION
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "version", _integer(self.version, "version"))
-        if self.version not in (1, SAVE_FORMAT_VERSION):
+        if self.version not in (1, SAVE_FORMAT_VERSION, SAVE_FORMAT_VERSION_V3):
             raise ValueError(f"unsupported save record version {self.version}")
         if self.version == 1 and self.request_view is not None:
             raise ValueError("v1 save records must not contain request_view")
+        model_family = self.model_family
+        if model_family is not None:
+            model_family = _string(model_family, "model_family")
+            object.__setattr__(self, "model_family", model_family)
+        if self.version == SAVE_FORMAT_VERSION_V3:
+            if model_family is None or model_family == "":
+                raise ValueError("v3 save records must contain a nonempty model_family")
+        elif model_family is not None:
+            raise ValueError("model_family is only allowed on v3 save records")
         if self.request_view is not None:
             from pydantic_ai.messages import ModelRequest, ModelResponse  # noqa: PLC0415 - Keep the optional harness lazy at import time.
 
@@ -240,6 +252,8 @@ class SaveRecord:
             "tokens_sha256": self.tokens_sha256,
             "segments": [segment.to_dict() for segment in self.segments],
         }
+        if self.model_family is not None:
+            data["model_family"] = self.model_family
         if self.request_view is not None:
             from pydantic_ai.messages import ModelMessagesTypeAdapter  # noqa: PLC0415 - Keep the optional harness lazy at import time.
 
@@ -305,6 +319,7 @@ class SaveRecord:
             tokens_sha256=_string(data["tokens_sha256"], "tokens_sha256"),
             segments=tuple(SegmentProvenance.from_dict(_mapping(item, "segment")) for item in raw_segments),
             request_view=request_view,
+            model_family=None if data.get("model_family") is None else _string(data["model_family"], "model_family"),
         )
 
 
@@ -526,12 +541,31 @@ class SessionStore:
         return self.read_record(path), path
 
     def validate_for_engine(self, record: SaveRecord, info: EngineInfo) -> None:
-        """Refuse a record saved by another model identity or quantization."""
-        if record.model_id != info.model_id:
-            raise StoreError(
-                f"session {record.session_id}: model id {record.model_id} does "
-                f"not match the engine model id {info.model_id}"
-            )
+        """Refuse a record saved by another model identity, family, or quantization."""
+        if record.version == SAVE_FORMAT_VERSION_V3:
+            if record.model_family != info.family:
+                raise StoreError(
+                    f"session {record.session_id}: model family {record.model_family!r} does "
+                    f"not match the engine family {info.family!r}"
+                )
+            if record.model_id != info.model_id:
+                raise StoreError(
+                    f"session {record.session_id}: model id {record.model_id} does "
+                    f"not match the engine model id {info.model_id}"
+                )
+        else:
+            if info.is_mistral5:
+                raise StoreError(
+                    f"session {record.session_id}: Mistral 5 records require a v3 save record with a model_family"
+                )
+            # Legacy dense qwen35/Bonsai used IDs 8/9 before downstream variants
+            # were renumbered to 11/12 to avoid colliding with Mistral Nano/Flash.
+            legacy_id = LEGACY_MODEL_ID_FOR_RENUMBERED.get(info.model_id, info.model_id)
+            if record.model_id != legacy_id:
+                raise StoreError(
+                    f"session {record.session_id}: model id {record.model_id} does "
+                    f"not match the engine model id {info.model_id}"
+                )
         if record.quant_bits != info.routed_quant_bits:
             raise StoreError(
                 f"session {record.session_id}: quant bits {record.quant_bits} "

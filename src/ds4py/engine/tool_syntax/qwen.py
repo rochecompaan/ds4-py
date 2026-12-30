@@ -64,8 +64,14 @@ class Qwen(DelimiterParser):
     _parameter_close = _PARAMETER_CLOSE
     _family = "Qwen"
 
-    def __init__(self, *, structural_greedy: bool = True) -> None:
-        super().__init__()
+    def __init__(
+        self,
+        *,
+        structural_greedy: bool = True,
+        think_open: bytes = b"<think>",
+        think_close: bytes = b"</think>",
+    ) -> None:
+        super().__init__(think_open, think_close)
         self.structural_greedy = structural_greedy
 
     @override

@@ -266,6 +266,53 @@ def test_validate_for_engine_accepts_the_matching_model_and_quant(
     store.validate_for_engine(record(), engine_info())
 
 
+def test_save_record_v3_requires_a_nonempty_family() -> None:
+    with pytest.raises(ValueError, match="nonempty model_family"):
+        record(version=3)
+    with pytest.raises(ValueError, match="nonempty model_family"):
+        record(version=3, model_family="")
+
+
+def test_save_record_v1_and_v2_reject_a_family() -> None:
+    with pytest.raises(ValueError, match="only allowed on v3"):
+        record(version=2, model_family="mistral5")
+    with pytest.raises(ValueError, match="only allowed on v3"):
+        record(version=1, model_family="mistral5")
+
+
+def test_save_record_v3_round_trips_family_and_id() -> None:
+    original = record(version=3, model_family="mistral5", model_id=8)
+    data = original.to_dict()
+    assert data["model_family"] == "mistral5"
+    assert SaveRecord.from_dict(data) == original
+    assert "model_family" not in record().to_dict()
+
+
+def test_validate_for_engine_v3_requires_matching_family(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    info = engine_info(family="mistral5", is_mistral5=True, model_id=8)
+    store.validate_for_engine(record(version=3, model_family="mistral5", model_id=8), info)
+    with pytest.raises(StoreError, match="family"):
+        store.validate_for_engine(record(version=3, model_family="qwen", model_id=8), info)
+
+
+def test_validate_for_engine_mistral_rejects_family_less_legacy(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    info = engine_info(family="mistral5", is_mistral5=True, model_id=8)
+    with pytest.raises(StoreError, match="v3"):
+        store.validate_for_engine(record(model_id=8), info)
+
+
+def test_validate_for_engine_renumbered_downstream_accepts_legacy_ids(tmp_path: Path) -> None:
+    store = SessionStore(tmp_path)
+    dense = engine_info(family="qwen", model_id=11)
+    bonsai = engine_info(family="deepseek4", is_deepseek41=False, model_id=12)
+    store.validate_for_engine(record(model_id=8), dense)
+    store.validate_for_engine(record(model_id=9), bonsai)
+    with pytest.raises(StoreError, match="model id"):
+        store.validate_for_engine(record(model_id=9), dense)
+
+
 def test_streaming_save_accepts_payload_larger_than_uint32(tmp_path: Path) -> None:
     store = SessionStore(tmp_path)
     path = tmp_path / "large.kv"

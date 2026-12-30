@@ -24,6 +24,28 @@ def test_glm_defaults_unless_set() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("model_id", "min_p"),
+    [(8, 0.05), (9, 0.05), (10, 0.005)],
+)
+def test_mistral_fallback_min_p_by_model_id(model_id: int, min_p: float) -> None:
+    mistral = replace(INFO, family="mistral5", is_mistral5=True, model_id=model_id)
+    assert SamplingPolicy.for_engine(mistral).min_p == min_p
+    assert SamplingPolicy.for_engine(mistral, min_p=0.1).min_p == 0.1
+
+
+def test_mini_min_p_requires_mistral_identity() -> None:
+    # A non-Mistral variant that happens to use ID 10 keeps the normal default.
+    assert SamplingPolicy.for_engine(replace(INFO, model_id=10)).min_p == 0.05
+    # Mistral identity + ID 10 selects the tight Mini default.
+    mini = replace(INFO, family="mistral5", is_mistral5=True, model_id=10)
+    assert SamplingPolicy.for_engine(mini).min_p == 0.005
+    nano = replace(INFO, family="mistral5", is_mistral5=True, model_id=8)
+    flash = replace(INFO, family="mistral5", is_mistral5=True, model_id=9)
+    assert SamplingPolicy.for_engine(nano).min_p == 0.05
+    assert SamplingPolicy.for_engine(flash).min_p == 0.05
+
+
 def _qwen4_native() -> FakeNative:
     return FakeNative(
         info=replace(INFO, family="qwen", is_qwen4=True, is_qwen4_35b=True),
@@ -108,6 +130,61 @@ def test_qwen4_sampling_falls_back_when_optional_native_symbol_is_absent() -> No
     native.absent.add("ds4_apply_qwen4_sampling_defaults")
     with ds4py.open("f.gguf", native=native, seed=3) as engine:
         assert engine.sampling_defaults == SamplingPolicy(seed=3)
+
+
+def _mistral_native(model_id: int = 8, model_id_str: str = "mistral-5-nano") -> FakeNative:
+    return FakeNative(
+        info=replace(
+            INFO,
+            family="mistral5",
+            is_mistral5=True,
+            model_id=model_id,
+            mistral5_model_id=model_id_str,
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("model_id", "model_id_str", "min_p"),
+    [
+        (8, "mistral-5-nano", 0.05),
+        (9, "mistral-5-flash", 0.05),
+        (10, "mistral-5-mini", 0.005),
+    ],
+)
+def test_mistral_native_sampling_defaults_min_p(model_id: int, model_id_str: str, min_p: float) -> None:
+    with ds4py.open(
+        "f.gguf",
+        native=_mistral_native(model_id, model_id_str),
+        think=ThinkMode.HIGH,
+        seed=1,
+    ) as engine:
+        assert engine.info.is_mistral5 and engine.info.has_native_sampling_defaults
+        assert engine.sampling_defaults == SamplingPolicy(
+            temperature=1.0,
+            top_p=1.0,
+            min_p=ctypes.c_float(min_p).value,
+            top_k=0,
+            seed=1,
+        )
+
+
+def test_mistral_explicit_zero_min_p_is_preserved() -> None:
+    with ds4py.open(
+        "f.gguf",
+        native=_mistral_native(),
+        think=ThinkMode.HIGH,
+    ) as engine:
+        engine.configure_sampling(min_p=0.0)
+        assert engine.sampling_defaults.min_p == 0.0
+
+
+def test_mistral_sampling_falls_back_without_native_defaults() -> None:
+    native = _mistral_native()
+    native.absent.add("ds4_apply_qwen4_sampling_defaults")
+    with ds4py.open("f.gguf", native=native, think=ThinkMode.HIGH) as engine:
+        assert engine.info.has_native_sampling_defaults is False
+        assert engine.sampling_defaults == SamplingPolicy.for_engine(engine.info)
 
 
 def test_rng_seed() -> None:

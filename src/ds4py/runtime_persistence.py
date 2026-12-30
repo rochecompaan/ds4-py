@@ -22,7 +22,7 @@ from pydantic_ai_harness.step_persistence._messages import restore_instructions
 
 from ds4py._pydantic_ai_compat import preserve_legacy_retry_metadata
 from ds4py.errors import VisionUnsupported
-from ds4py.store import SaveRecord, token_digest
+from ds4py.store import SAVE_FORMAT_VERSION, SAVE_FORMAT_VERSION_V3, SaveRecord, token_digest
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -152,8 +152,13 @@ def build_save_record(  # noqa: PLR0913 - The pure builder mirrors the save reco
     tokens: Sequence[int],
     segments: Sequence[SegmentProvenance],
     request_view: Sequence[ModelMessage] | None = None,
+    family: str | None = None,
 ) -> SaveRecord:
-    """Build one save record, computing only token count and digest."""
+    """Build one save record, computing only token count and digest.
+
+    A non-``None`` ``family`` selects v3 with an explicit model-family string;
+    family-less writers stay v2 so old readers keep consuming them.
+    """
     return SaveRecord(
         session_id=session_id,
         conversation_id=session_id,
@@ -170,4 +175,6 @@ def build_save_record(  # noqa: PLR0913 - The pure builder mirrors the save reco
         tokens_sha256=token_digest(tokens),
         segments=tuple(segments),
         request_view=None if request_view is None else tuple(request_view),
+        model_family=family,
+        version=SAVE_FORMAT_VERSION_V3 if family is not None else SAVE_FORMAT_VERSION,
     )

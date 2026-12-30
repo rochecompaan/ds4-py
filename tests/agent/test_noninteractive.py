@@ -280,7 +280,7 @@ def test_agent_cli_maps_engine_sampling_policy_history_and_workspace(
 
     class Engine:
         def __init__(self, think: Any) -> None:
-            self.info = SimpleNamespace(is_glm_dsa=False)
+            self.info = SimpleNamespace(is_glm_dsa=False, model_id=0, is_mistral5=False)
             self.think = think
             self.exited = False
 
@@ -442,7 +442,7 @@ def test_agent_cli_interactive_constructs_and_runs_tui(
     created = []
 
     class Engine:
-        info = SimpleNamespace(is_glm_dsa=False)
+        info = SimpleNamespace(is_glm_dsa=False, model_id=0, is_mistral5=False)
 
         def __enter__(self) -> Any:
             return self

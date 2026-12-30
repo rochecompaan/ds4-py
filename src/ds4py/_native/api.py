@@ -182,7 +182,11 @@ class LibNative:
                     if self.backend == "metal"
                     else {}
                 )
-                inspect_model(self.lib.path, config, second)
+                inspection = inspect_model(self.lib.path, config, second)
+                if inspection.is_mistral5 and config.mtp_path is not None:
+                    raise EngineError(  # noqa: TRY301 - Reject before parent open, inside the guarded lock scope.
+                        "Mistral 5 has an embedded predictor, not an external mtp_path drafter"
+                    )
                 options = engine_options(config, profile=self.lib.manifest.abi_profile)
                 raw = C.c_void_p()
                 with _open_environment(second, sources):
@@ -246,10 +250,15 @@ class NativeEngine(_Handle):
 
         deep, glm, qwen = get("is_deepseek41"), get("is_glm_dsa"), get("is_qwen4")
         mellum = get("is_mellum") if self._lib.has("ds4_engine_is_mellum") else False
+        mistral5 = get("is_mistral5") if self._lib.has("ds4_engine_is_mistral5") else False
+        mistral5_model_id = (
+            get("mistral5_model_id").decode() if mistral5 and self._lib.has("ds4_engine_mistral5_model_id") else None
+        )
+        has_sampling_defaults = self._lib.has("ds4_apply_qwen4_sampling_defaults")
         return EngineInfo(
             get("model_name").decode(),
             get("model_id"),
-            family_of(deepseek41=deep, glm=glm, qwen=qwen, mellum=mellum),
+            family_of(deepseek41=deep, glm=glm, qwen=qwen, mellum=mellum, mistral5=mistral5),
             deep,
             glm,
             qwen,
@@ -259,9 +268,12 @@ class NativeEngine(_Handle):
             get("vocab_size"),
             mellum,
             is_qwen4_35b=get("is_qwen4_35b") if self._lib.has("ds4_engine_is_qwen4_35b") else False,
+            is_mistral5=mistral5,
+            mistral5_model_id=mistral5_model_id,
             mtp_exact_sampling=(get("mtp_exact_sampling") if self._lib.has("ds4_engine_mtp_exact_sampling") else False),
             has_speculative=self._lib.has("ds4_session_eval_speculative"),
-            has_qwen4_sampling_defaults=self._lib.has("ds4_apply_qwen4_sampling_defaults"),
+            has_native_sampling_defaults=has_sampling_defaults,
+            has_qwen4_sampling_defaults=has_sampling_defaults,
         )
 
     def tokenize(self, text: str, *, rendered: bool = False) -> list[int]:
@@ -303,7 +315,7 @@ class NativeEngine(_Handle):
         """Copy borrowed effort text to Python, or return None; worker only."""
         return chat.qwen_reasoning_effort(self, mode)
 
-    def apply_qwen4_sampling_defaults(self, mode: int, options: SamplingOptionsInput) -> SamplingOptionsInput:
+    def apply_native_sampling_defaults(self, mode: int, options: SamplingOptionsInput) -> SamplingOptionsInput:
         native = structs.SamplingOptions(**asdict(options))
         self._call("ds4_apply_qwen4_sampling_defaults", mode, C.byref(native))
         return replace(
@@ -314,6 +326,10 @@ class NativeEngine(_Handle):
             top_k=native.top_k,
             presence_penalty=native.presence_penalty,
         )
+
+    def apply_qwen4_sampling_defaults(self, mode: int, options: SamplingOptionsInput) -> SamplingOptionsInput:
+        """Compatibility alias for the shared Qwen4/Mistral sampling helper."""
+        return self.apply_native_sampling_defaults(mode, options)
 
     def token_text(self, token: int) -> bytes:
         length = C.c_size_t()

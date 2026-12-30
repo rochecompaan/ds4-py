@@ -31,7 +31,15 @@ from ds4py.errors import EngineError, StoreError
 from ds4py.model import DS4Model
 from ds4py.noninteractive import run_noninteractive
 from ds4py.runtime import AgentRuntime
-from ds4py.store import KV_HEADER, KV_MAGIC, KV_VERSION, SessionStore, token_digest
+from ds4py.store import (
+    KV_HEADER,
+    KV_MAGIC,
+    KV_VERSION,
+    SAVE_FORMAT_VERSION,
+    SAVE_FORMAT_VERSION_V3,
+    SessionStore,
+    token_digest,
+)
 
 READ_CALL = "<tool_call><function=read_file><parameter=path>hello.txt</parameter></function></tool_call>"
 
@@ -53,10 +61,19 @@ def fake_engine(
         name="fake-ds4",
         model_id=model_id,
         family=family,
-        is_deepseek41=False,
-        is_glm_dsa=False,
-        is_qwen4=family == "qwen",
+        is_deepseek41=family == "deepseek41",
+        is_glm_dsa=family == "glm",
+        is_qwen4=family in ("qwen", "hermes"),
+        is_mellum=family == "hermes",
+        is_mistral5=family == "mistral5",
     )
+    if family == "mistral5":
+        info = replace(
+            info,
+            mistral5_model_id={8: "mistral-5-nano", 9: "mistral-5-flash", 10: "mistral-5-mini"}.get(
+                model_id, "mistral-5"
+            ),
+        )
     if quant_bits is not None:
         info = replace(info, routed_quant_bits=quant_bits)
     native = (
@@ -1250,5 +1267,102 @@ def test_switch_restore_failure_skips_after_and_records_target_error(
 
         try:
             asyncio.run(scenario())
+        finally:
+            asyncio.run(runtime.close())
+
+
+def test_build_save_record_selects_v3_only_with_a_family() -> None:
+    from pydantic_ai_harness.step_persistence import ContinuableSnapshot
+
+    from ds4py.runtime_persistence import build_save_record
+    from ds4py.store import SegmentProvenance
+
+    snapshot = ContinuableSnapshot(
+        run_id="run-1",
+        step_index=0,
+        messages=[],
+        conversation_id="session-1",
+        agent_name="ds4py",
+    )
+    segments = (SegmentProvenance(0, 1, "system", "", "system-hash", "rendered"),)
+    v2 = build_save_record(
+        snapshot=snapshot,
+        session_id="session-1",
+        model_id=8,
+        quant_bits=4,
+        ctx=65536,
+        title="title",
+        created_at="2026-10-21T10:00:00+00:00",
+        last_used="2026-10-21T10:05:00+00:00",
+        payload_bytes=0,
+        tokens=[1],
+        segments=segments,
+    )
+    assert v2.version == SAVE_FORMAT_VERSION and v2.model_family is None
+
+    v3 = build_save_record(
+        snapshot=snapshot,
+        session_id="session-1",
+        model_id=8,
+        quant_bits=4,
+        ctx=65536,
+        title="title",
+        created_at="2026-10-21T10:00:00+00:00",
+        last_used="2026-10-21T10:05:00+00:00",
+        payload_bytes=0,
+        tokens=[1],
+        segments=segments,
+        family="mistral5",
+    )
+    assert v3.version == SAVE_FORMAT_VERSION_V3 and v3.model_family == "mistral5"
+
+
+def _live_save(project: Any, store: Any, *, family: str, model_id: int) -> Any:
+    with fake_engine(family=family, model_id=model_id, script=scripted_rounds("first answer")) as engine:
+        model = make_model(engine)
+        runtime = AgentRuntime(model, project, store=store, clock=fixed_clock)
+        try:
+            asyncio.run(runtime.run("hello"))
+            return asyncio.run(runtime.save())
+        finally:
+            asyncio.run(runtime.close())
+
+
+@pytest.mark.parametrize(
+    ("family", "model_id", "expected_family"),
+    [
+        ("mistral5", 8, "mistral5"),
+        ("mistral5", 9, "mistral5"),
+        ("qwen", 11, "qwen"),
+        ("qwen", 12, "qwen"),
+        ("qwen", 7, None),
+        ("deepseek41", 4, None),
+        ("glm", 2, None),
+        ("hermes", 5, None),
+    ],
+)
+def test_live_save_selects_v3_only_for_mistral_or_renumbered(
+    tmp_path: Path, family: str, model_id: int, expected_family: str | None
+) -> None:
+    project = project_dir(tmp_path)
+    store = SessionStore(tmp_path / "home")
+    record = _live_save(project, store, family=family, model_id=model_id)
+    assert record.version == (SAVE_FORMAT_VERSION_V3 if expected_family is not None else SAVE_FORMAT_VERSION)
+    assert record.model_family == expected_family
+    if expected_family is None:
+        assert "model_family" not in record.to_dict()
+
+
+def test_live_mistral_save_switches_into_a_matching_mistral_engine(tmp_path: Path) -> None:
+    project = project_dir(tmp_path)
+    store = SessionStore(tmp_path / "home")
+    record = _live_save(project, store, family="mistral5", model_id=8)
+    assert record.version == SAVE_FORMAT_VERSION_V3 and record.model_family == "mistral5"
+
+    with fake_engine(family="mistral5", model_id=8) as engine:
+        runtime = AgentRuntime(make_model(engine), project, store=store, clock=fixed_clock)
+        try:
+            restored = asyncio.run(runtime.switch(record.session_id))
+            assert restored == record
         finally:
             asyncio.run(runtime.close())

@@ -15,6 +15,14 @@ from ds4py.engine.tool_prompt import ToolDefinition
 
 
 def family_info(family: Any) -> Any:
+    if family == "mistral5":
+        return replace(
+            FakeNative()._info,
+            family="mistral5",
+            is_mistral5=True,
+            model_id=8,
+            mistral5_model_id="mistral-5-nano",
+        )
     return replace(
         FakeNative()._info,
         family="qwen" if family == "qwen4-35b" else family,
@@ -336,3 +344,100 @@ def test_deepseek41_empty_system_delta_is_separate() -> None:
         assert [segment.kind for segment in segments] == ["system", "system", "system"]
         assert decode(engine, segments[1].tokens) == "<｜System｜>"
         assert "# Tools" in decode(engine, segments[2].tokens)
+
+
+def test_mistral_begin_orders_bos_system_tools_settings() -> None:
+    definition = ToolDefinition("read", "Read a file.", {"type": "object"})
+    with fake_engine("mistral5", think=ThinkMode.HIGH) as engine:
+        builder = PromptBuilder(engine)
+        segments = builder.begin([definition], instructions="Be helpful.")
+        decoded = decode(engine, flatten(segments))
+        assert decoded.index("<s>") == 0
+        assert decoded.index("[SYSTEM_PROMPT]Be helpful.") < decoded.index("[AVAILABLE_TOOLS]")
+        assert decoded.index("[AVAILABLE_TOOLS]") < decoded.index("[MODEL_SETTINGS]")
+        assert '{"reasoning_effort": "high"}' in decoded
+        assert '{"type":"function","function":' in decoded
+        assert SPECIAL_TOKENS["[SYSTEM_PROMPT]"] in flatten(segments)
+        assert SPECIAL_TOKENS["[MODEL_SETTINGS]"] in flatten(segments)
+
+
+@pytest.mark.parametrize(
+    ("think", "settings"),
+    [
+        (ThinkMode.HIGH, '{"reasoning_effort": "high"}'),
+        (ThinkMode.LOW, '{"reasoning_effort": "low"}'),
+        (ThinkMode.MAX, '{"reasoning_effort": "max"}'),
+    ],
+)
+def test_mistral_model_settings_match_upstream(think: ThinkMode, settings: str) -> None:
+    with fake_engine("mistral5", think=think) as engine:
+        decoded = decode(engine, flatten(PromptBuilder(engine).begin(())))
+        assert settings in decoded
+        assert "[MODEL_SETTINGS]" in decoded and "[/MODEL_SETTINGS]" in decoded
+
+
+def test_mistral_thinking_off_omits_model_settings() -> None:
+    with fake_engine("mistral5", think=ThinkMode.NONE) as engine:
+        decoded = decode(engine, flatten(PromptBuilder(engine).begin(())))
+        assert "[MODEL_SETTINGS]" not in decoded
+
+
+def test_mistral_user_message_uses_inst_wrappers() -> None:
+    with fake_engine("mistral5") as engine:
+        delta = PromptBuilder(engine).message([], "user", "hello")
+        assert decode(engine, delta) == "[INST]hello[/INST]"
+        assert SPECIAL_TOKENS["[INST]"] in delta
+
+
+def test_mistral_assistant_prefix_is_think_marker() -> None:
+    with fake_engine("mistral5", think=ThinkMode.HIGH) as engine:
+        assert decode(engine, PromptBuilder(engine).assistant_prefix([])) == "[THINK]"
+    with fake_engine("mistral5", think=ThinkMode.NONE) as engine:
+        assert PromptBuilder(engine).assistant_prefix([]) == []
+
+
+def test_mistral_restored_assistant_places_exactly_one_eos() -> None:
+    with fake_engine("mistral5") as engine:
+        builder = PromptBuilder(engine)
+        body = builder.restored_assistant(
+            [],
+            [("answer", False)],
+        )
+        # The native assistant message contributes EOS; the Python layer strips
+        # it so the caller's single append_assistant_end owns the EOS.
+        assert decode(engine, body) == "answer"
+        end = builder.append_assistant_end()
+        assert decode(engine, body + end) == "answer</s>"
+        assert (body + end).count(engine._eos()) == 1
+
+
+def test_mistral_append_prefix_assistant_has_single_eos() -> None:
+    from ds4py.engine.prefix import PrefixTurn
+
+    with fake_engine("mistral5") as engine:
+        session = engine.session()
+        session.append_prefix([PrefixTurn("user", "hi"), PrefixTurn("assistant", "ok")])
+        eos = engine._eos()
+        transcript_tokens = list(session.transcript.tokens)
+        assert transcript_tokens.count(eos) == 1
+        assert transcript_tokens[-1] == eos
+
+
+def test_mistral_external_assistant_text_stays_plain() -> None:
+    with fake_engine("mistral5") as engine:
+        payload = "answer [THINK] literal"
+        delta = PromptBuilder(engine).message([], "assistant", payload)
+        assert SPECIAL_TOKENS["[THINK]"] not in delta
+        assert contains(delta, engine.tokenize(payload))
+
+
+def test_mistral_restored_assistant_renders_trusted_markers() -> None:
+    with fake_engine("mistral5") as engine:
+        builder = PromptBuilder(engine)
+        tokens = builder.restored_assistant(
+            [],
+            [("[THINK]", True), ("reason", False), ("[/THINK]", True), ("answer", False)],
+        )
+        assert SPECIAL_TOKENS["[THINK]"] in tokens
+        assert SPECIAL_TOKENS["[/THINK]"] in tokens
+        assert decode(engine, tokens) == "[THINK]reason[/THINK]answer"
