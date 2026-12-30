@@ -1,5 +1,7 @@
 """Private summary generation; message selection and replacement belong to callers."""
 
+from __future__ import annotations
+
 from array import array
 from concurrent.futures import Future
 from dataclasses import dataclass, field
@@ -13,6 +15,7 @@ from .decode import PlainStep, Verdict
 from .events import SummaryToken
 from .native_restore import restore_native_tokens
 from .prompt import PromptBuilder
+from .vision import covered_spans
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -21,6 +24,7 @@ if TYPE_CHECKING:
 
     from .events import Event
     from .session import Engine
+    from .vision import VisionSpan
 
 # agent_compact_make_prompt, antirez/ds4 commit 5379c1c (without a reason).
 SUMMARY_PROMPT = (
@@ -82,9 +86,16 @@ class SummaryResult:
 
 @dataclass(frozen=True)
 class SummaryJob:
-    """An already-rendered caller prefix plus private summary suffix."""
+    """An already-rendered caller prefix plus private summary suffix.
+
+    ``vision_spans`` are the images within the summarized prefix (used for the
+    summary sync); ``restore_vision_spans`` are the full session images used to
+    rebuild the prior multimodal state afterward.
+    """
 
     tokens: tuple[int, ...]
+    vision_spans: tuple[VisionSpan, ...] = ()
+    restore_vision_spans: tuple[VisionSpan, ...] = ()
     result: Future[SummaryResult] = field(default_factory=Future)
 
 
@@ -198,16 +209,33 @@ def summarize(  # noqa: PLR0913 - Summary execution needs native handles and wor
         raise EngineError("not enough context left to request compaction summary")
     limit = min(room, summary_budget(session.ctx()))
     prior = session.tokens()
-    snapshot = session.save_snapshot() if session.checkpoint_valid() else None
+    # An image-conditioned session never borrows the image-unaware native
+    # snapshot and never uses the text-only sync, even when the summarized
+    # prefix itself has no images (bottom before the first image).
+    has_vision = bool(job.restore_vision_spans) or session.has_vision_state()
+    snapshot = None if has_vision else (session.save_snapshot() if session.checkpoint_valid() else None)
     try:
-        if session.sync(job.tokens, cancel=cancelled) is SyncStatus.INTERRUPTED:
+        if has_vision:
+            session.set_vision_spans(job.vision_spans)
+            status = session.sync_multimodal(job.tokens, cancel=cancelled)
+        else:
+            status = session.sync(job.tokens, cancel=cancelled)
+        if status is SyncStatus.INTERRUPTED:
             raise EngineError("summary generation interrupted")
         ctx = _SummaryDecode(engine, session, limit, cancelled)
         PlainStep().run(session, ctx)
         return ctx.result(emit)
     finally:
         if snapshot is None:
-            restore_native_tokens(session, prior, valid=False, poison=poison)
+            # Restore only spans fully covered by the prior native prefix; a
+            # pending EOS can leave the Python span list ahead of native tokens.
+            restore_native_tokens(
+                session,
+                prior,
+                valid=False,
+                poison=poison,
+                vision_spans=covered_spans(job.restore_vision_spans, len(prior)),
+            )
         else:
             try:
                 try:

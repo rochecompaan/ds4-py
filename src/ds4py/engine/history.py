@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 from ds4py.errors import EngineError
 
-from . import rebind, session_operations
+from . import rebind, session_operations, vision
 from .events import Checkpointed
 from .prompt import PromptBuilder
 from .sysprompt import sync_system_prefix
@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from .stream import RoundStream
     from .tool_prompt import ToolDefinition
     from .transcript import Segment
+    from .vision import VisionSpan
 
 
 class SessionHistory:
@@ -56,6 +57,11 @@ class SessionHistory:
     def transcript(self) -> TranscriptView:
         """Read-only history; mutation methods on this owner write it."""
         return self._view
+
+    @property
+    def vision_spans(self) -> tuple[VisionSpan, ...]:
+        """Immutable image-span snapshots of the current transcript."""
+        return self._transcript.vision_spans
 
     @property
     def mutable_transcript(self) -> Transcript:
@@ -227,6 +233,11 @@ class SessionHistory:
         with self._lock:
             return self._transcript.append(tokens, kind, meta)
 
+    def append_vision_spans(self, spans: Sequence[VisionSpan]) -> None:
+        """Record image spans alongside a just-committed multimodal append."""
+        with self._lock:
+            self._transcript.append_vision_spans(spans)
+
     def append_tokens(self, tokens: Sequence[int], kind: str, meta: Mapping[str, object] | None = None) -> Segment:
         """Append one caller segment between rounds."""
         with self.edit():
@@ -312,7 +323,7 @@ class SessionHistory:
             plan = rebind.replace_transcript(self._session, self, replacement, reason=reason)
             with self._lock:
                 self.require_open()
-                self._transcript.replace(replacement.tokens, replacement.segments)
+                self._transcript.replace(replacement.tokens, replacement.segments, replacement.vision_spans)
                 self._clear_pause()
                 return plan
 
@@ -344,7 +355,11 @@ class SessionHistory:
         if not tokens:
             return
         sync_system_prefix(self._session, tokens)
-        self._checkpoint_native(SYSTEM)
+        # An image-conditioned transcript cannot hold a native snapshot
+        # checkpoint. Skip it whenever Python spans or stale native image state
+        # exist, instead of failing chat start (image state is rebuilt on replay).
+        if not vision.image_conditioned(self._session):
+            self._checkpoint_native(SYSTEM)
 
     def _set_chat(self) -> None:
         with self._lock:

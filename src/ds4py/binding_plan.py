@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from ds4py.capabilities.system_notes import DS4SystemNotes, NotePreview, NoteState
     from ds4py.engine.session import Engine, Session
     from ds4py.engine.tool_prompt import ToolDefinition
+    from ds4py.engine.vision import VisionSpan
     from ds4py.message_rendering import MessageRenderer
 
 type Signature = tuple[str, str | None, int]
@@ -93,9 +94,11 @@ class ScratchSession:
             self._transcript.append(segment.tokens, segment.kind)
         self._transcript.set_chat()
 
-    def load(self, tokens: Sequence[int], segments: Sequence[Segment], *, limit: int) -> None:
+    def load(
+        self, tokens: Sequence[int], segments: Sequence[Segment], vision_spans: Sequence[VisionSpan], *, limit: int
+    ) -> None:
         """Replace scratch history from live history and truncate to a token limit."""
-        self._transcript.replace(tokens, segments)
+        self._transcript.replace(tokens, segments, vision_spans)
         self._transcript.truncate(limit)
 
     def append_tokens(self, tokens: Sequence[int], kind: str, meta: Mapping[str, object] | None = None) -> Segment:
@@ -179,7 +182,11 @@ class _SelectedPrefix:
 
 
 def _replacement(scratch: ScratchSession, start: int = 0) -> TranscriptReplacement:
-    return TranscriptReplacement(scratch.transcript.tokens, scratch.transcript.segments).slice(start)
+    return TranscriptReplacement(
+        scratch.transcript.tokens,
+        scratch.transcript.segments,
+        scratch.transcript.vision_spans,
+    ).slice(start)
 
 
 class _BoundaryBuilder:
@@ -289,7 +296,7 @@ def _incremental_prefix(
             kind="append",
         )
     end = len(transcript) if prefix.truncate is None else prefix.truncate
-    scratch.load(transcript.tokens, transcript.segments, limit=end)
+    scratch.load(transcript.tokens, transcript.segments, transcript.vision_spans, limit=end)
     return prefix
 
 

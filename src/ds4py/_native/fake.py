@@ -1,10 +1,13 @@
 """Deterministic, thread-confined native handles for model-free tests."""
 
+from __future__ import annotations
+
 import struct
 import threading
 import zlib
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, replace
+from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
@@ -12,10 +15,11 @@ if TYPE_CHECKING:
     import ctypes as C
 
     from ds4py.engine.sampling import SamplingPolicy
+    from ds4py.engine.vision import VisionSpan
 
-from ds4py.errors import EmptyPromptError, EngineError, MissingBinding
+from ds4py.errors import EmptyPromptError, EngineError, MissingBinding, VisionUnsupported
 
-from . import fake_chat, structs
+from . import fake_chat, structs, vision
 from .bindings import all_bindings
 from .protocol import (
     MISTRAL5_MINI_MODEL_ID,
@@ -28,6 +32,7 @@ from .protocol import (
     Snapshot,
     SyncStatus,
     ThinkMode,
+    VisionEmbedding,
 )
 
 FAKE_EOS = 0
@@ -137,7 +142,11 @@ class FakeNative:
         )
         self.payload_support = payload_support
         self.speculative = speculative
+        self.sync_fail = 0
+        self.encode_fail_after: int = -1
+        self._encode_calls = 0
         self.payload_support_threads: list[int] = []
+        self._vision_live: set[int] = set()
         self._info = (
             info
             if info is not None
@@ -199,6 +208,35 @@ class FakeNative:
         if self._info.is_mistral5:
             return mode
         return ThinkMode.HIGH if mode == ThinkMode.MAX and ctx < 393216 else mode
+
+    def encode_vision(self, data: bytes) -> FakeVisionEmbedding:
+        """Produce a deterministic fake embedding; one owner until transferred."""
+        if self.encode_fail_after >= 0 and self._encode_calls >= self.encode_fail_after:
+            self._encode_calls += 1
+            raise VisionUnsupported("encode rejected")
+        self._encode_calls += 1
+        fingerprint = sha256(data).digest()
+        token_count = (len(data) % 16) + 1
+        token = id(fingerprint)
+        self._vision_live.add(token)
+        return FakeVisionEmbedding(
+            self,
+            token,
+            fingerprint=fingerprint,
+            token_count=token_count,
+            layout=1,
+            grid_width=token_count,
+            grid_height=1,
+            width=1,
+            height=1,
+            content_width=1,
+            content_height=1,
+        )
+
+    def _free_vision(self, token: int) -> None:
+        if token not in self._vision_live:
+            raise EngineError("fake vision embedding double-free")
+        self._vision_live.remove(token)
 
 
 class _Handle:
@@ -283,6 +321,18 @@ class FakeEngine(_Handle):
         self._check()
         return fake_chat.qwen_reasoning_effort(self, mode)
 
+    def encode_vision(self, data: bytes | Path) -> FakeVisionEmbedding:
+        self._check()
+        if not self._info.has_vision:
+            raise VisionUnsupported("this engine has no vision encoder")
+        if isinstance(data, Path):
+            data = data.read_bytes()
+        return self._native.encode_vision(data)
+
+    def has_vision_encoder(self) -> bool:
+        self._check()
+        return self._info.has_vision and not any(name in self._native.absent for name in vision.REQUIRED_VISION_SYMBOLS)
+
     def eos(self) -> int:
         self._check()
         return FAKE_EOS
@@ -345,6 +395,52 @@ class FakeSnapshot:
         self.closed = True
 
 
+class FakeVisionEmbedding:
+    """Owning fake embedding mirroring the native transfer/close contract."""
+
+    def __init__(  # noqa: PLR0913 - The fake mirror carries the native embedding metadata.
+        self,
+        native: FakeNative,
+        token: int,
+        *,
+        fingerprint: bytes,
+        token_count: int,
+        layout: int,
+        grid_width: int,
+        grid_height: int,
+        width: int,
+        height: int,
+        content_width: int,
+        content_height: int,
+    ) -> None:
+        self._native, self._token, self._owned = native, token, True
+        self.fingerprint = fingerprint
+        self.token_count = token_count
+        self.layout = layout
+        self.grid_width = grid_width
+        self.grid_height = grid_height
+        self.width = width
+        self.height = height
+        self.content_width = content_width
+        self.content_height = content_height
+
+    def transfer(self) -> None:
+        if not self._owned:
+            raise EngineError("fake vision embedding is already owned by a session span")
+        self._owned = False
+
+    def close(self) -> None:
+        if self._owned:
+            self._owned = False
+            self._native._free_vision(self._token)
+
+    def free(self) -> None:
+        """Free the retained buffer regardless of transfer state (pool use)."""
+        if self._token in self._native._vision_live:
+            self._native._free_vision(self._token)
+        self._owned = False
+
+
 class FakeSession(_Handle):
     def __init__(self, engine: FakeEngine, ctx: int) -> None:
         super().__init__()
@@ -354,6 +450,9 @@ class FakeSession(_Handle):
         self.logit_copies = self.logit_sets = 0
         self._prompt_length = 0
         self._valid = False
+        self._vision_pool: list[FakeVisionEmbedding] = []
+        self._vision_spans: list[VisionSpan] = []
+        self._vision_synced = False
         self.calls: list[tuple[Any, ...]] = []
         self.samples: list[tuple[float, int, float, float]] = []
 
@@ -364,7 +463,34 @@ class FakeSession(_Handle):
         progress: ProgressFn | None = None,
         cancel: CancelFn | None = None,
     ) -> SyncStatus:
+        status = self._sync_impl(tokens, "sync", progress=progress, cancel=cancel)
+        # Native text sync stores zero image identities, clearing image state.
+        self._vision_synced = False
+        return status
+
+    def sync_multimodal(
+        self,
+        tokens: Sequence[int],
+        *,
+        progress: ProgressFn | None = None,
+        cancel: CancelFn | None = None,
+    ) -> SyncStatus:
+        status = self._sync_impl(tokens, "sync_multimodal", progress=progress, cancel=cancel)
+        self._vision_synced = bool(self._vision_spans)
+        return status
+
+    def _sync_impl(
+        self,
+        tokens: Sequence[int],
+        label: str,
+        *,
+        progress: ProgressFn | None,
+        cancel: CancelFn | None,
+    ) -> SyncStatus:
         self._check()
+        if self._native.sync_fail > 0:
+            self._native.sync_fail -= 1
+            raise EngineError("sync rejected")
         self._logits = None
         if not tokens:
             raise EmptyPromptError("prompt must be nonempty and shorter than context")
@@ -389,7 +515,7 @@ class FakeSession(_Handle):
             if progress:
                 progress("prefill_chunk", end, len(target))
         self._prompt_length = len(self._tokens)
-        self.calls.append(("sync", len(self._tokens) - start))
+        self.calls.append((label, len(self._tokens) - start))
         return status
 
     def _distribution(self) -> list[float] | None:
@@ -558,6 +684,53 @@ class FakeSession(_Handle):
         support = self._native.payload_support
         return True if support is None else support
 
+    def append_multimodal(
+        self,
+        role: str,
+        text_parts: Sequence[str],
+        embeddings: Sequence[VisionEmbedding],
+        prefix: Sequence[int],
+    ) -> tuple[list[int], tuple[VisionSpan, ...]]:
+        self._check()
+        fake_embeddings = [cast("FakeVisionEmbedding", embedding) for embedding in embeddings]
+        delta, spans = fake_chat.multimodal_message(self._engine, prefix, role, text_parts, fake_embeddings)
+        for embedding in fake_embeddings:
+            embedding.transfer()
+        self._vision_pool.extend(fake_embeddings)
+        self._vision_spans.extend(spans)
+        return list(delta), tuple(spans)
+
+    def set_vision_spans(self, spans: Sequence[VisionSpan]) -> None:
+        self._check()
+        self._vision_spans = list(spans)
+
+    def prune_vision_pool(self) -> None:
+        """Free pool embeddings no longer referenced by the active span set."""
+        self._check()
+        active = list(self._vision_spans)
+        remaining: dict[bytes, int] = {}
+        for span in active:
+            remaining[span.fingerprint] = remaining.get(span.fingerprint, 0) + 1
+        kept: list[FakeVisionEmbedding] = []
+        for embedding in self._vision_pool:
+            if remaining.get(embedding.fingerprint, 0) > 0:
+                remaining[embedding.fingerprint] -= 1
+                kept.append(embedding)
+            else:
+                embedding.free()
+        self._vision_pool = kept
+
+    def clear_vision_spans(self) -> None:
+        self._vision_spans.clear()
+        self._vision_synced = False
+        for embedding in self._vision_pool:
+            embedding.free()
+        self._vision_pool.clear()
+
+    def has_vision_state(self) -> bool:
+        self._check()
+        return self._vision_synced
+
     def payload_bytes(self) -> int:
         self._check()
         return PAYLOAD_STRIDE * len(self._tokens)
@@ -598,3 +771,7 @@ class FakeSession(_Handle):
         self._assert_thread()
         self.raw = 0
         self._engine._sessions.discard(self)
+        self._vision_spans.clear()
+        for embedding in self._vision_pool:
+            embedding.free()
+        self._vision_pool.clear()

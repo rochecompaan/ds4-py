@@ -62,6 +62,11 @@ CORE_BINDINGS: tuple[Binding, ...] = (
     ),
     Binding("ds4_engine_has_vision", "bool ds4_engine_has_vision(ds4_engine *e)"),
     Binding(
+        "ds4_engine_embd_dim",
+        "int ds4_engine_embd_dim(ds4_engine *e)",
+        required=False,
+    ),
+    Binding(
         "ds4_engine_routed_quant_bits",
         "int ds4_engine_routed_quant_bits(ds4_engine *e)",
     ),
@@ -221,6 +226,61 @@ CORE_BINDINGS: tuple[Binding, ...] = (
     Binding(
         "ds4_think_mode_parse_level",
         "bool ds4_think_mode_parse_level(const char *text, ds4_think_mode *out)",
+    ),
+    Binding(
+        "ds4_engine_vision_encode_file",
+        "int ds4_engine_vision_encode_file(ds4_engine *e, const char *path, ds4_vision_embedding *out, char *error, size_t error_cap)",
+        required=False,
+    ),
+    Binding(
+        "ds4_engine_vision_encode_memory",
+        "int ds4_engine_vision_encode_memory(ds4_engine *e, const uint8_t *encoded, size_t encoded_len, ds4_vision_embedding *out, char *error, size_t error_cap)",
+        required=False,
+    ),
+    Binding(
+        "ds4_vision_embedding_free",
+        "void ds4_vision_embedding_free(ds4_vision_embedding *embedding)",
+        required=False,
+    ),
+    Binding(
+        "ds4_prompt_append_vision",
+        "int ds4_prompt_append_vision(ds4_engine *e, ds4_tokens *tokens, ds4_vision_span *span, ds4_vision_embedding *embedding, char *error, size_t error_cap)",
+        required=False,
+    ),
+    Binding(
+        "ds4_chat_append_multimodal_message",
+        "int ds4_chat_append_multimodal_message(ds4_engine *e, ds4_tokens *tokens, const char *role, const char *const *text_parts, ds4_vision_embedding *embeddings, size_t image_count, ds4_vision_span *spans, char *error, size_t error_cap)",
+        required=False,
+    ),
+    Binding(
+        "ds4_session_sync_multimodal",
+        "int ds4_session_sync_multimodal(ds4_session *s, const ds4_tokens *prompt, const ds4_vision_span *images, size_t image_count, char *err, size_t errlen)",
+        required=False,
+    ),
+    Binding(
+        "ds4_session_vision_prefix_matches",
+        "bool ds4_session_vision_prefix_matches(const ds4_session *s, const ds4_vision_span *images, size_t image_count)",
+        required=False,
+    ),
+    Binding(
+        "ds4_session_vision_state_matches",
+        "bool ds4_session_vision_state_matches(const ds4_session *s, const ds4_vision_span *images, size_t image_count)",
+        required=False,
+    ),
+    Binding(
+        "ds4_session_vision_fingerprint_prefix_matches",
+        "bool ds4_session_vision_fingerprint_prefix_matches(const ds4_session *s, const ds4_vision_span *images, size_t image_count)",
+        required=False,
+    ),
+    Binding(
+        "ds4_session_rebase_vision_state",
+        "bool ds4_session_rebase_vision_state(const ds4_session *s, ds4_vision_span *images, size_t image_count)",
+        required=False,
+    ),
+    Binding(
+        "ds4_session_has_vision_state",
+        "bool ds4_session_has_vision_state(const ds4_session *s)",
+        required=False,
     ),
 )
 
