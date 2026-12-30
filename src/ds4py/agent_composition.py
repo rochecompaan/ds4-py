@@ -68,6 +68,14 @@ class EngineOpenOptions:
     tool_profile: ToolProfile = "auto"
     presence_penalty: float | None = None
     mtp: bool = False
+    vision_path: Path | None = None
+    prefill_chunk: int = 0
+    ssd_streaming: bool = False
+    ssd_streaming_cold: bool = False
+    ssd_cache_experts: int = 0
+    ssd_cache_bytes: int = 0
+    ssd_full_layers: int | None = None
+    ssd_preload_experts: int = 0
 
 
 @dataclass(frozen=True)
@@ -143,6 +151,14 @@ class DefaultAgentExtension:
                     threads=options.threads,
                     lib=options.lib,
                     mtp=options.mtp,
+                    vision_path=options.vision_path,
+                    prefill_chunk=options.prefill_chunk,
+                    ssd_streaming=options.ssd_streaming,
+                    ssd_streaming_cold=options.ssd_streaming_cold,
+                    ssd_cache_experts=options.ssd_cache_experts,
+                    ssd_cache_bytes=options.ssd_cache_bytes,
+                    ssd_full_layers=options.ssd_full_layers,
+                    ssd_preload_experts=options.ssd_preload_experts,
                 )
             )
             sampling = engine.configure_sampling(

@@ -44,6 +44,14 @@ def _plain(config: EngineConfig) -> str:
             "mtp_path": None if config.mtp_path is None else str(config.mtp_path),
             "mtp_draft_tokens": config.mtp_draft_tokens,
             "mtp": config.mtp,
+            "vision_path": None if config.vision_path is None else str(config.vision_path),
+            "prefill_chunk": config.prefill_chunk,
+            "ssd_streaming": config.ssd_streaming,
+            "ssd_streaming_cold": config.ssd_streaming_cold,
+            "ssd_cache_experts": config.ssd_cache_experts,
+            "ssd_cache_bytes": config.ssd_cache_bytes,
+            "ssd_full_layers": config.ssd_full_layers,
+            "ssd_preload_experts": config.ssd_preload_experts,
         }
     )
 
@@ -53,6 +61,15 @@ def _require_int(data: Mapping[str, object], name: str) -> int:
     if isinstance(value, int) and not isinstance(value, bool):
         return value
     raise TypeError(f"{name} must be an integer")
+
+
+def _require_int_or_none(data: Mapping[str, object], name: str) -> int | None:
+    value = data[name]
+    if value is None:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    raise TypeError(f"{name} must be an integer or null")
 
 
 def _require_str(data: Mapping[str, object], name: str) -> str:
@@ -75,6 +92,7 @@ def _config_from_plain(raw: str) -> EngineConfig:
     if not isinstance(data, Mapping):
         raise TypeError("inspection payload must be an object")
     mtp_path = data.get("mtp_path")
+    vision_path = data.get("vision_path")
     return EngineConfig(
         Path(_require_str(data, "model")),
         ctx=_require_int(data, "ctx"),
@@ -83,6 +101,14 @@ def _config_from_plain(raw: str) -> EngineConfig:
         mtp_path=None if mtp_path is None else Path(_require_str(data, "mtp_path")),
         mtp_draft_tokens=_require_int(data, "mtp_draft_tokens"),
         mtp=_require_bool(data, "mtp"),
+        vision_path=None if vision_path is None else Path(_require_str(data, "vision_path")),
+        prefill_chunk=_require_int(data, "prefill_chunk"),
+        ssd_streaming=_require_bool(data, "ssd_streaming"),
+        ssd_streaming_cold=_require_bool(data, "ssd_streaming_cold"),
+        ssd_cache_experts=_require_int(data, "ssd_cache_experts"),
+        ssd_cache_bytes=_require_int(data, "ssd_cache_bytes"),
+        ssd_full_layers=_require_int_or_none(data, "ssd_full_layers"),
+        ssd_preload_experts=_require_int(data, "ssd_preload_experts"),
     )
 
 

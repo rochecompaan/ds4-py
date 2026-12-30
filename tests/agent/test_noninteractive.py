@@ -400,6 +400,14 @@ def test_agent_cli_maps_engine_sampling_policy_history_and_workspace(
         "threads": 2,
         "lib": tmp_path / "libds4.dylib",
         "mtp": False,
+        "vision_path": None,
+        "prefill_chunk": 0,
+        "ssd_streaming": False,
+        "ssd_streaming_cold": False,
+        "ssd_cache_experts": 0,
+        "ssd_cache_bytes": 0,
+        "ssd_full_layers": None,
+        "ssd_preload_experts": 0,
     }
     made = next(item for item in created if item.kind == "model").model
     assert made.kwargs["sampling"] == SamplingPolicy(temperature=0.0, top_k=0, top_p=0.8, min_p=0.0, seed=1)
@@ -491,6 +499,87 @@ def test_agent_cli_forwards_embedded_mtp_to_open(
     )
     opened = next(item for item in created if item.kind == "open")
     assert opened.kwargs["mtp"] is True
+
+
+def test_agent_cli_forwards_memory_and_ssd_options_to_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ds4py.model as model_module
+    import ds4py.noninteractive as noninteractive_module
+    import ds4py.runtime as runtime_module
+
+    created = []
+
+    class Engine:
+        info = SimpleNamespace(is_glm_dsa=False, model_id=0, is_mistral5=False)
+
+        def __enter__(self) -> Any:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            created.append("engine-closed")
+
+        def session(self) -> object:
+            return SimpleNamespace(engine=self)
+
+        def configure_sampling(self, **kwargs: Any) -> SamplingPolicy:
+            return SamplingPolicy.for_engine(cast("Any", self.info), **kwargs)
+
+    class Runtime:
+        def __init__(self, model: Any, project_dir: Any, **kwargs: Any) -> None:
+            self.kwargs = kwargs
+
+        async def close(self) -> None:
+            pass
+
+    def open_fake(model: Any, **kwargs: Any) -> Any:
+        created.append(SimpleNamespace(kind="open", kwargs=kwargs))
+        return Engine()
+
+    async def run_fake(runtime: Any, prompt: Any, **kwargs: Any) -> int:
+        return 0
+
+    monkeypatch.setattr(ds4py, "open", open_fake)
+    monkeypatch.setattr(model_module, "DS4Model", lambda session, **kwargs: SimpleNamespace(session=session))
+    monkeypatch.setattr(runtime_module, "AgentRuntime", Runtime)
+    monkeypatch.setattr(noninteractive_module, "run_noninteractive", run_fake)
+
+    assert (
+        cli.main(
+            [
+                "--non-interactive",
+                "--prompt",
+                "hello",
+                "--model",
+                "m.gguf",
+                "--nothink",
+                "--vision",
+                "vision.gguf",
+                "--prefill-chunk",
+                "2048",
+                "--ssd-streaming",
+                "--ssd-streaming-cold",
+                "--ssd-streaming-cache-experts",
+                "4",
+                "--ssd-streaming-cache-bytes",
+                "1073741824",
+                "--ssd-streaming-full-layers",
+                "0",
+                "--ssd-streaming-preload-experts",
+                "6",
+            ]
+        )
+        == 0
+    )
+    opened = next(item for item in created if item.kind == "open")
+    assert opened.kwargs["vision_path"] == Path("vision.gguf")
+    assert opened.kwargs["prefill_chunk"] == 2048
+    assert opened.kwargs["ssd_streaming"] is True
+    assert opened.kwargs["ssd_streaming_cold"] is True
+    assert opened.kwargs["ssd_cache_experts"] == 4
+    assert opened.kwargs["ssd_cache_bytes"] == 1073741824
+    assert opened.kwargs["ssd_full_layers"] == 0
+    assert opened.kwargs["ssd_preload_experts"] == 6
 
 
 def test_agent_cli_interactive_constructs_and_runs_tui(
