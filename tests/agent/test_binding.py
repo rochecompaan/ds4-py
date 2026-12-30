@@ -6,6 +6,7 @@ from typing import Any, cast
 import pytest
 from pydantic_ai.messages import (
     BinaryImage,
+    CompactionPart,
     InstructionBaselinePart,
     InstructionPart,
     ModelMessage,
@@ -15,6 +16,7 @@ from pydantic_ai.messages import (
     RetryFeedbackPart,
     RetryInfo,
     SystemPromptPart,
+    TextContent,
     TextPart,
     ToolCallPart,
     ToolReturnPart,
@@ -32,6 +34,7 @@ from ds4py.binding_plan import request_instructions
 from ds4py.binding_provenance import BoundMessage, _content_hash, prepare_provenance
 from ds4py.engine.session import Engine, Session
 from ds4py.errors import EngineError
+from ds4py.runtime_persistence import validate_save_messages
 
 
 def fake_engine(family: Any = "deepseek4", **fake: Any) -> Engine:
@@ -412,6 +415,69 @@ def test_images_fail_before_mutating_the_transcript() -> None:
 
         with pytest.raises(EngineError, match="M5"):
             binder.prepare([message], tools=[tool()], instructions="rules")
+
+        assert session.transcript.tokens == ()
+        assert session.transcript.segments == ()
+
+
+def test_text_content_sequence_user_prompt_is_accepted_for_binding_and_save() -> None:
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        message = ModelRequest([UserPromptPart([TextContent(content="hello "), TextContent(content="world")])])
+
+        change = binder.prepare([message], tools=[tool()], instructions="rules")
+
+        assert change.kind == "append"
+        assert "hello world" in decode(engine, session.transcript.tokens)
+        validate_save_messages([message])
+
+
+def test_prepared_compaction_request_binds_and_saves() -> None:
+    from pydantic_ai.models.test import TestModel
+
+    canonical: list[ModelMessage] = [
+        ModelRequest([SystemPromptPart("rules")]),
+        ModelRequest([UserPromptPart("hi")]),
+        ModelResponse([TextPart("ok")]),
+        ModelRequest([CompactionPart(content="29 cleared", kind="truncation")]),
+        ModelResponse([TextPart("done")]),
+    ]
+    prepared = TestModel().prepare_messages(canonical, None)
+
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        change = binder.prepare(prepared, tools=[tool()], instructions="rules")
+
+        assert change.kind == "append"
+        assert "29 cleared" in decode(engine, session.transcript.tokens)
+        adopted = binder.adopt(canonical)
+        assert len(adopted) == len(canonical)
+    validate_save_messages(prepared)
+    validate_save_messages(canonical)
+
+
+def test_image_in_content_sequence_still_fails() -> None:
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        message = ModelRequest(
+            [
+                UserPromptPart(
+                    [
+                        TextContent(content="look "),
+                        BinaryImage(data=b"not really a png", media_type="image/png"),
+                    ]
+                )
+            ]
+        )
+
+        with pytest.raises(EngineError, match="M5"):
+            binder.prepare([message], tools=[tool()], instructions="rules")
+
+        with pytest.raises(EngineError, match="M5"):
+            validate_save_messages([message])
 
         assert session.transcript.tokens == ()
         assert session.transcript.segments == ()
