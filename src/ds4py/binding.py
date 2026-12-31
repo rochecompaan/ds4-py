@@ -33,7 +33,7 @@ from ds4py.binding_provenance import (
     _digest,
     _ensure_key,
     _key_recovery_hash,
-    _projection,
+    _recovery_projection,
     _unkeyed_recovery_hash,
     _validate,
     ensure_message_keys,
@@ -121,7 +121,7 @@ def _coalesce_bound_request_merges(
     bound_keys = {record.key for record in records}
     candidate_keys = {key for message in candidates if (key := (message.metadata or {}).get(DS4_KEY))}
     missing = {
-        record.key: (bound, _projection(bound)["parts"])
+        record.key: (bound, _recovery_projection(bound)["parts"])
         for record, bound in zip(records, bound_messages, strict=True)
         if record.key not in candidate_keys and isinstance(bound, ModelRequest)
     }
@@ -147,7 +147,7 @@ def _coalesce_bound_request_merges(
                 if next_key and next_key in bound_keys:
                     break
                 flattened.extend(next_candidate.parts)
-                flattened_projection = _projection(ModelRequest(flattened))["parts"]
+                flattened_projection = _recovery_projection(ModelRequest(flattened))["parts"]
                 for key, (bound, bound_projection) in missing.items():
                     if (
                         (end != index or candidate_key is not None)

@@ -655,6 +655,39 @@ def test_merged_nudges_after_instruction_baseline_recover_for_compaction() -> No
         )
 
 
+def test_bound_merged_request_recovers_changed_cleared_results_count() -> None:
+    from ds4py.capabilities.compaction_tail import plan_tail
+
+    def cleared(count: int, *, marked: bool) -> CompactionPart:
+        return CompactionPart(
+            content=(
+                f"{count} earlier tool results were cleared to save context. "
+                "Call the tool again if you need its result."
+            ),
+            kind="truncation",
+            metadata={"pydantic-ai-harness.compaction.cleared-results.v1": count} if marked else None,
+        )
+
+    merged = ModelRequest([cleared(37, marked=True), UserPromptPart("summary")])
+    bound: list[ModelMessage] = [merged, ModelResponse([TextPart("ok")])]
+
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        binder.prepare(bound, tools=[tool()], instructions="rules")
+        bound_key = binder.records()[0].key
+        separate: list[ModelMessage] = [
+            ModelRequest([cleared(38, marked=False)]),
+            ModelRequest([UserPromptPart("summary")], metadata={"ds4.key": "older-summary-key"}),
+            ModelResponse([TextPart("ok")]),
+        ]
+
+        tail = plan_tail(binder, separate)
+
+        assert (tail.snapshot[0].metadata or {}).get("ds4.key") == bound_key
+        assert len(tail.snapshot) == len(bound)
+
+
 def test_coalesce_bound_request_merges_checks_later_missing_request_of_equal_size() -> None:
     from ds4py.binding import _coalesce_bound_request_merges
 

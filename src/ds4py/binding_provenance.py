@@ -66,7 +66,6 @@ class _MessageProjection(TypedDict):
     instructions: NotRequired[str]
 
 
-_CLEARED_NOTE_METADATA = "pydantic-ai-harness.compaction.cleared-results.v1"
 _CLEARED_NOTE_RE = re.compile(
     r"\d+ earlier tool results? (?:was|were) cleared to save context\. "
     r"Call the tool again if you need its result\."
@@ -77,8 +76,7 @@ def _is_cleared_tool_results_part(part: object) -> bool:
     return (
         isinstance(part, CompactionPart)
         and part.kind == "truncation"
-        and isinstance(part.metadata, Mapping)
-        and _CLEARED_NOTE_METADATA in part.metadata
+        and bool(_CLEARED_NOTE_RE.search(part.content or ""))
     )
 
 
@@ -325,11 +323,16 @@ def _key_recovery_hash(message: ModelMessage) -> str:
     return _digest(projection)
 
 
-def _unkeyed_recovery_hash(message: ModelMessage) -> str:
-    """Match unkeyed copies whose cleared-tool-results count changed in place."""
+def _recovery_projection(message: ModelMessage) -> _MessageProjection:
+    """Project a message the way key recovery matches unkeyed copies."""
     projection = _projection(message, normalize_cleared=True)
     projection.pop("instructions", None)
-    return _digest(projection)
+    return projection
+
+
+def _unkeyed_recovery_hash(message: ModelMessage) -> str:
+    """Match unkeyed copies whose cleared-tool-results count changed in place."""
+    return _digest(_recovery_projection(message))
 
 
 def _validate(messages: Sequence[ModelMessage]) -> None:
