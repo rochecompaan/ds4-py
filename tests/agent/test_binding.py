@@ -604,6 +604,50 @@ def test_bound_merged_request_recovers_separate_history_for_compaction() -> None
         assert next(record.key for record in binder.records()) == bound_key
 
 
+def test_merged_nudges_after_instruction_baseline_recover_for_compaction() -> None:
+    from pydantic_ai.messages import OperatorSource, _clean_message_history
+    from pydantic_ai.models.test import TestModel
+    from pydantic_ai.profiles import ModelProfile
+    from pydantic_ai_harness.detect_loops import LoopNudgePart
+
+    from ds4py.capabilities.compaction_tail import plan_tail
+
+    def nudge() -> LoopNudgePart:
+        return LoopNudgePart(
+            content="You have called shell 5 times",
+            pattern="repeated_call",
+            tool_names=("shell",),
+            source=OperatorSource(source_kind="operator"),
+        )
+
+    canonical: list[ModelMessage] = [
+        ModelRequest([UserPromptPart("go")]),
+        ModelResponse([ToolCallPart("shell", {}, tool_call_id="c0")]),
+        ModelRequest([ToolReturnPart("shell", "same", tool_call_id="c0")]),
+        ModelRequest([nudge()]),
+        ModelResponse([ToolCallPart("shell", {}, tool_call_id="c1")]),
+        ModelRequest([ToolReturnPart("shell", "same", tool_call_id="c1")]),
+        ModelRequest([nudge(), InstructionBaselinePart(instructions=[])]),
+        ModelResponse([ToolCallPart("shell", {}, tool_call_id="c2")]),
+        ModelRequest([ToolReturnPart("shell", "same", tool_call_id="c2")]),
+        ModelRequest([nudge()]),
+        ModelResponse([TextPart("ok")]),
+    ]
+    profile = ModelProfile(supports_tools=True, supports_inline_system_prompts=True)
+    prepared = TestModel(profile=profile).prepare_messages(_clean_message_history(deepcopy(canonical)), None)
+
+    with fake_engine() as engine:
+        binder = MessageBinder(engine.session())
+        binder.prepare(prepared, tools=[tool("shell")], instructions="rules")
+        expected_keys = [record.key for record in binder.records()]
+
+        tail = plan_tail(binder, canonical)
+
+        assert [record.key for record in binder.records()] == expected_keys
+        assert [(message.metadata or {}).get("ds4.key") for message in tail.snapshot] == expected_keys
+        assert len(tail.snapshot) == len(prepared)
+
+
 def test_prepared_goal_retry_feedback_recovers_canonical_key() -> None:
     from pydantic_ai.models.test import TestModel
     from pydantic_ai.profiles import ModelProfile

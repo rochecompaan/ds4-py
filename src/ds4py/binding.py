@@ -233,7 +233,7 @@ def _coalesce_bound_request_merges(
     bound_keys = {record.key for record in records}
     candidate_keys = {key for message in candidates if (key := (message.metadata or {}).get(DS4_KEY))}
     missing = {
-        record.key: bound
+        record.key: (bound, _projection(bound)["parts"])
         for record, bound in zip(records, bound_messages, strict=True)
         if record.key not in candidate_keys and isinstance(bound, ModelRequest)
     }
@@ -242,11 +242,15 @@ def _coalesce_bound_request_merges(
     result: list[ModelMessage] = []
     index = 0
     while index < len(candidates):
+        if not missing:
+            result.extend(candidates[index:])
+            break
         candidate = candidates[index]
         matched = False
         candidate_key = (candidate.metadata or {}).get(DS4_KEY)
         if isinstance(candidate, ModelRequest) and (not candidate_key or candidate_key not in bound_keys):
             flattened: list[ModelRequestPart] = []
+            max_parts = max(len(parts) for _, parts in missing.values())
             for end in range(index, len(candidates)):
                 next_candidate = candidates[end]
                 if not isinstance(next_candidate, ModelRequest):
@@ -255,11 +259,9 @@ def _coalesce_bound_request_merges(
                 if next_key and next_key in bound_keys:
                     break
                 flattened.extend(next_candidate.parts)
-                flattened_projection = [_part_projection(part) for part in flattened]
-                for key, bound in missing.items():
-                    if len(flattened) == len(bound.parts) and flattened_projection == [
-                        _part_projection(part) for part in bound.parts
-                    ]:
+                flattened_projection = _projection(ModelRequest(flattened))["parts"]
+                for key, (bound, bound_projection) in missing.items():
+                    if len(flattened_projection) == len(bound_projection) and flattened_projection == bound_projection:
                         replacement = deepcopy(bound)
                         metadata = dict(replacement.metadata or {})
                         metadata[DS4_KEY] = key
@@ -269,7 +271,7 @@ def _coalesce_bound_request_merges(
                         index = end + 1
                         matched = True
                         break
-                    if len(flattened) >= max(len(bound.parts) for bound in missing.values()):
+                    if len(flattened_projection) >= max_parts:
                         break
                 if matched:
                     break
