@@ -160,7 +160,7 @@ def _configure(home: Path, settings: DS4Settings, *, isolated: bool = False) -> 
 
 
 def _pax_cli_arguments(*, prompt: str | None, session_id: str | None = None, resume: str | None = None) -> list[str]:
-    arguments = ["--minimal", "-x", "ds4", "-m", "ds4:current"]
+    arguments = ["--minimal", "-x", "ds4", "-x", "detect_loops", "-m", "ds4:current"]
     if prompt is not None:
         # Join the value so Pax cannot reparse a dash-leading prompt as its own option.
         arguments.append(f"--prompt={prompt}")

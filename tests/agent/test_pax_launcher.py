@@ -140,6 +140,8 @@ def test_pax_ui_launches_installed_plugin_with_safe_isolated_settings(
         "--minimal",
         "-x",
         "ds4",
+        "-x",
+        "detect_loops",
         "-m",
         "ds4:current",
     ]
