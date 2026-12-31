@@ -34,7 +34,13 @@ from ds4py._pydantic_ai_compat import is_legacy_retry_prompt
 from ds4py.engine.transcript import Segment, validate_segment_coverage
 from ds4py.errors import EngineError
 from ds4py.message_metadata import DS4_CONTEXT_PAGING, DS4_KEY, DS4_LEGACY_RETRY, DS4_SOURCE, DS4_VIEW_OF, PagingMarker
-from ds4py.message_rendering import stable_text, user_prompt_text
+from ds4py.message_rendering import (
+    CONVERSATION_SUMMARY_CLOSE,
+    CONVERSATION_SUMMARY_OPEN,
+    compaction_summary_parts,
+    stable_text,
+    user_prompt_text,
+)
 
 if TYPE_CHECKING:
     from pydantic_ai.messages import ModelMessage
@@ -126,11 +132,26 @@ def _projection(message: ModelMessage, *, legacy: bool = False) -> _MessageProje
     raw_legacy = (message.metadata or {}).get(DS4_LEGACY_RETRY) if legacy else None
     legacy_by_index = raw_legacy if isinstance(raw_legacy, Mapping) else {}
     for index, part in enumerate(dumped["parts"]):
+        original = message.parts[index]
         kind = part["part_kind"]
+        if isinstance(original, CompactionPart):
+            _, note = compaction_summary_parts(original)
+            content = original.content or ""
+            projected["parts"].append(
+                {
+                    "kind": "user-prompt",
+                    "content": [
+                        {"kind": "text-content", "content": CONVERSATION_SUMMARY_OPEN, "metadata": None},
+                        {"kind": "text-content", "content": content, "metadata": None},
+                        {"kind": "text-content", "content": CONVERSATION_SUMMARY_CLOSE, "metadata": None},
+                    ],
+                }
+            )
+            projected["parts"].append({"kind": "system-prompt", "content": note})
+            continue
         if kind in ("system-prompt", "instruction", "user-prompt", "text", "thinking"):
             projected["parts"].append({"kind": kind, "content": _json_safe_content(part["content"])})
         elif kind == "instruction-delta":
-            original = message.parts[index]
             rendered = (
                 original.render(inline_system=True) if isinstance(original, InstructionDeltaPart) else part["content"]
             )
