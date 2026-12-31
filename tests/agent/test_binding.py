@@ -36,6 +36,7 @@ from ds4py.binding import MessageBinder
 from ds4py.binding_plan import request_instructions
 from ds4py.binding_provenance import BoundMessage, _content_hash, prepare_provenance
 from ds4py.engine.session import Engine, Session
+from ds4py.engine.transcript import TranscriptReplacement
 from ds4py.errors import EngineError
 from ds4py.runtime_persistence import validate_save_messages
 
@@ -524,7 +525,16 @@ def test_request_compaction_part_projects_and_renders_like_prepared_history() ->
 
         assert [record.key for record in binder.records()] == bound_keys
         assert [(message.metadata or {}).get("ds4.key") for message in adopted] == bound_keys
-        assert binder.project_request(canonical, bound=True) == binder.project_request(prepared, bound=True)
+        empty = TranscriptReplacement((), ())
+        canonical_rendered = binder.render_request(cast("ModelRequest", canonical[-1]), prefix=empty)
+        prepared_rendered = binder.render_request(cast("ModelRequest", prepared[-1]), prefix=empty)
+        assert canonical_rendered.tokens == prepared_rendered.tokens
+        text = decode(engine, canonical_rendered.tokens)
+        assert (
+            "<pyai:conversation_summary>75 earlier tool results were cleared to save context.</pyai:conversation_summary>"
+            in text
+        )
+        assert "Earlier messages in the conversation were left out" in text
 
 
 def test_cleared_tool_results_note_recovery_stays_bound_for_compaction() -> None:
