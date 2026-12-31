@@ -36,6 +36,16 @@ def is_framework_feedback(value: object) -> TypeIs[ToolReturnPart | RetryFeedbac
     return isinstance(value, (ToolReturnPart, RetryFeedbackPart)) or is_legacy_retry_prompt(value)
 
 
+def retry_feedback_wire_parts(part: RetryFeedbackPart) -> tuple[str, str]:
+    """Return the projection kind and text Pydantic AI prepares for retry feedback."""
+    from pydantic_ai.models import _retry_feedback_speaks_for_the_harness  # noqa: PLC0415
+
+    text = part.model_response()
+    if _retry_feedback_speaks_for_the_harness(part):
+        return "system-prompt", text
+    return "user-prompt", text
+
+
 def legacy_retry_prompt(
     content: str,
     *,
@@ -85,4 +95,5 @@ __all__ = [
     "is_legacy_retry_prompt",
     "legacy_retry_prompt",
     "preserve_legacy_retry_metadata",
+    "retry_feedback_wire_parts",
 ]

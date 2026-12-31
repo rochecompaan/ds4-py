@@ -526,6 +526,35 @@ def test_request_compaction_part_projects_and_renders_like_prepared_history() ->
         assert binder.project_request(canonical, bound=True) == binder.project_request(prepared, bound=True)
 
 
+def test_prepared_goal_retry_feedback_recovers_canonical_key() -> None:
+    from pydantic_ai.models.test import TestModel
+    from pydantic_ai.profiles import ModelProfile
+
+    feedback = RetryFeedbackPart(
+        content="Goal not met: repair the page",
+        retry=RetryInfo(cause="model_retry"),
+    )
+    canonical: list[ModelMessage] = [
+        ModelRequest([UserPromptPart("hi")]),
+        ModelResponse([TextPart("done")]),
+        ModelRequest([feedback]),
+    ]
+    profile = ModelProfile(supports_tools=True, supports_inline_system_prompts=True)
+    prepared = TestModel(profile=profile).prepare_messages(deepcopy(canonical), None)
+
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        binder.prepare(prepared, tools=[tool()], instructions="rules")
+        bound_keys = [record.key for record in binder.records()]
+
+        adopted = binder.adopt(canonical)
+
+        assert [record.key for record in binder.records()] == bound_keys
+        assert [(message.metadata or {}).get("ds4.key") for message in adopted] == bound_keys
+        assert binder.project_request(canonical, bound=True) == binder.project_request(prepared, bound=True)
+
+
 def test_image_in_content_sequence_still_fails() -> None:
     with fake_engine() as engine:
         session = engine.session()
