@@ -2,7 +2,7 @@
 
 import asyncio
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
@@ -131,6 +131,57 @@ def test_compaction_after_wrap_up_limit_keeps_bound_history() -> None:
                 usage_limits=UsageLimits(request_limit=10),
             )
             assert third.output == "durable state"
+
+    asyncio.run(scenario())
+
+
+def test_compaction_after_loop_detector_nudge_keeps_bound_history() -> None:
+    from pydantic_ai_harness import DetectLoops
+    from pydantic_ai_harness.detect_loops import LoopNudgePart
+
+    raw_call = "<tool_call>\n<function=shell>\n<parameter=command>\npytest -q\n</parameter>\n</function>\n</tool_call>"
+    rounds = [tuple(tokenize_rendered(raw_call))] * 4 + [tuple(tokenize_rendered("durable state"))]
+    state = {"round": 0}
+
+    def nudge_script(prompt: Any, generated: Any) -> int:
+        tokens = rounds[min(state["round"], len(rounds) - 1)]
+        if len(generated) < len(tokens):
+            return tokens[len(generated)]
+        state["round"] += 1
+        return FAKE_EOS
+
+    async def scenario() -> None:
+        info = replace(
+            FakeNative()._info,
+            family="qwen",
+            is_qwen4=True,
+        )
+        with ds4py.open(
+            "f.gguf", ctx=8192, think=ThinkMode.NONE, native=FakeNative(info=info, script=nudge_script)
+        ) as engine:
+            session = engine.session()
+            binder = MessageBinder(session)
+            model = DS4Model(session, binder=binder, sampling=SamplingPolicy(seed=1))
+            model.context_owner = LLMCompaction(binder)
+            agent: Agent[Any, str] = Agent(model, capabilities=[DetectLoops(action="nudge")])
+
+            @agent.tool_plain
+            def shell(command: str) -> str:
+                del command
+                return "same failure"
+
+            result = await agent.run("go", usage_limits=UsageLimits(request_limit=10))
+            messages = list(result.all_messages())
+            assert any(
+                isinstance(part, LoopNudgePart)
+                for message in messages
+                if isinstance(message, ModelRequest)
+                for part in message.parts
+            )
+
+            compaction = await LLMCompaction(binder).compact_messages(messages, reason="manual")
+            assert compaction.dropped == 0
+            assert compaction.kept == len(messages)
 
     asyncio.run(scenario())
 
