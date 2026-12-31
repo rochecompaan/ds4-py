@@ -20,6 +20,7 @@ from ds4py.binding_provenance import (
     PreparedRequestViewProvenance,
     RequestViewMessageProvenance,
     _content_hash,
+    _digest,
     message_content_hash,
     prepare_provenance,
     prepare_request_view_provenance,
@@ -110,6 +111,25 @@ def test_retry_feedback_content_changes_public_hash() -> None:
 
     assert validate_messages([first, second]) is None
     assert message_content_hash(first) != message_content_hash(second)
+
+
+def test_previous_retry_feedback_save_validates_against_legacy_hash() -> None:
+    message = ModelRequest(
+        [RetryFeedbackPart("try again", retry=RetryInfo("model_retry", attempt=1))],
+        metadata={DS4_KEY: "retry"},
+    )
+    dumped = ModelMessagesTypeAdapter.dump_python([message], warnings=False)[0]
+    legacy_projection = {
+        "kind": "request",
+        "parts": [{"kind": "retry-feedback", "content": dump_part["content"]} for dump_part in dumped["parts"]],
+    }
+    legacy_hash = _digest(legacy_projection)
+    segment = SegmentProvenance(0, 1, "user", "retry", legacy_hash, "test")
+
+    prepared = prepare_provenance([message], [segment], loaded=1)
+
+    assert prepared.records[0].content_hash == legacy_hash
+    assert prepared.bound_messages == (message,)
 
 
 def test_tool_return_retry_outcome_changes_hash_without_affecting_ordinary_outcomes() -> None:

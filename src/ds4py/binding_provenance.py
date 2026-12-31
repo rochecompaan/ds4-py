@@ -147,6 +147,8 @@ def _retry_feedback_projection(
     original: object,
     part: Mapping[str, object],
     raw_legacy: object,
+    *,
+    legacy: bool,
 ) -> _ProjectionPart:
     """Project retry feedback by its prepared wire form, preserving legacy snapshots."""
     content = stable_text(_json_safe_content(part["content"]))
@@ -160,6 +162,8 @@ def _retry_feedback_projection(
                 "content": content,
                 "id": tool_call_id,
             }
+    if legacy:
+        return {"kind": "retry-feedback", "content": content}
     if isinstance(original, RetryFeedbackPart):
         wire_kind, wire_text = retry_feedback_wire_parts(original)
         return {"kind": wire_kind, "content": wire_text}
@@ -232,7 +236,9 @@ def _projection(message: ModelMessage, *, legacy: bool = False, normalize_cleare
                 result["retried"] = True
             projected["parts"].append(result)
         elif kind == "retry-feedback":
-            projected["parts"].append(_retry_feedback_projection(original, part, legacy_by_index.get(str(index))))
+            projected["parts"].append(
+                _retry_feedback_projection(original, part, legacy_by_index.get(str(index)), legacy=legacy)
+            )
     return projected
 
 
