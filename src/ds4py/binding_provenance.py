@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from pydantic_ai.messages import (
     InstructionBaselinePart,
+    InstructionCapabilityPart,
     InstructionDeltaPart,
     InstructionPart,
     ModelMessagesTypeAdapter,
@@ -127,6 +128,10 @@ def _projection(message: ModelMessage, *, legacy: bool = False) -> _MessageProje
         kind = part["part_kind"]
         if kind in ("system-prompt", "instruction", "user-prompt", "text", "thinking"):
             projected["parts"].append({"kind": kind, "content": _json_safe_content(part["content"])})
+        elif kind == "capability" and part.get("rendering", {}).get("voice") == "instruction":
+            projected["parts"].append(
+                {"kind": "capability-instruction", "content": _json_safe_content(part["content"])}
+            )
         elif kind == "tool-call":
             item: _ProjectionPart = {
                 "kind": kind,
@@ -261,6 +266,7 @@ def _validate(messages: Sequence[ModelMessage]) -> None:
                     (
                         SystemPromptPart,
                         InstructionPart,
+                        InstructionCapabilityPart,
                         InstructionBaselinePart,
                         InstructionDeltaPart,
                         UserPromptPart,
