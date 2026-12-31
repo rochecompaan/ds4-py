@@ -169,7 +169,7 @@ def _retry_feedback_projection(
     return {"kind": "retry-feedback", "content": content}
 
 
-def _projection(  # noqa: PLR0912 - One branch per persisted request part shape.
+def _projection(  # noqa: C901, PLR0912 - One branch per persisted request part shape.
     message: ModelMessage,
     *,
     legacy: bool = False,
@@ -183,10 +183,12 @@ def _projection(  # noqa: PLR0912 - One branch per persisted request part shape.
     legacy_by_index = raw_legacy if isinstance(raw_legacy, Mapping) else {}
     for index, part in enumerate(dumped["parts"]):
         original = message.parts[index]
-        if is_framework_added_part(original):
+        if not legacy and is_framework_added_part(original):
             continue
         kind = part["part_kind"]
         if isinstance(original, CompactionPart):
+            if legacy:
+                continue
             _, note = compaction_summary_parts(original)
             content_parts = compaction_summary_content_parts(original)
             if normalize_cleared and _is_cleared_tool_results_part(original):
@@ -207,12 +209,12 @@ def _projection(  # noqa: PLR0912 - One branch per persisted request part shape.
             continue
         if kind in ("system-prompt", "instruction", "user-prompt", "text", "thinking"):
             projected["parts"].append({"kind": kind, "content": _json_safe_content(part["content"])})
-        elif kind == "instruction-delta":
+        elif kind == "instruction-delta" and not legacy:
             rendered = (
                 original.render(inline_system=True) if isinstance(original, InstructionDeltaPart) else part["content"]
             )
             projected["parts"].append({"kind": "system-prompt", "content": _json_safe_content(rendered)})
-        elif kind == "capability" and part.get("rendering", {}).get("voice") == "instruction":
+        elif kind == "capability" and not legacy and part.get("rendering", {}).get("voice") == "instruction":
             projected["parts"].append({"kind": "system-prompt", "content": _json_safe_content(part["content"])})
         elif kind == "tool-call":
             item: _ProjectionPart = {

@@ -4,7 +4,10 @@ from typing import cast
 
 import pytest
 from pydantic_ai.messages import (
+    CapabilityInstructionSource,
     InstructionBaselinePart,
+    InstructionDeltaPart,
+    InstructionId,
     ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
@@ -125,6 +128,33 @@ def test_previous_retry_feedback_save_validates_against_legacy_hash() -> None:
     }
     legacy_hash = _digest(legacy_projection)
     segment = SegmentProvenance(0, 1, "user", "retry", legacy_hash, "test")
+
+    prepared = prepare_provenance([message], [segment], loaded=1)
+
+    assert prepared.records[0].content_hash == legacy_hash
+    assert prepared.bound_messages == (message,)
+
+
+def test_previous_instruction_delta_save_validates_against_legacy_hash() -> None:
+    delta = InstructionDeltaPart(
+        id=InstructionId(CapabilityInstructionSource("using-superpowers")),
+        content="# Skill\nbody",
+    )
+    message = ModelRequest(
+        [UserPromptPart("hi"), delta],
+        metadata={DS4_KEY: "delta"},
+    )
+    dumped = ModelMessagesTypeAdapter.dump_python([message], warnings=False)[0]
+    legacy_projection = {
+        "kind": "request",
+        "parts": [
+            {"kind": part["part_kind"], "content": part["content"]}
+            for part in dumped["parts"]
+            if part["part_kind"] in ("system-prompt", "instruction", "user-prompt", "text", "thinking")
+        ],
+    }
+    legacy_hash = _digest(legacy_projection)
+    segment = SegmentProvenance(0, 1, "user", "delta", legacy_hash, "test")
 
     prepared = prepare_provenance([message], [segment], loaded=1)
 
