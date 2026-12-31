@@ -14,6 +14,7 @@ from pydantic_ai.messages import (
     ModelResponse,
     RetryFeedbackPart,
     SystemPromptPart,
+    TextContent,
     TextPart,
     ThinkingPart,
     ToolCallPart,
@@ -24,6 +25,7 @@ from pydantic_ai.messages import (
 from ds4py._pydantic_ai_compat import LegacyRetryPromptPart, is_legacy_retry_prompt
 from ds4py.engine.prompt import PromptBuilder, RenderedSegment
 from ds4py.engine.tool_syntax.render import render_tool_call
+from ds4py.errors import VisionUnsupported
 from ds4py.message_metadata import DS4_SAMPLED, DS4_SOURCE
 
 if TYPE_CHECKING:
@@ -57,6 +59,22 @@ def stable_text(value: object) -> str:
 
 def _is_sampled(message: ModelResponse) -> bool:
     return bool((message.metadata or {}).get(DS4_SOURCE) == "sampled")
+
+
+def user_prompt_text(part: UserPromptPart) -> str:
+    """Return the text a user prompt carries, refusing non-text media."""
+    content = part.content
+    if isinstance(content, str):
+        return content
+    pieces: list[str] = []
+    for item in content:
+        if isinstance(item, str):
+            pieces.append(item)
+        elif isinstance(item, TextContent):
+            pieces.append(item.content)
+        else:
+            raise VisionUnsupported("image input requires M5 vision support")
+    return "".join(pieces)
 
 
 def _content_parts(message: ModelResponse) -> list[object]:
@@ -162,7 +180,7 @@ class MessageRenderer:
                 append("system", stable_text(part.model_content()))
                 index += 1
             elif isinstance(part, UserPromptPart):
-                append("user", cast("str", part.content))
+                append("user", user_prompt_text(part))
                 index += 1
             else:
                 results = []
