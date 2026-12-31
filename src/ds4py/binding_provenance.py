@@ -118,7 +118,7 @@ def _json_safe_content(value: object) -> object:
     return value
 
 
-def _projection(message: ModelMessage, *, legacy: bool = False) -> _MessageProjection:
+def _projection(message: ModelMessage, *, legacy: bool = False) -> _MessageProjection:  # noqa: PLR0912
     dumped = ModelMessagesTypeAdapter.dump_python([message], warnings=False)[0]
     projected: _MessageProjection = {"kind": dumped["kind"], "parts": []}
     if isinstance(message, ModelRequest) and message.instructions is not None:
@@ -129,6 +129,12 @@ def _projection(message: ModelMessage, *, legacy: bool = False) -> _MessageProje
         kind = part["part_kind"]
         if kind in ("system-prompt", "instruction", "user-prompt", "text", "thinking"):
             projected["parts"].append({"kind": kind, "content": _json_safe_content(part["content"])})
+        elif kind == "instruction-delta":
+            original = message.parts[index]
+            rendered = (
+                original.render(inline_system=True) if isinstance(original, InstructionDeltaPart) else part["content"]
+            )
+            projected["parts"].append({"kind": "system-prompt", "content": _json_safe_content(rendered)})
         elif kind == "capability" and part.get("rendering", {}).get("voice") == "instruction":
             projected["parts"].append(
                 {"kind": "capability-instruction", "content": _json_safe_content(part["content"])}

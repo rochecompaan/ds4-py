@@ -6,8 +6,11 @@ from typing import Any, cast
 import pytest
 from pydantic_ai.messages import (
     BinaryImage,
+    CapabilityInstructionSource,
     CompactionPart,
     InstructionBaselinePart,
+    InstructionDeltaPart,
+    InstructionId,
     InstructionPart,
     ModelMessage,
     ModelMessagesTypeAdapter,
@@ -454,6 +457,41 @@ def test_prepared_compaction_request_binds_and_saves() -> None:
         assert "29 cleared" in decode(engine, session.transcript.tokens)
         adopted = binder.adopt(canonical)
         assert len(adopted) == len(canonical)
+    validate_save_messages(prepared)
+    validate_save_messages(canonical)
+
+
+def test_prepared_instruction_delta_recovers_canonical_key() -> None:
+    delta = InstructionDeltaPart(
+        id=InstructionId(CapabilityInstructionSource("using-superpowers")), content="# Skill\nbody"
+    )
+    canonical: list[ModelMessage] = [
+        ModelRequest([UserPromptPart("hi")]),
+        ModelResponse([TextPart("ok")]),
+        ModelRequest([ToolReturnPart("load_capability", {"message": "loaded"}, tool_call_id="call-1"), delta]),
+    ]
+    prepared = deepcopy(canonical)
+    last = cast("ModelRequest", prepared[-1])
+    last.parts = [
+        ToolReturnPart("load_capability", {"message": "loaded"}, tool_call_id="call-1"),
+        SystemPromptPart(delta.render(inline_system=True)),
+    ]
+
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        binder.prepare(prepared, tools=[tool()], instructions="rules")
+        [bound_delta] = [
+            record.key for record in binder.records() if record.key == (prepared[-1].metadata or {}).get("ds4.key")
+        ]
+
+        adopted = binder.adopt(canonical)
+
+        assert len(adopted) == len(canonical)
+        assert (adopted[-1].metadata or {}).get("ds4.key") == bound_delta
+        assert [record.key for record in binder.records()] == [
+            (message.metadata or {}).get("ds4.key") for message in adopted
+        ]
     validate_save_messages(prepared)
     validate_save_messages(canonical)
 
