@@ -275,6 +275,7 @@ def ensure_message_keys(messages: Sequence[ModelMessage]) -> None:
 def keyed_messages(
     messages: Sequence[ModelMessage],
     records: Sequence[BoundMessage],
+    bound_messages: Sequence[ModelMessage] | None = None,
 ) -> list[tuple[str, str]]:
     """Pair each message with its key and content hash.
 
@@ -288,7 +289,13 @@ def keyed_messages(
     for index, message in enumerate(messages):
         content_hash = _content_hash(message)
         key = (message.metadata or {}).get(DS4_KEY)
-        if key is None and index < len(records) and records[index].content_hash == content_hash:
+        if (key is None and index < len(records) and records[index].content_hash == content_hash) or (
+            key is None
+            and index < len(records)
+            and bound_messages is not None
+            and index < len(bound_messages)
+            and _unkeyed_recovery_hash(message) == _unkeyed_recovery_hash(bound_messages[index])
+        ):
             key = records[index].key
             metadata = dict(message.metadata or {})
             metadata[DS4_KEY] = key

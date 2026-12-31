@@ -565,6 +565,45 @@ def test_cleared_tool_results_note_recovery_stays_bound_for_compaction() -> None
         ]
 
 
+def test_bound_merged_request_recovers_separate_history_for_compaction() -> None:
+    from ds4py.capabilities.compaction_tail import plan_tail
+
+    merged = ModelRequest(
+        [
+            CompactionPart(
+                content="37 earlier tool results were cleared to save context. Call the tool again if you need its result.",
+                kind="truncation",
+                metadata={"pydantic-ai-harness.compaction.cleared-results.v1": 37},
+            ),
+            UserPromptPart("summary"),
+        ]
+    )
+    bound: list[ModelMessage] = [merged, ModelResponse([TextPart("ok")])]
+
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        binder.prepare(bound, tools=[tool()], instructions="rules")
+        bound_key = binder.records()[0].key
+        separate: list[ModelMessage] = [
+            ModelRequest(
+                [
+                    CompactionPart(
+                        content="37 earlier tool results were cleared to save context. Call the tool again if you need its result.",
+                        kind="truncation",
+                    )
+                ]
+            ),
+            ModelRequest([UserPromptPart("summary")], metadata={"ds4.key": "older-summary-key"}),
+            ModelResponse([TextPart("ok")]),
+        ]
+
+        tail = plan_tail(binder, separate)
+
+        assert (tail.snapshot[0].metadata or {}).get("ds4.key") == bound_key
+        assert next(record.key for record in binder.records()) == bound_key
+
+
 def test_prepared_goal_retry_feedback_recovers_canonical_key() -> None:
     from pydantic_ai.models.test import TestModel
     from pydantic_ai.profiles import ModelProfile
