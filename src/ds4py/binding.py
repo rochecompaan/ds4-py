@@ -244,7 +244,8 @@ def _coalesce_bound_request_merges(
     while index < len(candidates):
         candidate = candidates[index]
         matched = False
-        if isinstance(candidate, ModelRequest) and not (candidate.metadata or {}).get(DS4_KEY):
+        candidate_key = (candidate.metadata or {}).get(DS4_KEY)
+        if isinstance(candidate, ModelRequest) and (not candidate_key or candidate_key not in bound_keys):
             flattened: list[ModelRequestPart] = []
             for end in range(index, len(candidates)):
                 next_candidate = candidates[end]
