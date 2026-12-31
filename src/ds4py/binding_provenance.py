@@ -36,8 +36,7 @@ from ds4py.engine.transcript import Segment, validate_segment_coverage
 from ds4py.errors import EngineError
 from ds4py.message_metadata import DS4_CONTEXT_PAGING, DS4_KEY, DS4_LEGACY_RETRY, DS4_SOURCE, DS4_VIEW_OF, PagingMarker
 from ds4py.message_rendering import (
-    CONVERSATION_SUMMARY_CLOSE,
-    CONVERSATION_SUMMARY_OPEN,
+    compaction_summary_content_parts,
     compaction_summary_parts,
     stable_text,
     user_prompt_text,
@@ -170,7 +169,12 @@ def _retry_feedback_projection(
     return {"kind": "retry-feedback", "content": content}
 
 
-def _projection(message: ModelMessage, *, legacy: bool = False, normalize_cleared: bool = False) -> _MessageProjection:  # noqa: PLR0912
+def _projection(  # noqa: PLR0912 - One branch per persisted request part shape.
+    message: ModelMessage,
+    *,
+    legacy: bool = False,
+    normalize_cleared: bool = False,
+) -> _MessageProjection:
     dumped = ModelMessagesTypeAdapter.dump_python([message], warnings=False)[0]
     projected: _MessageProjection = {"kind": dumped["kind"], "parts": []}
     if isinstance(message, ModelRequest) and message.instructions is not None:
@@ -184,16 +188,18 @@ def _projection(message: ModelMessage, *, legacy: bool = False, normalize_cleare
         kind = part["part_kind"]
         if isinstance(original, CompactionPart):
             _, note = compaction_summary_parts(original)
-            content = original.content or ""
+            content_parts = compaction_summary_content_parts(original)
             if normalize_cleared and _is_cleared_tool_results_part(original):
-                content = _cleared_note_normalized(content)
+                content_parts = (
+                    content_parts[0],
+                    _cleared_note_normalized(content_parts[1]),
+                    content_parts[2],
+                )
             projected["parts"].append(
                 {
                     "kind": "user-prompt",
                     "content": [
-                        {"kind": "text-content", "content": CONVERSATION_SUMMARY_OPEN, "metadata": None},
-                        {"kind": "text-content", "content": content, "metadata": None},
-                        {"kind": "text-content", "content": CONVERSATION_SUMMARY_CLOSE, "metadata": None},
+                        {"kind": "text-content", "content": content, "metadata": None} for content in content_parts
                     ],
                 }
             )

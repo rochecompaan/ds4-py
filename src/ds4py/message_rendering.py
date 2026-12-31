@@ -80,10 +80,14 @@ SUMMARY_NOTES = {
 SUMMARY_ATTRIBUTION = " The <pyai:conversation_summary> is not from the user or the application."
 
 
+def compaction_summary_content_parts(part: CompactionPart) -> tuple[str, str, str]:
+    """Return the framed summary pieces a local compaction part renders for DS4."""
+    return CONVERSATION_SUMMARY_OPEN, part.content or "", CONVERSATION_SUMMARY_CLOSE
+
+
 def compaction_summary_parts(part: CompactionPart) -> tuple[str, str]:
     """Return the body and system note a local compaction part renders as for DS4."""
-    content = part.content or ""
-    body = f"{CONVERSATION_SUMMARY_OPEN}{content}{CONVERSATION_SUMMARY_CLOSE}"
+    body = "".join(compaction_summary_content_parts(part))
     note = SUMMARY_NOTES.get(part.kind, SUMMARY_NOTES["summary"]) + SUMMARY_ATTRIBUTION
     return body, note
 
