@@ -489,6 +489,7 @@ def test_prepared_instruction_delta_recovers_canonical_key() -> None:
 
         assert len(adopted) == len(canonical)
         assert (adopted[-1].metadata or {}).get("ds4.key") == bound_delta
+        assert isinstance(adopted[-1].parts[-1], InstructionDeltaPart)
         assert [record.key for record in binder.records()] == [
             (message.metadata or {}).get("ds4.key") for message in adopted
         ]
@@ -646,6 +647,12 @@ def test_merged_nudges_after_instruction_baseline_recover_for_compaction() -> No
         assert [record.key for record in binder.records()] == expected_keys
         assert [(message.metadata or {}).get("ds4.key") for message in tail.snapshot] == expected_keys
         assert len(tail.snapshot) == len(prepared)
+        assert any(
+            isinstance(part, LoopNudgePart)
+            for message in tail.snapshot
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+        )
 
 
 def test_prepared_goal_retry_feedback_recovers_canonical_key() -> None:
@@ -678,6 +685,7 @@ def test_prepared_goal_retry_feedback_recovers_canonical_key() -> None:
 
         assert [record.key for record in binder.records()] == bound_keys
         assert [(message.metadata or {}).get("ds4.key") for message in adopted] == bound_keys
+        assert isinstance(adopted[-1].parts[0], RetryFeedbackPart)
         assert binder.project_request(canonical, bound=True) == binder.project_request(prepared, bound=True)
 
 
