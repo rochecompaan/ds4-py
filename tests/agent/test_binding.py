@@ -526,6 +526,45 @@ def test_request_compaction_part_projects_and_renders_like_prepared_history() ->
         assert binder.project_request(canonical, bound=True) == binder.project_request(prepared, bound=True)
 
 
+def test_cleared_tool_results_note_recovery_stays_bound_for_compaction() -> None:
+    from ds4py.capabilities.compaction_tail import plan_tail
+
+    def cleared(count: int) -> ModelRequest:
+        return ModelRequest(
+            [
+                CompactionPart(
+                    content=(
+                        f"{count} earlier tool results were cleared to save context. "
+                        "Call the tool again if you need its result."
+                    ),
+                    kind="truncation",
+                    metadata={"pydantic-ai-harness.compaction.cleared-results.v1": count},
+                )
+            ]
+        )
+
+    canonical: list[ModelMessage] = [
+        ModelRequest([UserPromptPart("hi")]),
+        ModelResponse([TextPart("ok")]),
+        cleared(36),
+        ModelResponse([TextPart("done")]),
+    ]
+
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        binder.prepare(canonical, tools=[tool()], instructions="rules")
+        original_key = binder.records()[2].key
+        rewritten: list[ModelMessage] = [canonical[0], canonical[1], cleared(37), canonical[3]]
+
+        tail = plan_tail(binder, rewritten)
+
+        assert (tail.snapshot[2].metadata or {}).get("ds4.key") == original_key
+        assert [record.key for record in binder.records()] == [
+            (message.metadata or {}).get("ds4.key") for message in canonical
+        ]
+
+
 def test_prepared_goal_retry_feedback_recovers_canonical_key() -> None:
     from pydantic_ai.models.test import TestModel
     from pydantic_ai.profiles import ModelProfile

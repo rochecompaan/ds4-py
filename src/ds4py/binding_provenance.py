@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
@@ -63,6 +64,26 @@ class _MessageProjection(TypedDict):
     kind: str
     parts: list[_ProjectionPart]
     instructions: NotRequired[str]
+
+
+_CLEARED_NOTE_METADATA = "pydantic-ai-harness.compaction.cleared-results.v1"
+_CLEARED_NOTE_RE = re.compile(
+    r"\d+ earlier tool results? (?:was|were) cleared to save context\. "
+    r"Call the tool again if you need its result\."
+)
+
+
+def _is_cleared_tool_results_part(part: object) -> bool:
+    return (
+        isinstance(part, CompactionPart)
+        and part.kind == "truncation"
+        and isinstance(part.metadata, Mapping)
+        and _CLEARED_NOTE_METADATA in part.metadata
+    )
+
+
+def _cleared_note_normalized(content: str) -> str:
+    return _CLEARED_NOTE_RE.sub("<cleared tool results>", content)
 
 
 @dataclass(frozen=True)
@@ -147,7 +168,7 @@ def _retry_feedback_projection(
     return {"kind": "retry-feedback", "content": content}
 
 
-def _projection(message: ModelMessage, *, legacy: bool = False) -> _MessageProjection:  # noqa: PLR0912
+def _projection(message: ModelMessage, *, legacy: bool = False, normalize_cleared: bool = False) -> _MessageProjection:  # noqa: PLR0912
     dumped = ModelMessagesTypeAdapter.dump_python([message], warnings=False)[0]
     projected: _MessageProjection = {"kind": dumped["kind"], "parts": []}
     if isinstance(message, ModelRequest) and message.instructions is not None:
@@ -162,6 +183,8 @@ def _projection(message: ModelMessage, *, legacy: bool = False) -> _MessageProje
         if isinstance(original, CompactionPart):
             _, note = compaction_summary_parts(original)
             content = original.content or ""
+            if normalize_cleared and _is_cleared_tool_results_part(original):
+                content = _cleared_note_normalized(content)
             projected["parts"].append(
                 {
                     "kind": "user-prompt",
@@ -293,6 +316,13 @@ def message_content_hash(message: ModelMessage) -> str:
 def _key_recovery_hash(message: ModelMessage) -> str:
     """Match processed copies that gained request instructions but lost their key."""
     projection = _projection(message)
+    projection.pop("instructions", None)
+    return _digest(projection)
+
+
+def _unkeyed_recovery_hash(message: ModelMessage) -> str:
+    """Match unkeyed copies whose cleared-tool-results count changed in place."""
+    projection = _projection(message, normalize_cleared=True)
     projection.pop("instructions", None)
     return _digest(projection)
 
