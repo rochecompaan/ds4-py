@@ -655,6 +655,27 @@ def test_merged_nudges_after_instruction_baseline_recover_for_compaction() -> No
         )
 
 
+def test_coalesce_bound_request_merges_checks_later_missing_request_of_equal_size() -> None:
+    from ds4py.binding import _coalesce_bound_request_merges
+
+    first = ModelRequest([UserPromptPart("first"), UserPromptPart("decoy")], metadata={"ds4.key": "first"})
+    second = ModelRequest([UserPromptPart("second-a"), UserPromptPart("second-b")], metadata={"ds4.key": "second"})
+    records = [
+        BoundMessage("first", "hash-first", 0, 1),
+        BoundMessage("second", "hash-second", 1, 2),
+    ]
+    candidates: list[ModelMessage] = [
+        ModelRequest([UserPromptPart("second-a")]),
+        ModelRequest([UserPromptPart("second-b")]),
+    ]
+
+    merged = _coalesce_bound_request_merges([first, second], records, candidates)
+
+    assert len(merged) == 1
+    assert (merged[0].metadata or {}).get("ds4.key") == "second"
+    assert [cast("UserPromptPart", part).content for part in merged[0].parts] == ["second-a", "second-b"]
+
+
 def test_prepared_goal_retry_feedback_recovers_canonical_key() -> None:
     from pydantic_ai.models.test import TestModel
     from pydantic_ai.profiles import ModelProfile

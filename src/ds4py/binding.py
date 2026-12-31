@@ -261,7 +261,11 @@ def _coalesce_bound_request_merges(
                 flattened.extend(next_candidate.parts)
                 flattened_projection = _projection(ModelRequest(flattened))["parts"]
                 for key, (bound, bound_projection) in missing.items():
-                    if len(flattened_projection) == len(bound_projection) and flattened_projection == bound_projection:
+                    if (
+                        (end != index or candidate_key is not None)
+                        and len(flattened_projection) == len(bound_projection)
+                        and flattened_projection == bound_projection
+                    ):
                         replacement = deepcopy(bound)
                         replacement.parts = deepcopy(flattened)
                         metadata = dict(replacement.metadata or {})
@@ -272,9 +276,9 @@ def _coalesce_bound_request_merges(
                         index = end + 1
                         matched = True
                         break
-                    if len(flattened_projection) >= max_parts:
-                        break
                 if matched:
+                    break
+                if len(flattened_projection) >= max_parts:
                     break
         if not matched:
             result.append(candidate)
