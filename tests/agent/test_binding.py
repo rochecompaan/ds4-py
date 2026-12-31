@@ -665,6 +665,20 @@ def test_merged_nudges_after_instruction_baseline_recover_for_compaction() -> No
         )
 
 
+def test_coalesce_bound_request_merges_recovers_keyed_candidate_with_unbound_key() -> None:
+    from ds4py.binding import _coalesce_bound_request_merges
+
+    bound = ModelRequest([UserPromptPart("recover me")], metadata={"ds4.key": "bound"})
+    records = [BoundMessage("bound", "hash-bound", 0, 1)]
+    candidate = ModelRequest([UserPromptPart("recover me")], metadata={"ds4.key": "stale"})
+
+    merged = _coalesce_bound_request_merges([bound], records, [candidate])
+
+    assert len(merged) == 1
+    assert (merged[0].metadata or {}).get("ds4.key") == "bound"
+    assert [cast("UserPromptPart", part).content for part in merged[0].parts] == ["recover me"]
+
+
 def test_bound_merged_request_recovers_changed_cleared_results_count() -> None:
     from ds4py.capabilities.compaction_tail import plan_tail
 

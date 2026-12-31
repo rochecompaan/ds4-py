@@ -114,9 +114,12 @@ def _coalesce_bound_request_merges(
 
     Pydantic AI merges adjacent requests in the model view and drops their
     application keys. The binder then binds that merged request. A later
-    canonical history can still hold the source requests separately. Match the
-    missing bound requirement only when an unkeyed request starts a run whose
-    parts equal that bound request exactly.
+    canonical history can still hold the source requests separately. Match a
+    missing bound requirement when a run of requests that are unkeyed or carry
+    a key that is not bound has parts equal to the bound request projection. A
+    single unkeyed request is left to one-to-one key recovery. The recovered
+    request takes the bound record's metadata and key, so a stale candidate key
+    is dropped.
     """
     bound_keys = {record.key for record in records}
     candidate_keys = {key for message in candidates if (key := (message.metadata or {}).get(DS4_KEY))}
