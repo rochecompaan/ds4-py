@@ -217,6 +217,67 @@ def _coalesce_request_scoped_tails(
     return result
 
 
+def _coalesce_bound_request_merges(
+    bound_messages: Sequence[ModelMessage],
+    records: Sequence[BoundMessage],
+    candidates: list[ModelMessage],
+) -> list[ModelMessage]:
+    """Recover a bound processed merge when canonical history keeps the requests apart.
+
+    Pydantic AI merges adjacent requests in the model view and drops their
+    application keys. The binder then binds that merged request. A later
+    canonical history can still hold the source requests separately. Match the
+    missing bound requirement only when an unkeyed request starts a run whose
+    parts equal that bound request exactly.
+    """
+    bound_keys = {record.key for record in records}
+    candidate_keys = {key for message in candidates if (key := (message.metadata or {}).get(DS4_KEY))}
+    missing = {
+        record.key: bound
+        for record, bound in zip(records, bound_messages, strict=True)
+        if record.key not in candidate_keys and isinstance(bound, ModelRequest)
+    }
+    if not missing:
+        return candidates
+    result: list[ModelMessage] = []
+    index = 0
+    while index < len(candidates):
+        candidate = candidates[index]
+        matched = False
+        if isinstance(candidate, ModelRequest) and not (candidate.metadata or {}).get(DS4_KEY):
+            flattened: list[ModelRequestPart] = []
+            for end in range(index, len(candidates)):
+                next_candidate = candidates[end]
+                if not isinstance(next_candidate, ModelRequest):
+                    break
+                next_key = (next_candidate.metadata or {}).get(DS4_KEY)
+                if next_key and next_key in bound_keys:
+                    break
+                flattened.extend(next_candidate.parts)
+                flattened_projection = [_part_projection(part) for part in flattened]
+                for key, bound in missing.items():
+                    if len(flattened) == len(bound.parts) and flattened_projection == [
+                        _part_projection(part) for part in bound.parts
+                    ]:
+                        replacement = deepcopy(bound)
+                        metadata = dict(replacement.metadata or {})
+                        metadata[DS4_KEY] = key
+                        replacement.metadata = metadata
+                        result.append(replacement)
+                        missing.pop(key)
+                        index = end + 1
+                        matched = True
+                        break
+                    if len(flattened) >= max(len(bound.parts) for bound in missing.values()):
+                        break
+                if matched:
+                    break
+        if not matched:
+            result.append(candidate)
+            index += 1
+    return result
+
+
 class MessageBinder:
     """Longest-valid-prefix binding keyed by persistent message key and content hash.
 
@@ -298,6 +359,7 @@ class MessageBinder:
         """
         candidates = self.canonicalize(list(messages))
         _validate(candidates)
+        candidates = _coalesce_bound_request_merges(self._bound_messages, self._records, candidates)
         candidates = _coalesce_request_scoped_tails(self._bound_messages, self._records, candidates)
         bound = {record.key: index for index, record in enumerate(self._records)}
         recovered = self._recover_unkeyed(candidates)

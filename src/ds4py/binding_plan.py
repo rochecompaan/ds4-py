@@ -355,7 +355,7 @@ def plan_transition(
     candidates = list(prepared.candidates)
     _validate(candidates)
     _validate_feedback_ownership(candidates)
-    keyed = keyed_messages(candidates, state.records)
+    keyed = keyed_messages(candidates, state.records, state.bound_messages)
     preview = provider.preview() if provider is not None else None
     restored = {key: list(notes) for key, notes in state.restored_notes.items()}
     scratch = ScratchSession(state.session.engine)
