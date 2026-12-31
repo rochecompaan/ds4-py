@@ -23,7 +23,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
-from ds4py._pydantic_ai_compat import LegacyRetryPromptPart, is_legacy_retry_prompt
+from ds4py._pydantic_ai_compat import LegacyRetryPromptPart, is_legacy_retry_prompt, retry_feedback_wire_parts
 from ds4py.engine.prompt import PromptBuilder, RenderedSegment
 from ds4py.engine.tool_syntax.render import render_tool_call
 from ds4py.errors import EngineError, VisionUnsupported
@@ -214,11 +214,14 @@ class MessageRenderer:
             elif isinstance(part, UserPromptPart):
                 append("user", user_prompt_text(part))
                 index += 1
+            elif isinstance(part, RetryFeedbackPart):
+                wire_kind, wire_text = retry_feedback_wire_parts(part)
+                append("system" if wire_kind == "system-prompt" else "user", wire_text)
+                index += 1
             else:
                 results = []
                 while index < len(parts) and (
-                    isinstance(parts[index], (ToolReturnPart, RetryFeedbackPart))
-                    or is_legacy_retry_prompt(parts[index])
+                    isinstance(parts[index], ToolReturnPart) or is_legacy_retry_prompt(parts[index])
                 ):
                     current = parts[index]
                     if isinstance(current, ToolReturnPart) and current.outcome != "retried":

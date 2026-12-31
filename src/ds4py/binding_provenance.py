@@ -30,7 +30,7 @@ from pydantic_ai.messages import (
 )
 
 from ds4py._json import is_json_object, is_string_key_mapping
-from ds4py._pydantic_ai_compat import is_legacy_retry_prompt
+from ds4py._pydantic_ai_compat import is_legacy_retry_prompt, retry_feedback_wire_parts
 from ds4py.engine.transcript import Segment, validate_segment_coverage
 from ds4py.errors import EngineError
 from ds4py.message_metadata import DS4_CONTEXT_PAGING, DS4_KEY, DS4_LEGACY_RETRY, DS4_SOURCE, DS4_VIEW_OF, PagingMarker
@@ -124,7 +124,30 @@ def _json_safe_content(value: object) -> object:
     return value
 
 
-def _projection(message: ModelMessage, *, legacy: bool = False) -> _MessageProjection:  # noqa: PLR0912
+def _retry_feedback_projection(
+    original: object,
+    part: Mapping[str, object],
+    raw_legacy: object,
+) -> _ProjectionPart:
+    """Project retry feedback by its prepared wire form, preserving legacy snapshots."""
+    content = stable_text(_json_safe_content(part["content"]))
+    if isinstance(raw_legacy, Mapping):
+        tool_name = raw_legacy.get("tool_name")
+        tool_call_id = raw_legacy.get("tool_call_id")
+        if (isinstance(tool_name, str) or tool_name is None) and isinstance(tool_call_id, str):
+            return {
+                "kind": "retry-prompt",
+                "name": cast("str", tool_name),
+                "content": content,
+                "id": tool_call_id,
+            }
+    if isinstance(original, RetryFeedbackPart):
+        wire_kind, wire_text = retry_feedback_wire_parts(original)
+        return {"kind": wire_kind, "content": wire_text}
+    return {"kind": "retry-feedback", "content": content}
+
+
+def _projection(message: ModelMessage, *, legacy: bool = False) -> _MessageProjection:
     dumped = ModelMessagesTypeAdapter.dump_python([message], warnings=False)[0]
     projected: _MessageProjection = {"kind": dumped["kind"], "parts": []}
     if isinstance(message, ModelRequest) and message.instructions is not None:
@@ -188,17 +211,7 @@ def _projection(message: ModelMessage, *, legacy: bool = False) -> _MessageProje
                 result["retried"] = True
             projected["parts"].append(result)
         elif kind == "retry-feedback":
-            content = stable_text(_json_safe_content(part["content"]))
-            raw = legacy_by_index.get(str(index))
-            if isinstance(raw, Mapping):
-                tool_name = raw.get("tool_name")
-                tool_call_id = raw.get("tool_call_id")
-                if (isinstance(tool_name, str) or tool_name is None) and isinstance(tool_call_id, str):
-                    projected["parts"].append(
-                        {"kind": "retry-prompt", "name": tool_name, "content": content, "id": tool_call_id}
-                    )
-                    continue
-            projected["parts"].append({"kind": kind, "content": content})
+            projected["parts"].append(_retry_feedback_projection(original, part, legacy_by_index.get(str(index))))
     return projected
 
 
