@@ -205,9 +205,7 @@ def _projection(message: ModelMessage, *, legacy: bool = False, normalize_cleare
             )
             projected["parts"].append({"kind": "system-prompt", "content": _json_safe_content(rendered)})
         elif kind == "capability" and part.get("rendering", {}).get("voice") == "instruction":
-            projected["parts"].append(
-                {"kind": "capability-instruction", "content": _json_safe_content(part["content"])}
-            )
+            projected["parts"].append({"kind": "system-prompt", "content": _json_safe_content(part["content"])})
         elif kind == "tool-call":
             item: _ProjectionPart = {
                 "kind": kind,
