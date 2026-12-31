@@ -30,7 +30,7 @@ from pydantic_ai.messages import (
 )
 
 from ds4py._json import is_json_object, is_string_key_mapping
-from ds4py._pydantic_ai_compat import is_legacy_retry_prompt, retry_feedback_wire_parts
+from ds4py._pydantic_ai_compat import is_framework_added_part, is_legacy_retry_prompt, retry_feedback_wire_parts
 from ds4py.engine.transcript import Segment, validate_segment_coverage
 from ds4py.errors import EngineError
 from ds4py.message_metadata import DS4_CONTEXT_PAGING, DS4_KEY, DS4_LEGACY_RETRY, DS4_SOURCE, DS4_VIEW_OF, PagingMarker
@@ -147,7 +147,7 @@ def _retry_feedback_projection(
     return {"kind": "retry-feedback", "content": content}
 
 
-def _projection(message: ModelMessage, *, legacy: bool = False) -> _MessageProjection:
+def _projection(message: ModelMessage, *, legacy: bool = False) -> _MessageProjection:  # noqa: PLR0912
     dumped = ModelMessagesTypeAdapter.dump_python([message], warnings=False)[0]
     projected: _MessageProjection = {"kind": dumped["kind"], "parts": []}
     if isinstance(message, ModelRequest) and message.instructions is not None:
@@ -156,6 +156,8 @@ def _projection(message: ModelMessage, *, legacy: bool = False) -> _MessageProje
     legacy_by_index = raw_legacy if isinstance(raw_legacy, Mapping) else {}
     for index, part in enumerate(dumped["parts"]):
         original = message.parts[index]
+        if is_framework_added_part(original):
+            continue
         kind = part["part_kind"]
         if isinstance(original, CompactionPart):
             _, note = compaction_summary_parts(original)

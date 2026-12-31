@@ -540,7 +540,11 @@ def test_prepared_goal_retry_feedback_recovers_canonical_key() -> None:
         ModelRequest([feedback]),
     ]
     profile = ModelProfile(supports_tools=True, supports_inline_system_prompts=True)
-    prepared = TestModel(profile=profile).prepare_messages(deepcopy(canonical), None)
+
+    class _AnnouncingTestModel(TestModel):
+        _announces_lookalike_notes = True
+
+    prepared = _AnnouncingTestModel(profile=profile).prepare_messages(deepcopy(canonical), None)
 
     with fake_engine() as engine:
         session = engine.session()
