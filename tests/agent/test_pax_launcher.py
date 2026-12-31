@@ -85,6 +85,23 @@ def _prepare_launch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Settings
     return store
 
 
+def test_pax_cli_arguments_can_disable_loop_detector(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DS4_PAX_DETECT_LOOPS", "0")
+    assert pax_launcher._pax_cli_arguments(prompt=None) == ["--minimal", "-x", "ds4", "-m", "ds4:current"]
+    monkeypatch.setenv("DS4_PAX_DETECT_LOOPS", "1")
+    assert pax_launcher._pax_cli_arguments(prompt=None) == [
+        "--minimal",
+        "-x",
+        "ds4",
+        "-x",
+        "detect_loops",
+        "-m",
+        "ds4:current",
+    ]
+
+
 def test_pax_ui_launches_installed_plugin_with_safe_isolated_settings(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

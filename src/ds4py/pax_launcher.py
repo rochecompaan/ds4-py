@@ -159,8 +159,16 @@ def _configure(home: Path, settings: DS4Settings, *, isolated: bool = False) -> 
     return store
 
 
+def _detect_loops_enabled() -> bool:
+    value = os.environ.get("DS4_PAX_DETECT_LOOPS", "1")
+    return value.strip().casefold() not in {"0", "false", "no", "off"}
+
+
 def _pax_cli_arguments(*, prompt: str | None, session_id: str | None = None, resume: str | None = None) -> list[str]:
-    arguments = ["--minimal", "-x", "ds4", "-x", "detect_loops", "-m", "ds4:current"]
+    arguments = ["--minimal", "-x", "ds4"]
+    if _detect_loops_enabled():
+        arguments.extend(("-x", "detect_loops"))
+    arguments.extend(("-m", "ds4:current"))
     if prompt is not None:
         # Join the value so Pax cannot reparse a dash-leading prompt as its own option.
         arguments.append(f"--prompt={prompt}")
