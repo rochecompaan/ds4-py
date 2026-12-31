@@ -48,7 +48,7 @@ from ds4py.message_rendering import MessageRenderer
 from ds4py.store import SegmentProvenance
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Iterable, Sequence
 
     from pydantic_ai.models import ModelRequestParameters
 
@@ -103,118 +103,6 @@ class RenderedRequestView:
     replacement: TranscriptReplacement
     prepared: PreparedMessages
     plan: BindingPlan
-
-
-def _request_scoped_tail_count(message: ModelMessage) -> int:
-    if not isinstance(message, ModelRequest):
-        return 0
-    namespace = (message.metadata or {}).get("__pydantic_ai__")
-    if not isinstance(namespace, dict):
-        return 0
-    count = namespace.get("request_scoped_tail")
-    if not isinstance(count, int) or isinstance(count, bool) or count <= 0 or count >= len(message.parts):
-        return 0
-    return count
-
-
-def _part_projection(part: ModelRequestPart) -> Mapping[str, object]:
-    parts = _projection(ModelRequest([part]))["parts"]
-    return cast("Mapping[str, object]", parts[0]) if parts else {}
-
-
-def _tail_part_matches(candidate_part: ModelRequestPart, tail_part: ModelRequestPart) -> bool:
-    candidate_projection = _part_projection(candidate_part)
-    tail_projection = _part_projection(tail_part)
-    candidate_kind = candidate_projection.get("kind")
-    tail_kind = tail_projection.get("kind")
-    return bool(
-        isinstance(candidate_kind, str)
-        and candidate_kind in ("capability-instruction", "system-prompt", "user-prompt")
-        and isinstance(tail_kind, str)
-        and tail_kind in ("system-prompt", "user-prompt")
-        and candidate_projection.get("content") == tail_projection.get("content")
-        and cast("object", getattr(candidate_part, "scope", None)) == cast("object", getattr(tail_part, "scope", None))
-    )
-
-
-def _matches_request_scoped_tail(
-    bound: ModelRequest,
-    tail_count: int,
-    flattened: Sequence[ModelRequestPart],
-) -> bool:
-    if len(flattened) != len(bound.parts):
-        return False
-    base_count = len(bound.parts) - tail_count
-    base_matches = [_part_projection(part) for part in flattened[:base_count]] == [
-        _part_projection(part) for part in bound.parts[:base_count]
-    ]
-    tail_matches = all(
-        _tail_part_matches(candidate_part, tail_part)
-        for candidate_part, tail_part in zip(flattened[base_count:], bound.parts[base_count:], strict=True)
-    )
-    return base_matches and tail_matches
-
-
-def _coalesce_request_scoped_tails(
-    bound_messages: Sequence[ModelMessage],
-    records: Sequence[BoundMessage],
-    candidates: list[ModelMessage],
-) -> list[ModelMessage]:
-    """Rejoin canonical requests that the harness rendered as one request-scoped tail.
-
-    Pydantic AI lowers request-scoped capability parts into trailing
-    SystemPromptPart/UserPromptPart entries on the processed last request and
-    merges adjacent requests. Canonical history keeps the base request and the
-    capability request separate. Recover the bound processed message when its
-    key is absent, so compaction can match the native keyed range.
-    """
-    claimed = {key for message in candidates if (key := (message.metadata or {}).get(DS4_KEY))}
-    available = [
-        (record, bound_message, count)
-        for record, bound_message in zip(records, bound_messages, strict=True)
-        if record.key not in claimed and (count := _request_scoped_tail_count(bound_message))
-    ]
-    if not available:
-        return candidates
-    result: list[ModelMessage] = []
-    index = 0
-    while index < len(candidates):
-        candidate = candidates[index]
-        if isinstance(candidate, ModelRequest) and not (candidate.metadata or {}).get(DS4_KEY):
-            matched = False
-            for available_index, (record, bound_message, count) in enumerate(available):
-                if not isinstance(bound_message, ModelRequest):
-                    continue
-                flattened: list[ModelRequestPart] = []
-                next_index = index
-                while (
-                    next_index < len(candidates)
-                    and isinstance(next_candidate := candidates[next_index], ModelRequest)
-                    and not (next_candidate.metadata or {}).get(DS4_KEY)
-                ):
-                    flattened.extend(next_candidate.parts)
-                    if len(flattened) > len(bound_message.parts):
-                        break
-                    if len(flattened) == len(bound_message.parts) and _matches_request_scoped_tail(
-                        bound_message, count, flattened
-                    ):
-                        replacement = deepcopy(bound_message)
-                        metadata = dict(replacement.metadata or {})
-                        metadata[DS4_KEY] = record.key
-                        replacement.metadata = metadata
-                        result.append(replacement)
-                        available.pop(available_index)
-                        index = next_index + 1
-                        matched = True
-                        break
-                    next_index += 1
-                if matched:
-                    break
-            if matched:
-                continue
-        result.append(candidate)
-        index += 1
-    return result
 
 
 def _coalesce_bound_request_merges(
@@ -368,7 +256,6 @@ class MessageBinder:
         candidates = self.canonicalize(list(messages))
         _validate(candidates)
         candidates = _coalesce_bound_request_merges(self._bound_messages, self._records, candidates)
-        candidates = _coalesce_request_scoped_tails(self._bound_messages, self._records, candidates)
         bound = {record.key: index for index, record in enumerate(self._records)}
         recovered = self._recover_unkeyed(candidates)
         adopted = []
