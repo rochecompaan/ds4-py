@@ -18,6 +18,22 @@ from ds4py.errors import EngineError, StoreError
 from ds4py.store import KV_HEADER, SessionStore
 
 
+def test_mellum_chat_reuses_live_prefix_without_a_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    info = replace(FakeNative()._info, family="hermes", is_qwen4=True, is_mellum=True)
+
+    def refuse_snapshot(session: FakeSession) -> Any:
+        raise EngineError("Mellum 2.1 session save and load are not supported yet")
+
+    monkeypatch.setattr(FakeSession, "save_snapshot", refuse_snapshot)
+    with ds4py.open("m.gguf", native=FakeNative(info=info, payload_support=False)) as engine:
+        session = engine.session()
+        session.start_chat(instructions="Keep the prefix")
+        prefix = session.transcript.tokens
+        session.append_user("Continue")
+        plan = session.plan()
+        assert prefix and plan.kind == "extend" and plan.reused == len(prefix)
+
+
 def fake_engine(
     *,
     ctx: int = 1024,
