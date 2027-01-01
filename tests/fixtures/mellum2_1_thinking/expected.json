@@ -1,0 +1,393 @@
+{
+  "format_version": 1,
+  "family": "mellum2_1_thinking",
+  "meta": {
+    "source": "satyrn-agent tests/e2e/model_fidelity/families/mellum2_1_thinking",
+    "source_commit": "eec885f3a8fdb76260769693d44c22268fa6e653",
+    "template_sha256": "4593a34d52f3364ac13ce57f4bea5688924e8942da6df8201e411db17e729f48"
+  },
+  "expected": {
+    "assistant-inline-thinking-dropped": {
+      "format_version": 1,
+      "case_id": "assistant-inline-thinking-dropped",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 135,
+        "bytes": 135,
+        "sha256": "912f22ac1476eb691a86223c0ff662a05e9734862799e00cd8f200f699247dc8"
+      }
+    },
+    "assistant-inline-thinking-retained": {
+      "format_version": 1,
+      "case_id": "assistant-inline-thinking-retained",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 129,
+        "bytes": 129,
+        "sha256": "8a61023c7e9f4bfa1562ff81b9b2762f55da4e4911bd157998a20d37321eb6f9"
+      }
+    },
+    "assistant-thinking-dropped": {
+      "format_version": 1,
+      "case_id": "assistant-thinking-dropped",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 215,
+        "bytes": 215,
+        "sha256": "149503ae6e825f124422aa355d7073f466fca5641988e75368938a1078afd2b7"
+      }
+    },
+    "assistant-thinking-retained": {
+      "format_version": 1,
+      "case_id": "assistant-thinking-retained",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 184,
+        "bytes": 184,
+        "sha256": "269d05004194b73b45b6cd7b1bb2ca8eb06e72df6690b025e69c2d35f7d8d911"
+      }
+    },
+    "empty-tools-omitted": {
+      "format_version": 1,
+      "case_id": "empty-tools-omitted",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 82,
+        "bytes": 82,
+        "sha256": "5b3e08f159baedf68a42cf989c7f8443a182423a11a4be34f591a2d2719bb43a"
+      }
+    },
+    "hermes-tool-calls-multiple-assistant": {
+      "format_version": 1,
+      "case_id": "hermes-tool-calls-multiple-assistant",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 982,
+        "bytes": 982,
+        "sha256": "1e291cd2b58e53b31b5a7f32b4688ba8f994612a4f29c8ee42c15abb7df59968"
+      }
+    },
+    "later-system-capability": {
+      "format_version": 1,
+      "case_id": "later-system-capability",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 175,
+        "bytes": 175,
+        "sha256": "7e18e0c77683c25404021d67e7d0eb92d3bcb9920aa734d4f886805401dd3bfd"
+      }
+    },
+    "ordinary-system-only": {
+      "format_version": 1,
+      "case_id": "ordinary-system-only",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 66,
+        "bytes": 66,
+        "sha256": "f36e7a67e5a940b88b31dd5bb19921f808115aa8cdbf9385e68171d7d5de96c4"
+      }
+    },
+    "ordinary-system-user-default-thinking": {
+      "format_version": 1,
+      "case_id": "ordinary-system-user-default-thinking",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 121,
+        "bytes": 121,
+        "sha256": "409b188e89e15fd1171632387f473f7a0faeaa2631a57a99319a78cbd4571438"
+      }
+    },
+    "ordinary-system-user-nonthinking": {
+      "format_version": 1,
+      "case_id": "ordinary-system-user-nonthinking",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 140,
+        "bytes": 140,
+        "sha256": "c44df12434e88192b27d191a0c484d638fc36fa891613a974384eff3daa603ff"
+      }
+    },
+    "ordinary-user-only": {
+      "format_version": 1,
+      "case_id": "ordinary-user-only",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 63,
+        "bytes": 63,
+        "sha256": "3174e9d507443e11299ce689e39135fc77fe4cf1bf7baa54fc91e91e1105d509"
+      }
+    },
+    "payload-markers-safe": {
+      "format_version": 1,
+      "case_id": "payload-markers-safe",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 403,
+        "bytes": 405,
+        "sha256": "ee483a6024a5aedf7b186d785ae301295baa75ce0e7eae3942803968f88a2f65"
+      }
+    },
+    "payload-nul-boundary": {
+      "format_version": 1,
+      "case_id": "payload-nul-boundary",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 92,
+        "bytes": 92,
+        "sha256": "4beb624bc581a048d9189e6262e037f9313550ff2d4008f099ec6a781850527c"
+      }
+    },
+    "restore-boundary-after-new-user-restored": {
+      "format_version": 1,
+      "case_id": "restore-boundary-after-new-user-restored",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 333,
+        "bytes": 333,
+        "sha256": "d32e2f00984d03fe3e7645016e4d80d66d2f09700ec71a28e8ed9afe29498b62"
+      }
+    },
+    "restore-boundary-after-new-user": {
+      "format_version": 1,
+      "case_id": "restore-boundary-after-new-user",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 333,
+        "bytes": 333,
+        "sha256": "d32e2f00984d03fe3e7645016e4d80d66d2f09700ec71a28e8ed9afe29498b62"
+      }
+    },
+    "restore-boundary-restored-inline": {
+      "format_version": 1,
+      "case_id": "restore-boundary-restored-inline",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 272,
+        "bytes": 272,
+        "sha256": "40901abfdf9dd6069280b4192de6a8a95b7a56611c50a3e512be73c17e948779"
+      }
+    },
+    "restore-boundary-sampled-explicit": {
+      "format_version": 1,
+      "case_id": "restore-boundary-sampled-explicit",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 272,
+        "bytes": 272,
+        "sha256": "40901abfdf9dd6069280b4192de6a8a95b7a56611c50a3e512be73c17e948779"
+      }
+    },
+    "restore-boundary-thinking-restored": {
+      "format_version": 1,
+      "case_id": "restore-boundary-thinking-restored",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 122,
+        "bytes": 122,
+        "sha256": "a11fa18fffbb1f0f065e3677f837cc2c9d39981455c5845065d948493de2e0dd"
+      }
+    },
+    "restore-boundary-thinking-sampled": {
+      "format_version": 1,
+      "case_id": "restore-boundary-thinking-sampled",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 122,
+        "bytes": 122,
+        "sha256": "a11fa18fffbb1f0f065e3677f837cc2c9d39981455c5845065d948493de2e0dd"
+      }
+    },
+    "template-error-empty-messages-tools": {
+      "format_version": 1,
+      "case_id": "template-error-empty-messages-tools",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "error",
+      "expected_error": "list object has no element 0",
+      "text": null
+    },
+    "template-error-empty-messages": {
+      "format_version": 1,
+      "case_id": "template-error-empty-messages",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "error",
+      "expected_error": "list object has no element 0",
+      "text": null
+    },
+    "thinking-history-wrapped-tool-response": {
+      "format_version": 1,
+      "case_id": "thinking-history-wrapped-tool-response",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 215,
+        "bytes": 215,
+        "sha256": "df4f302beb5973303d7c9c343690aa0c565ef15898ce033cf57d06eb44ab5b89"
+      }
+    },
+    "tool-result-grouped": {
+      "format_version": 1,
+      "case_id": "tool-result-grouped",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 4832,
+        "bytes": 4832,
+        "sha256": "fd82c17d36abacc2c37c920f5c3c1f83f90cbf395fbbedab880b46751b652457"
+      }
+    },
+    "tool-result-large-truncated": {
+      "format_version": 1,
+      "case_id": "tool-result-large-truncated",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 4887,
+        "bytes": 4889,
+        "sha256": "c318dcd6ea4a679f4b348699bd78a01ce05d1762b69685f7d07930b15effdec2"
+      }
+    },
+    "tool-result-single": {
+      "format_version": 1,
+      "case_id": "tool-result-single",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 4744,
+        "bytes": 4744,
+        "sha256": "172b1203cec0535f3ffac8608308afb10743bb57f3af33d6a40450bad46d81cc"
+      }
+    },
+    "tool-results-capability-delta": {
+      "format_version": 1,
+      "case_id": "tool-results-capability-delta",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 4956,
+        "bytes": 4956,
+        "sha256": "b9d3da21a6f732372e89eb24bdfc53b834017089cbd8008e926c66fb286edbbe"
+      }
+    },
+    "tool-results-interleaved": {
+      "format_version": 1,
+      "case_id": "tool-results-interleaved",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 4893,
+        "bytes": 4893,
+        "sha256": "3c41a9bb2a3b0d475874243615b6d633985bc5f6e3a7cb73a38a3d33ba9e00a8"
+      }
+    },
+    "tools-production-multi": {
+      "format_version": 1,
+      "case_id": "tools-production-multi",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 6118,
+        "bytes": 6118,
+        "sha256": "3b24264e7c06a991e36f4776fcc24c4db84136842e838602ffba2b08510a3ce1"
+      }
+    },
+    "tools-weather-single": {
+      "format_version": 1,
+      "case_id": "tools-weather-single",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 729,
+        "bytes": 729,
+        "sha256": "9a3d7d2e1785f2177910e00f85950bbc1e9aebc959798742d707e99ed210106c"
+      }
+    },
+    "unicode-normalization": {
+      "format_version": 1,
+      "case_id": "unicode-normalization",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "outcome": "text",
+      "expected_error": null,
+      "text": {
+        "chars": 188,
+        "bytes": 206,
+        "sha256": "bb21a47f92f28162da0b91bce4294b6463227e8046cfa483da89913de026f53f"
+      }
+    }
+  }
+}

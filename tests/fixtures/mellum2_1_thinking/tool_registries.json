@@ -1,0 +1,436 @@
+{
+  "format_version": 1,
+  "registries": {
+    "empty": [],
+    "weather": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Return weather for one city.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ],
+            "additionalProperties": false
+          }
+        }
+      }
+    ],
+    "real-tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "read_file",
+          "description": "<summary>Read a text file with line numbers, or view an image, PDF or video.</summary>\n<returns>\n<description>File content with line numbers, plus metadata header. An image, PDF or video\nis returned as the file itself; other binary files as their size, media type\nand leading bytes in hex.</description>\n</returns>",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "description": "File path relative to the working directory.",
+                "type": "string"
+              },
+              "offset": {
+                "default": 1,
+                "description": "Line number to start reading from (1-indexed).",
+                "type": "integer"
+              },
+              "limit": {
+                "default": null,
+                "description": "Maximum number of lines to return; defaults to, and is capped at, the configured read limit.",
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "write_file",
+          "description": "Create a file or replace its whole content.",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "description": "File path relative to the working directory.",
+                "type": "string"
+              },
+              "content": {
+                "description": "The text content to write.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "content"
+            ],
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "edit_file",
+          "description": "Edit a file by exact string replacement.\n\nPass one `old_text`/`new_text` pair, or several as `replacements`. Each\nold_text must appear exactly once in the file as edited by the previous\nreplacements; include surrounding context lines to ensure uniqueness.\nThe file is only written once every replacement has matched.",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "description": "File path relative to the working directory.",
+                "type": "string"
+              },
+              "old_text": {
+                "default": null,
+                "description": "The exact text to find (must appear exactly once).",
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "new_text": {
+                "default": null,
+                "description": "The replacement text.",
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "replacements": {
+                "default": null,
+                "description": "Replacements to apply in order, instead of a single pair.",
+                "anyOf": [
+                  {
+                    "items": {
+                      "$ref": "#/$defs/Replacement"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object",
+            "$defs": {
+              "Replacement": {
+                "description": "One exact replacement: `old_text` must occur exactly once and is replaced by `new_text`.",
+                "properties": {
+                  "old_text": {
+                    "type": "string"
+                  },
+                  "new_text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "old_text",
+                  "new_text"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "shell",
+          "description": "Run a shell command and return its output.\n\nForeground (the default) waits up to `timeout` seconds (at most 270) and\nreturns the command's combined stdout/stderr inline (the last ~16 KB; any\nearlier output is marked as truncated), then the PID, log path, status file\nand exit status. A command that finished in the foreground needs no further\nreads: do not open its log or status file. Chain related commands in one\ncall (e.g. `cmd1; cmd2`); read files with `read_file`, not `cat`, since long\noutput is truncated. Background mode returns the handles\nimmediately; only for background jobs, a foreground command still running\nat its timeout, or truncated long output, read the log or status file (e.g.\n`tail` in a later shell call) and stop the process with `kill` and the\nreturned PID. No notification arrives when a background job finishes.",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "command": {
+                "description": "The shell command to run.",
+                "type": "string"
+              },
+              "mode": {
+                "default": "foreground",
+                "description": "`foreground` to wait, `background` to return at once.",
+                "enum": [
+                  "foreground",
+                  "background"
+                ],
+                "type": "string"
+              },
+              "timeout": {
+                "default": null,
+                "description": "Seconds to wait in foreground mode (default: the configured timeout).",
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "command"
+            ],
+            "type": "object"
+          }
+        }
+      }
+    ],
+    "production": [
+      {
+        "type": "function",
+        "function": {
+          "name": "load_capability",
+          "description": "Load a listed capability whenever it is plausibly relevant to the task. Loading makes the capability instructions and any tools it provides available.",
+          "parameters": {
+            "description": "Typed arguments for a `load_capability` tool call.",
+            "properties": {
+              "id": {
+                "description": "The id of the capability to load.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object",
+            "additionalProperties": false
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "read_file",
+          "description": "<summary>Read a text file with line numbers, or view an image, PDF or video.</summary>\n<returns>\n<description>File content with line numbers, plus metadata header. An image, PDF or video\nis returned as the file itself; other binary files as their size, media type\nand leading bytes in hex.</description>\n</returns>",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "description": "File path relative to the working directory.",
+                "type": "string"
+              },
+              "offset": {
+                "default": 1,
+                "description": "Line number to start reading from (1-indexed).",
+                "type": "integer"
+              },
+              "limit": {
+                "default": null,
+                "description": "Maximum number of lines to return; defaults to, and is capped at, the configured read limit.",
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "write_file",
+          "description": "Create a file or replace its whole content.",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "description": "File path relative to the working directory.",
+                "type": "string"
+              },
+              "content": {
+                "description": "The text content to write.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "content"
+            ],
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "edit_file",
+          "description": "Edit a file by exact string replacement.\n\nPass one `old_text`/`new_text` pair, or several as `replacements`. Each\nold_text must appear exactly once in the file as edited by the previous\nreplacements; include surrounding context lines to ensure uniqueness.\nThe file is only written once every replacement has matched.",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "description": "File path relative to the working directory.",
+                "type": "string"
+              },
+              "old_text": {
+                "default": null,
+                "description": "The exact text to find (must appear exactly once).",
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "new_text": {
+                "default": null,
+                "description": "The replacement text.",
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "replacements": {
+                "default": null,
+                "description": "Replacements to apply in order, instead of a single pair.",
+                "anyOf": [
+                  {
+                    "items": {
+                      "$ref": "#/$defs/Replacement"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object",
+            "$defs": {
+              "Replacement": {
+                "description": "One exact replacement: `old_text` must occur exactly once and is replaced by `new_text`.",
+                "properties": {
+                  "old_text": {
+                    "type": "string"
+                  },
+                  "new_text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "old_text",
+                  "new_text"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "shell",
+          "description": "Run a shell command and return its output.\n\nForeground (the default) waits up to `timeout` seconds (at most 270) and\nreturns the command's combined stdout/stderr inline (the last ~16 KB; any\nearlier output is marked as truncated), then the PID, log path, status file\nand exit status. A command that finished in the foreground needs no further\nreads: do not open its log or status file. Chain related commands in one\ncall (e.g. `cmd1; cmd2`); read files with `read_file`, not `cat`, since long\noutput is truncated. Background mode returns the handles\nimmediately; only for background jobs, a foreground command still running\nat its timeout, or truncated long output, read the log or status file (e.g.\n`tail` in a later shell call) and stop the process with `kill` and the\nreturned PID. No notification arrives when a background job finishes.",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {
+              "command": {
+                "description": "The shell command to run.",
+                "type": "string"
+              },
+              "mode": {
+                "default": "foreground",
+                "description": "`foreground` to wait, `background` to return at once.",
+                "enum": [
+                  "foreground",
+                  "background"
+                ],
+                "type": "string"
+              },
+              "timeout": {
+                "default": null,
+                "description": "Seconds to wait in foreground mode (default: the configured timeout).",
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "command"
+            ],
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "handoff_status",
+          "description": "Read the current Superpowers plan and ledger for the next handoff task.\n\nCall this tool before you resume an unfinished plan. If a valid\nnext task exists, the result gives its task ID, plan revision,\nand verification commands. If the artifacts are absent, the tool\nreports that handoff is not applicable. If the artifacts disagree\nor evidence is stale, the tool refuses automatic resume and tells\nyou to continue with the normal workflow.",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "workflow_gate",
+          "description": "Check the M-05 workflow evidence before a completion claim.\n\nThe result is either `accepted` with the plan and ledger revisions\nor `refused` with typed findings and the `continue_with_model`\nfallback. A refusal does not stop the run and does not edit files.",
+          "parameters": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          }
+        }
+      }
+    ]
+  }
+}

@@ -6,7 +6,14 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from pydantic_ai.messages import ModelRequest, ModelResponse, RetryFeedbackPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    RetryFeedbackPart,
+    TextPart,
+    ThinkingPart,
+    UserPromptPart,
+)
 from pydantic_ai.models import _instruction_parts_of
 
 from ds4py._pydantic_ai_compat import is_framework_feedback
@@ -263,6 +270,10 @@ def _incremental_prefix(
         and keyed[common] == (records[common].key, records[common].content_hash)
     ):
         common += 1
+    if state.session.engine.info.family == "hermes":
+        rewrite_index = _hermes_rewrite_index(candidates, state.bound_messages, common)
+        if rewrite_index is not None:
+            common = rewrite_index
     unchanged = common == len(candidates) == len(records)
     if unchanged and preview is not None and _trailing_request(candidates) and preview.pending(candidates):
         common -= 1
@@ -310,6 +321,47 @@ def _append_notes(
         builder.scratch.append_tokens(tokens, "note", meta)
 
 
+def _is_real_user_request(message: ModelMessage) -> bool:
+    if not isinstance(message, ModelRequest):
+        return False
+    from ds4py.message_rendering import is_real_user_content, user_prompt_content  # noqa: PLC0415 - Avoid import cycle.
+
+    return any(
+        isinstance(part, UserPromptPart) and is_real_user_content(user_prompt_content(part)) for part in message.parts
+    )
+
+
+def _retains_reasoning(messages: Sequence[ModelMessage], index: int) -> bool:
+    if not any(_is_real_user_request(message) for message in messages):
+        return False
+    return not any(_is_real_user_request(message) for message in messages[index + 1 :])
+
+
+def _message_has_reasoning(message: ModelMessage) -> bool:
+    if not isinstance(message, ModelResponse):
+        return False
+    for part in message.parts:
+        if isinstance(part, ThinkingPart):
+            return True
+        if isinstance(part, TextPart) and "</think>" in part.content:
+            return True
+    return False
+
+
+def _hermes_rewrite_index(
+    candidates: Sequence[ModelMessage],
+    bound: Sequence[ModelMessage],
+    common: int,
+) -> int | None:
+    for index in range(min(common, len(bound))):
+        message = candidates[index]
+        if not _message_has_reasoning(message):
+            continue
+        if _retains_reasoning(bound, index) and not _retains_reasoning(candidates, index):
+            return index
+    return None
+
+
 def _append_message(
     state: BindingState,
     builder: _BoundaryBuilder,
@@ -322,7 +374,14 @@ def _append_message(
     boundary_start = len(builder.scratch.transcript)
     if isinstance(message, ModelRequest):
         _append_notes(state, builder, key, candidates[: index + 1])
-    message_start, end = state.renderer.append(builder.scratch, message, key, content_hash)
+    retain_reasoning = _retains_reasoning(candidates, index)
+    message_start, end = state.renderer.append(
+        builder.scratch,
+        message,
+        key,
+        content_hash,
+        retain_reasoning=retain_reasoning,
+    )
     builder.records.append(BoundMessage(key, content_hash, message_start, end))
     builder.bound.append(message)
     return builder.build(boundary_start)

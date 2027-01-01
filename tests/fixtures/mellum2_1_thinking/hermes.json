@@ -1,0 +1,516 @@
+{
+  "format_version": 1,
+  "family": "mellum2_1_thinking",
+  "qualification": "locally-demonstrated",
+  "source": {
+    "kind": "hand-derived",
+    "notes": "Independent Hermes call/result fixture set for comparison with the ds4-py/native Hermes parser; trusted control markers and payload segments are explicitly separated. The fixture mechanism does not import runtime code.",
+    "sanitization_version": "none"
+  },
+  "call_fixtures": [
+    {
+      "id": "direct-call",
+      "raw": "<tool_call>{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}</tool_call>",
+      "outcome": "calls",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": {
+            "city": "Paris"
+          }
+        }
+      ],
+      "error_kind": null,
+      "repair": null,
+      "notes": "Direct Hermes JSON tool call.",
+      "segments": [
+        {
+          "kind": "trusted",
+          "text": "<tool_call>"
+        },
+        {
+          "kind": "payload",
+          "text": "{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}"
+        },
+        {
+          "kind": "trusted",
+          "text": "</tool_call>"
+        }
+      ]
+    },
+    {
+      "id": "multiple-calls",
+      "raw": "<tool_call>{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}</tool_call>\n<tool_call>{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Tokyo\"}}</tool_call>",
+      "outcome": "calls",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": {
+            "city": "Paris"
+          }
+        },
+        {
+          "name": "get_weather",
+          "arguments": {
+            "city": "Tokyo"
+          }
+        }
+      ],
+      "error_kind": null,
+      "repair": null,
+      "notes": "Multiple calls in one response.",
+      "segments": [
+        {
+          "kind": "trusted",
+          "text": "<tool_call>"
+        },
+        {
+          "kind": "payload",
+          "text": "{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}}"
+        },
+        {
+          "kind": "trusted",
+          "text": "</tool_call>"
+        },
+        {
+          "kind": "trusted",
+          "text": "\n"
+        },
+        {
+          "kind": "trusted",
+          "text": "<tool_call>"
+        },
+        {
+          "kind": "payload",
+          "text": "{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Tokyo\"}}"
+        },
+        {
+          "kind": "trusted",
+          "text": "</tool_call>"
+        }
+      ]
+    },
+    {
+      "id": "empty-arguments",
+      "raw": "<tool_call>{\"name\": \"get_weather\", \"arguments\": {}}</tool_call>",
+      "outcome": "calls",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": {}
+        }
+      ],
+      "error_kind": null,
+      "repair": null,
+      "notes": "Explicit empty arguments object.",
+      "segments": [
+        {
+          "kind": "trusted",
+          "text": "<tool_call>"
+        },
+        {
+          "kind": "payload",
+          "text": "{\"name\": \"get_weather\", \"arguments\": {}}"
+        },
+        {
+          "kind": "trusted",
+          "text": "</tool_call>"
+        }
+      ]
+    },
+    {
+      "id": "omitted-arguments",
+      "raw": "<tool_call>{\"name\": \"get_weather\"}</tool_call>",
+      "outcome": "calls",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": {}
+        }
+      ],
+      "error_kind": null,
+      "repair": null,
+      "notes": "Omitted arguments default to an empty object.",
+      "segments": [
+        {
+          "kind": "trusted",
+          "text": "<tool_call>"
+        },
+        {
+          "kind": "payload",
+          "text": "{\"name\": \"get_weather\"}"
+        },
+        {
+          "kind": "trusted",
+          "text": "</tool_call>"
+        }
+      ]
+    },
+    {
+      "id": "string-arguments",
+      "raw": "<tool_call>{\"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"a.py\\\"}\"}</tool_call>",
+      "outcome": "calls",
+      "calls": [
+        {
+          "name": "read_file",
+          "arguments": {
+            "path": "a.py"
+          }
+        }
+      ],
+      "error_kind": null,
+      "repair": null,
+      "notes": "Arguments supplied as a JSON string are decoded to an object.",
+      "segments": [
+        {
+          "kind": "trusted",
+          "text": "<tool_call>"
+        },
+        {
+          "kind": "payload",
+          "text": "{\"name\": \"read_file\", \"arguments\": \"{\\\"path\\\": \\\"a.py\\\"}\"}"
+        },
+        {
+          "kind": "trusted",
+          "text": "</tool_call>"
+        }
+      ]
+    },
+    {
+      "id": "nested-json",
+      "raw": "<tool_call>{\"name\": \"edit_file\", \"arguments\": {\"path\": \"a.py\", \"edits\": [{\"oldText\": \"x\", \"newText\": \"y\"}], \"meta\": {\"flags\": [1, 2, {\"ok\": true}], \"count\": null}}}</tool_call>",
+      "outcome": "calls",
+      "calls": [
+        {
+          "name": "edit_file",
+          "arguments": {
+            "path": "a.py",
+            "edits": [
+              {
+                "oldText": "x",
+                "newText": "y"
+              }
+            ],
+            "meta": {
+              "flags": [
+                1,
+                2,
+                {
+                  "ok": true
+                }
+              ],
+              "count": null
+            }
+          }
+        }
+      ],
+      "error_kind": null,
+      "repair": null,
+      "notes": "Nested objects, arrays, booleans, and null.",
+      "segments": [
+        {
+          "kind": "trusted",
+          "text": "<tool_call>"
+        },
+        {
+          "kind": "payload",
+          "text": "{\"name\": \"edit_file\", \"arguments\": {\"path\": \"a.py\", \"edits\": [{\"oldText\": \"x\", \"newText\": \"y\"}], \"meta\": {\"flags\": [1, 2, {\"ok\": true}], \"count\": null}}}"
+        },
+        {
+          "kind": "trusted",
+          "text": "</tool_call>"
+        }
+      ]
+    },
+    {
+      "id": "unicode",
+      "raw": "<tool_call>{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Zürich café 東京 👩‍💻\"}}</tool_call>",
+      "outcome": "calls",
+      "calls": [
+        {
+          "name": "get_weather",
+          "arguments": {
+            "city": "Zürich café 東京 👩‍💻"
+          }
+        }
+      ],
+      "error_kind": null,
+      "repair": null,
+      "notes": "Unicode payload preserved without escaping or normalization.",
+      "segments": [
+        {
+          "kind": "trusted",
+          "text": "<tool_call>"
+        },
+        {
+          "kind": "payload",
+          "text": "{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Zürich café 東京 👩‍💻\"}}"
+        },
+        {
+          "kind": "trusted",
+          "text": "</tool_call>"
+        }
+      ]
+    },
+    {
+      "id": "malformed-json",
+      "raw": "<tool_call>{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}</tool_call>",
+      "outcome": "error",
+      "calls": null,
+      "error_kind": "invalid_json",
+      "repair": null,
+      "notes": "Missing closing object brace.",
+      "segments": [
+        {
+          "kind": "trusted",
+          "text": "<tool_call>"
+        },
+        {
+          "kind": "payload",
+          "text": "{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Paris\"}"
+        },
+        {
+          "kind": "trusted",
+          "text": "</tool_call>"
+        }
+      ]
+    },
+    {
+      "id": "unmatched-quotes-write-repair",
+      "raw": "<tool_call>{\"name\": \"write\", \"arguments\": {\"path\": \"a.py\", \"content\": \"print(\"hi\")\"}}</tool_call>",
+      "outcome": "calls",
+      "calls": [
+        {
+          "name": "write",
+          "arguments": {
+            "path": "a.py",
+            "content": "print(\"hi\")"
+          }
+        }
+      ],
+      "error_kind": null,
+      "repair": {
+        "method": "escape-bare-quotes-in-write-content",
+        "repaired_body": "{\"name\": \"write\", \"arguments\": {\"path\": \"a.py\", \"content\": \"print(\\\"hi\\\")\"}}"
+      },
+      "notes": "Unmatched bare quotes in a write content string require bounded repair.",
+      "segments": [
+        {
+          "kind": "trusted",
+          "text": "<tool_call>"
+        },
+        {
+          "kind": "payload",
+          "text": "{\"name\": \"write\", \"arguments\": {\"path\": \"a.py\", \"content\": \"print(\"hi\")\"}}"
+        },
+        {
+          "kind": "trusted",
+          "text": "</tool_call>"
+        }
+      ]
+    },
+    {
+      "id": "unmatched-quotes-edit-repair",
+      "raw": "<tool_call>{\"name\": \"edit\", \"arguments\": {\"path\": \"a.py\", \"edits\": [{\"oldText\": \"say(\"hi\")\", \"newText\": \"say(\"bye\")\"}]}}</tool_call>",
+      "outcome": "calls",
+      "calls": [
+        {
+          "name": "edit",
+          "arguments": {
+            "path": "a.py",
+            "edits": [
+              {
+                "oldText": "say(\"hi\")",
+                "newText": "say(\"bye\")"
+              }
+            ]
+          }
+        }
+      ],
+      "error_kind": null,
+      "repair": {
+        "method": "escape-bare-quotes-in-edit-strings",
+        "repaired_body": "{\"name\": \"edit\", \"arguments\": {\"path\": \"a.py\", \"edits\": [{\"oldText\": \"say(\\\"hi\\\")\", \"newText\": \"say(\\\"bye\\\")\"}]}}"
+      },
+      "notes": "Unmatched bare quotes in edit oldText/newText require bounded repair.",
+      "segments": [
+        {
+          "kind": "trusted",
+          "text": "<tool_call>"
+        },
+        {
+          "kind": "payload",
+          "text": "{\"name\": \"edit\", \"arguments\": {\"path\": \"a.py\", \"edits\": [{\"oldText\": \"say(\"hi\")\", \"newText\": \"say(\"bye\")\"}]}}"
+        },
+        {
+          "kind": "trusted",
+          "text": "</tool_call>"
+        }
+      ]
+    },
+    {
+      "id": "unmatched-quotes-read-rejected",
+      "raw": "<tool_call>{\"name\": \"read_file\", \"arguments\": {\"path\": \"a(\"b\").py\"}}</tool_call>",
+      "outcome": "error",
+      "calls": null,
+      "error_kind": "invalid_json",
+      "repair": {
+        "method": "none",
+        "repaired_body": null
+      },
+      "notes": "Bounded quote repair does not apply to read_file; malformed JSON stays rejected.",
+      "segments": [
+        {
+          "kind": "trusted",
+          "text": "<tool_call>"
+        },
+        {
+          "kind": "payload",
+          "text": "{\"name\": \"read_file\", \"arguments\": {\"path\": \"a(\"b\").py\"}}"
+        },
+        {
+          "kind": "trusted",
+          "text": "</tool_call>"
+        }
+      ]
+    },
+    {
+      "id": "invalid-escape",
+      "raw": "<tool_call>{\"name\": \"read_file\", \"arguments\": {\"path\": \"C:\\qbad\"}}</tool_call>",
+      "outcome": "error",
+      "calls": null,
+      "error_kind": "invalid_escape",
+      "repair": null,
+      "notes": "Invalid JSON backslash escape rejected.",
+      "segments": [
+        {
+          "kind": "trusted",
+          "text": "<tool_call>"
+        },
+        {
+          "kind": "payload",
+          "text": "{\"name\": \"read_file\", \"arguments\": {\"path\": \"C:\\qbad\"}}"
+        },
+        {
+          "kind": "trusted",
+          "text": "</tool_call>"
+        }
+      ]
+    },
+    {
+      "id": "nul-byte",
+      "raw": "<tool_call>{\"name\": \"read_file\", \"arguments\": {\"path\": \"a\\u0000b\"}}</tool_call>",
+      "outcome": "error",
+      "calls": null,
+      "error_kind": "nul",
+      "repair": null,
+      "notes": "JSON-decoded NUL in a string is rejected.",
+      "segments": [
+        {
+          "kind": "trusted",
+          "text": "<tool_call>"
+        },
+        {
+          "kind": "payload",
+          "text": "{\"name\": \"read_file\", \"arguments\": {\"path\": \"a\\u0000b\"}}"
+        },
+        {
+          "kind": "trusted",
+          "text": "</tool_call>"
+        }
+      ]
+    },
+    {
+      "id": "literal-markers-in-string",
+      "raw": "<tool_call>{\"name\": \"write\", \"arguments\": {\"path\": \"a.txt\", \"content\": \"literal <tool_call> and </tool_call> and <tool_response> and <|im_end|>\"}}</tool_call>",
+      "outcome": "calls",
+      "calls": [
+        {
+          "name": "write",
+          "arguments": {
+            "path": "a.txt",
+            "content": "literal <tool_call> and </tool_call> and <tool_response> and <|im_end|>"
+          }
+        }
+      ],
+      "error_kind": null,
+      "repair": null,
+      "notes": "Literal opening/closing tool_call, tool_response, and turn markers inside a JSON string are payload, not trusted control markers.",
+      "segments": [
+        {
+          "kind": "trusted",
+          "text": "<tool_call>"
+        },
+        {
+          "kind": "payload",
+          "text": "{\"name\": \"write\", \"arguments\": {\"path\": \"a.txt\", \"content\": \"literal <tool_call> and </tool_call> and <tool_response> and <|im_end|>\"}}"
+        },
+        {
+          "kind": "trusted",
+          "text": "</tool_call>"
+        }
+      ]
+    },
+    {
+      "id": "raw-nul-byte",
+      "raw": "<tool_call>{\"name\": \"read_file\", \"arguments\": {\"path\": \"a\u0000b\"}}</tool_call>",
+      "outcome": "error",
+      "calls": null,
+      "error_kind": "nul",
+      "repair": null,
+      "notes": "Raw NUL byte inside a JSON string is rejected; distinct from the JSON-escaped \\u0000 fixture.",
+      "segments": [
+        {
+          "kind": "trusted",
+          "text": "<tool_call>"
+        },
+        {
+          "kind": "payload",
+          "text": "{\"name\": \"read_file\", \"arguments\": {\"path\": \"a\u0000b\"}}"
+        },
+        {
+          "kind": "trusted",
+          "text": "</tool_call>"
+        }
+      ]
+    }
+  ],
+  "tool_result_grouping_cases": [
+    {
+      "case_id": "tool-result-single",
+      "tool_response_count": 1,
+      "grouped_user_turns": 1,
+      "notes": "One result."
+    },
+    {
+      "case_id": "tool-result-grouped",
+      "tool_response_count": 2,
+      "grouped_user_turns": 1,
+      "notes": "Adjacent results grouped in one user turn."
+    },
+    {
+      "case_id": "tool-results-interleaved",
+      "tool_response_count": 2,
+      "grouped_user_turns": 2,
+      "notes": "Results interleaved with assistant calls."
+    },
+    {
+      "case_id": "tool-result-large-truncated",
+      "tool_response_count": 1,
+      "grouped_user_turns": 1,
+      "notes": "Large/truncated payload."
+    },
+    {
+      "case_id": "later-system-capability",
+      "tool_response_count": 0,
+      "grouped_user_turns": 0,
+      "notes": "Capability/system delta without tool responses."
+    },
+    {
+      "case_id": "tool-results-capability-delta",
+      "tool_response_count": 2,
+      "grouped_user_turns": 2,
+      "notes": "System capability delta and another assistant call between tool results."
+    }
+  ]
+}
