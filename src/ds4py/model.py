@@ -553,6 +553,18 @@ class DS4StreamedResponse(StreamedResponse):
             raise EngineError("reserve owner removed the open assistant tail")
         self._sampled_start = sampled_start
 
+    def _close_hermes_turn(self) -> None:
+        if self._session.engine.info.family != "hermes" or self._sampled_start is None:
+            return
+        segments = self._session.transcript.segments
+        if not segments or segments[-1].kind != "assistant" or segments[-1].meta.get("key"):
+            return
+        from ds4py.engine.prompt import PromptBuilder  # noqa: PLC0415 - Avoid a model/engine import cycle.
+
+        tokens = PromptBuilder(self._session.engine).append_assistant_end()
+        if tokens:
+            self._session.history.append_tokens(tokens, "eos")
+
     async def _close_round_locked(self) -> None:
         if self._reconciled:
             return
@@ -574,6 +586,7 @@ class DS4StreamedResponse(StreamedResponse):
         cutoff = sampled_start + self._output_tokens
 
         await asyncio.to_thread(self._session.reconcile_round, cutoff)
+        await asyncio.to_thread(self._close_hermes_turn)
         self._round_exhausted = True
         self._reconciled = True
 

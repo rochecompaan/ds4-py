@@ -271,7 +271,8 @@ def _incremental_prefix(
     ):
         common += 1
     if state.session.engine.info.family == "hermes":
-        rewrite_index = _hermes_rewrite_index(candidates, state.bound_messages, common)
+        close_tokens = tuple(PromptBuilder(state.session.engine).append_assistant_end())
+        rewrite_index = _hermes_rewrite_index(state, candidates, common, close_tokens)
         if rewrite_index is not None:
             common = rewrite_index
     unchanged = common == len(candidates) == len(records)
@@ -348,13 +349,38 @@ def _message_has_reasoning(message: ModelMessage) -> bool:
     return False
 
 
+def _hermes_record_needs_close(
+    record: BoundMessage,
+    tokens: Sequence[int],
+    segments: Sequence[Segment],
+    close_tokens: Sequence[int],
+) -> bool:
+    if not close_tokens:
+        return False
+    if record.end - record.start >= len(close_tokens) and tuple(
+        tokens[record.end - len(close_tokens) : record.end]
+    ) == tuple(close_tokens):
+        return False
+    return any(
+        segment.kind == "assistant" and record.start <= segment.start and segment.end <= record.end
+        for segment in segments
+    )
+
+
 def _hermes_rewrite_index(
+    state: BindingState,
     candidates: Sequence[ModelMessage],
-    bound: Sequence[ModelMessage],
     common: int,
+    close_tokens: Sequence[int],
 ) -> int | None:
+    bound = state.bound_messages
+    transcript = state.session.transcript
     for index in range(min(common, len(bound))):
         message = candidates[index]
+        if isinstance(message, ModelResponse) and _hermes_record_needs_close(
+            state.records[index], transcript.tokens, transcript.segments, close_tokens
+        ):
+            return index
         if not _message_has_reasoning(message):
             continue
         if _retains_reasoning(bound, index) != _retains_reasoning(candidates, index):

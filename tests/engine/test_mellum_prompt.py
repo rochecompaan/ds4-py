@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+from io import BytesIO
 from typing import Any
 
 import pytest
@@ -15,10 +17,11 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
+from pydantic_ai.models import ModelRequestParameters
 
 import ds4py
 from ds4py import ThinkMode
-from ds4py._native.fake import FAKE_EOS, FakeNative
+from ds4py._native.fake import FAKE_EOS, FakeNative, encode_payload
 from ds4py._native.fake_chat import SPECIAL_TOKENS, tokenize_rendered
 from ds4py.binding import MessageBinder
 from ds4py.binding_plan import BindingConfig, BindingState, plan_transition
@@ -26,7 +29,7 @@ from ds4py.engine.prompt import PromptBuilder
 from ds4py.engine.sampling import SamplingPolicy
 from ds4py.engine.tool_prompt import ToolPromptGenerator
 from ds4py.message_rendering import MessageRenderer
-from ds4py.model import DS4Model
+from ds4py.model import DS4Model, ResponseTerminalError
 from tests import mellum_fixtures as fixtures
 
 CASES = fixtures.load_cases()
@@ -443,3 +446,93 @@ def test_empty_system_instructions_match_template_presence() -> None:
         assert decode(engine, [token for segment in without_tools for token in segment.tokens]) == (
             "<|im_start|>system\n<|im_end|>\n"
         )
+
+
+def test_live_length_capped_hermes_turn_keeps_template_close() -> None:
+    sequence = tuple(tokenize_rendered("abcdef"))
+
+    def script(prompt: Any, generated: Any) -> int:
+        return sequence[len(generated)] if len(generated) < len(sequence) else FAKE_EOS
+
+    with ds4py.open(
+        "f.gguf",
+        ctx=8192,
+        think=ThinkMode.HIGH,
+        native=FakeNative(info=fixtures.mellum_info(), script=script),
+    ) as engine:
+        session = engine.session()
+        model = DS4Model(session, sampling=SamplingPolicy(seed=1))
+        request = ModelRequest([UserPromptPart("Explain.")])
+
+        async def run() -> None:
+            async with model.request_stream([request], {"max_tokens": 3}, ModelRequestParameters()) as stream:
+                async for _ in stream:
+                    pass
+
+        with pytest.raises(ResponseTerminalError, match="max_tokens"):
+            asyncio.run(run())
+        text = decode(engine, session.transcript.tokens)
+        assert text.endswith("<|im_start|>assistant\nabc<|im_end|>\n")
+        assert [segment.kind for segment in session.transcript.segments[-2:]] == ["assistant", "eos"]
+
+
+def test_restored_legacy_length_capped_turn_is_closed_on_prepare() -> None:
+    tools = fixtures.tool_definitions("weather")
+    instructions = "rules"
+    request = ModelRequest([UserPromptPart("Explain.")])
+    followup = ModelRequest([UserPromptPart("Next.")])
+    sequence = tuple(tokenize_rendered("abcdef"))
+
+    def script(prompt: Any, generated: Any) -> int:
+        return sequence[len(generated)] if len(generated) < len(sequence) else FAKE_EOS
+
+    with ds4py.open(
+        "f.gguf",
+        ctx=8192,
+        think=ThinkMode.HIGH,
+        native=FakeNative(info=fixtures.mellum_info(), script=script),
+    ) as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        binder.prepare([request], tools=tools, instructions=instructions)
+        list(session.run_round(max_tokens=3))
+        session.reconcile_round(len(session.transcript) - 2)
+        response = ModelResponse(
+            [TextPart("abc")],
+            finish_reason="length",
+            metadata={"ds4.source": "sampled"},
+        )
+        binder.bind_response(response)
+        messages = [request, response]
+        saved_tokens = list(session.transcript.tokens)
+        segments = binder.export_segments()
+        assert decode(engine, saved_tokens).endswith("<|im_start|>assistant\nabc")
+
+    with ds4py.open(
+        "f.gguf",
+        ctx=8192,
+        think=ThinkMode.HIGH,
+        native=FakeNative(info=fixtures.mellum_info()),
+    ) as restored_engine:
+        restored_session = restored_engine.session()
+        payload = encode_payload(saved_tokens)
+        restored_session.load_payload(BytesIO(payload), payload_bytes=len(payload))
+        restored_binder = MessageBinder(restored_session)
+        restored_binder.restore(messages, segments)
+        assert list(restored_session.transcript.tokens) == saved_tokens
+
+        change = restored_binder.prepare([*messages, followup], tools=tools, instructions=instructions)
+        restored_text = decode(restored_engine, restored_session.transcript.tokens)
+        restored_tokens = list(restored_session.transcript.tokens)
+
+    assert change.kind == "rewrite"
+    assert "<|im_start|>assistant\nabc<|im_end|>\n<|im_start|>user\nNext.<|im_end|>\n" in restored_text
+    with ds4py.open(
+        "f.gguf",
+        ctx=8192,
+        think=ThinkMode.HIGH,
+        native=FakeNative(info=fixtures.mellum_info()),
+    ) as fresh_engine:
+        fresh_session = fresh_engine.session()
+        MessageBinder(fresh_session).prepare([*messages, followup], tools=tools, instructions=instructions)
+        assert list(fresh_session.transcript.tokens) == restored_tokens

@@ -276,7 +276,13 @@ class MessageRenderer:
             return None
         parts = _content_parts(message)
         assistant_prefix, _ = self._assistant_prefix(builder, prefix, parts, sampled=True)
-        return [RenderedSegment("assistant_prefix", assistant_prefix), *recorded]
+        segments = [RenderedSegment("assistant_prefix", assistant_prefix), *recorded]
+        if builder.family == "hermes":
+            close_tokens = builder.append_assistant_end()
+            body_tokens = [token for segment in recorded for token in segment.tokens]
+            if close_tokens and tuple(body_tokens[-len(close_tokens) :]) != tuple(close_tokens):
+                segments.append(RenderedSegment("eos", close_tokens))
+        return segments
 
     def _hermes_response_segments(
         self,
