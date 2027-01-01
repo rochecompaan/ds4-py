@@ -357,7 +357,7 @@ def _hermes_rewrite_index(
         message = candidates[index]
         if not _message_has_reasoning(message):
             continue
-        if _retains_reasoning(bound, index) and not _retains_reasoning(candidates, index):
+        if _retains_reasoning(bound, index) != _retains_reasoning(candidates, index):
             return index
     return None
 

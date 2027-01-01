@@ -324,9 +324,7 @@ class MessageRenderer:
                 RenderedSegment("assistant_prefix", assistant_prefix),
                 RenderedSegment("assistant", body),
             ]
-            end = self._assistant_end(builder, message, sampled=True)
-            if end:
-                segments.append(RenderedSegment("eos", end))
+            segments.append(RenderedSegment("eos", builder.append_assistant_end()))
             return segments
         return [
             RenderedSegment(
@@ -447,7 +445,9 @@ class MessageRenderer:
         if isinstance(message, ModelRequest):
             segments = self.request_segments(builder, target.transcript.tokens, message)
         else:
-            use_recorded = self.engine.info.family != "hermes" or retain_reasoning
+            use_recorded = self.engine.info.family != "hermes" or (
+                retain_reasoning and message.finish_reason != "length"
+            )
             segments = (
                 self._recorded_response_segments(builder, target.transcript.tokens, message, content_hash)
                 if use_recorded

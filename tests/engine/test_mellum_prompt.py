@@ -368,3 +368,78 @@ def test_recorded_sampled_turn_is_rewritten_when_new_user_drops_reasoning() -> N
         text = decode(engine, session.transcript.tokens)
     assert "Reason." not in text
     assert "<|im_start|>assistant\nDone.<|im_end|>\n<|im_start|>user\nAgain.<|im_end|>\n" in text
+
+
+def test_length_capped_sampled_turn_keeps_close_boundary_on_rerender() -> None:
+    request = ModelRequest([UserPromptPart("Explain.")])
+    response = ModelResponse(
+        [ThinkingPart("Reason."), TextPart("partial")],
+        metadata={"ds4.source": "sampled"},
+        finish_reason="length",
+    )
+    followup = ModelRequest([UserPromptPart("Next.")])
+    with fixtures.mellum_engine(think=ThinkMode.HIGH) as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        binder.prepare([request, response, followup])
+        text = decode(engine, session.transcript.tokens)
+    assert "Reason." not in text
+    assert "<|im_start|>assistant\npartial<|im_end|>\n<|im_start|>user\nNext.<|im_end|>\n" in text
+
+
+def test_length_capped_recorded_turn_is_closed_when_rebuilt() -> None:
+    request = ModelRequest([UserPromptPart("Explain.")])
+    response = ModelResponse(
+        [ThinkingPart("Reason."), TextPart("partial")],
+        metadata={"ds4.source": "sampled"},
+        finish_reason="length",
+    )
+    sequence = tuple(tokenize_rendered("partial"))
+
+    def script(prompt: Any, generated: Any) -> int:
+        return sequence[len(generated)] if len(generated) < len(sequence) else FAKE_EOS
+
+    native = FakeNative(info=fixtures.mellum_info(), script=script)
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.HIGH, native=native) as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        binder.prepare([request])
+        list(session.run_round(max_tokens=3))
+        session.reconcile_round(len(session.transcript) - 2)
+        binder.bind_response(response)
+        followup = ModelRequest([UserPromptPart("Next.")])
+        binder.prepare([request, response, followup])
+        text = decode(engine, session.transcript.tokens)
+    assert "Reason." not in text
+    assert "<|im_start|>assistant\npartial<|im_end|>\n<|im_start|>user\nNext.<|im_end|>\n" in text
+
+
+def test_removing_trailing_user_rewrites_to_restore_reasoning() -> None:
+    first = ModelRequest([UserPromptPart("Explain.")])
+    response = ModelResponse([ThinkingPart("Reason."), TextPart("Done.")])
+    followup = ModelRequest([UserPromptPart("Again.")])
+    with fixtures.mellum_engine(think=ThinkMode.HIGH) as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        binder.prepare([first, response, followup])
+        assert "Reason." not in decode(engine, session.transcript.tokens)
+        change = binder.prepare([first, response])
+        assert change.kind == "rewrite"
+        text = decode(engine, session.transcript.tokens)
+    assert "<|im_start|>assistant\n<think>\nReason.\n</think>\n\nDone.<|im_end|>\n" in text
+    with fixtures.mellum_engine(think=ThinkMode.HIGH) as fresh_engine:
+        fresh_session = fresh_engine.session()
+        MessageBinder(fresh_session).prepare([first, response])
+        assert decode(fresh_engine, fresh_session.transcript.tokens) == text
+
+
+def test_empty_system_instructions_match_template_presence() -> None:
+    with fixtures.mellum_engine(think=ThinkMode.HIGH) as engine:
+        builder = PromptBuilder(engine)
+        with_tools = builder.begin(fixtures.tool_definitions("weather"), instructions="")
+        text = decode(engine, [token for segment in with_tools for token in segment.tokens])
+        assert text.startswith("<|im_start|>system\n\n\n# Tools\n\n")
+        without_tools = builder.begin((), instructions="")
+        assert decode(engine, [token for segment in without_tools for token in segment.tokens]) == (
+            "<|im_start|>system\n<|im_end|>\n"
+        )

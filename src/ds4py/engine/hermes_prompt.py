@@ -71,16 +71,17 @@ def tool_block_spans(tools: Sequence[ToolDefinition]) -> list[HermesSpan]:
 
 def system_spans(tools: Sequence[ToolDefinition], instructions: str | None) -> list[HermesSpan]:
     """Render the initial system turn, sharing it with the template tool block."""
-    content = instructions if instructions is not None else ""
+    has_system = instructions is not None
+    content = instructions if has_system else ""
     tool_spans = tool_block_spans(tools)
     if tool_spans:
         spans: list[HermesSpan] = [("<|im_start|>system\n", True)]
-        if content:
+        if has_system:
             spans.extend(((content, False), ("\n\n", True)))
         spans.extend(tool_spans)
         spans.append(("<|im_end|>\n", True))
         return spans
-    if content:
+    if has_system:
         return [("<|im_start|>system\n", True), (content, False), ("<|im_end|>\n", True)]
     return []
 
