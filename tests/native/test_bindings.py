@@ -9,9 +9,10 @@ from ds4py._native import bindings, typemap
 
 def test_core_bindings_include_the_optional_probes() -> None:
     names = [b.name for b in bindings.CORE_BINDINGS]
-    assert len(names) == len(set(names)) == 60
+    assert len(names) == len(set(names)) == 62
     optional = {
         "ds4_engine_is_mellum",
+        "ds4_token_stop_class",
         "ds4_session_supports_payload",
         "ds4_engine_is_qwen4_35b",
         "ds4_apply_qwen4_sampling_defaults",
@@ -22,7 +23,7 @@ def test_core_bindings_include_the_optional_probes() -> None:
     }
     assert all(b.required for b in bindings.CORE_BINDINGS if b.name not in optional)
     probes = [b for b in bindings.CORE_BINDINGS if b.name in optional]
-    assert len(probes) == 8
+    assert len(probes) == 9
     assert all(not probe.required and probe.source == "core" for probe in probes)
     assert {
         "ds4_session_sync",
@@ -33,6 +34,8 @@ def test_core_bindings_include_the_optional_probes() -> None:
         "ds4_session_payload_file_free",
         "ds4_session_load_payload",
         "ds4_think_mode_parse_level",
+        "ds4_token_is_stop",
+        "ds4_token_is_thinking_control",
         "ds4_chat_begin",
         "ds4_chat_append_think_prefix",
         "ds4_chat_append_message",
