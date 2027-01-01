@@ -68,6 +68,8 @@ class EngineOpenOptions:
     tool_profile: ToolProfile = "auto"
     presence_penalty: float | None = None
     mtp: bool = False
+    ssd_streaming: bool = False
+    ssd_streaming_cache_bytes: int | None = None
 
 
 @dataclass(frozen=True)
@@ -143,6 +145,8 @@ class DefaultAgentExtension:
                     threads=options.threads,
                     lib=options.lib,
                     mtp=options.mtp,
+                    ssd_streaming=options.ssd_streaming,
+                    ssd_streaming_cache_bytes=options.ssd_streaming_cache_bytes,
                 )
             )
             sampling = engine.configure_sampling(

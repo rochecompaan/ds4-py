@@ -332,6 +332,26 @@ Two scope gaps remain:
 The trigger rules and covered continuation behavior do not imply complete C
 parity. Other deferred milestone work is not made complete by compaction.
 
+## SSD expert streaming
+
+With a native library that supports SSD streaming for the chosen model,
+pass the expert cache budget in bytes. For example, request 6 GiB at a
+32K context from the stock agent CLI.
+
+```bash
+uv run --frozen --extra agent ds4py --model "$MELLUM_Q8" \
+  --metal --ctx 32768 --ssd-streaming --ssd-streaming-cache-bytes 6442450944
+```
+
+The equivalent Python call is
+`ds4py.open(model, backend="metal", ctx=32768, ssd_streaming=True, ssd_streaming_cache_bytes=6 << 30)`.
+Supply both settings together. The native engine determines effective
+cache capacity and supports its own model and backend combinations.
+The stock agent frontend accepts both flags. Pax reports them as unsupported.
+For long Mellum sessions, select `--context-strategy rolling`. Automatic
+compaction and `/compact` depend on native snapshots, which Mellum
+currently refuses.
+
 ## Rolling context paging
 
 `RollingWindow` is a view-only alternative to automatic compaction. It keeps
