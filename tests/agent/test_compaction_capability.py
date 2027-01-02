@@ -22,6 +22,7 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelMessagesTypeAdapter,
     ModelRequest,
+    ModelRequestPart,
     ModelResponse,
     OperatorSource,
     OperatorText,
@@ -84,8 +85,7 @@ def _assert_instruction_form_compacts(
     *,
     instructions: str | None,
     publish: bool,
-    minimum_dropped: int = 2,
-) -> None:
+) -> tuple[int, str]:
     with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=FakeNative(script=script)) as engine:
         binder = MessageBinder(engine.session())
         binder.prepare(prepared, instructions=instructions)
@@ -94,7 +94,7 @@ def _assert_instruction_form_compacts(
         adopted_keys = {key for message in adopted if isinstance(key := (message.metadata or {}).get("ds4.key"), str)}
 
         result = asyncio.run(LLMCompaction(binder).compact_messages(canonical, reason="manual"))
-        assert result.dropped >= minimum_dropped
+        assert result.dropped >= 2
         retained = canonical[-1]
         assert isinstance(retained, ModelRequest)
         assert any(isinstance(part, InstructionDeltaPart) for part in retained.parts)
@@ -119,7 +119,6 @@ def _assert_instruction_form_compacts(
         binder.prepare(continued, instructions=instructions)
         transcript = _transcript_text(engine, binder.session)
         if instructions is not None:
-            assert "<pyai:context_diff" not in transcript
             assert '<pyai:context id="capability:skill">' in transcript
         else:
             assert expected_text is not None
@@ -127,6 +126,7 @@ def _assert_instruction_form_compacts(
 
     assert bound_keys <= adopted_keys
     assert result.summary == "durable state"
+    return result.dropped, transcript
 
 
 @pytest.mark.parametrize("matching_base", [True, False])
@@ -159,11 +159,13 @@ def test_compaction_recovers_history_aware_instruction_diff(matching_base: bool,
     )
 
     assert ("<pyai:context_diff" in str(prepared[-1].parts)) is matching_base
-    _assert_instruction_form_compacts(canonical, prepared, instructions=previous, publish=publish)
+    _, transcript = _assert_instruction_form_compacts(canonical, prepared, instructions=previous, publish=publish)
+    assert "<pyai:context_diff" not in transcript
 
 
 @pytest.mark.parametrize("publish", [False, True])
-def test_compaction_recovers_second_instruction_diff_after_adoption(publish: bool) -> None:
+@pytest.mark.parametrize("final_user_prompt", [True, False])
+def test_compaction_recovers_second_instruction_diff_after_adoption(publish: bool, final_user_prompt: bool) -> None:
     previous = "# Skill\n" + "\n".join(f"Rule {i}: keep this line unchanged." for i in range(20)) + "\nOld ending."
     middle = previous.replace("Old ending.", "Middle ending.")
     final = middle.replace("Middle ending.", "Final ending.")
@@ -171,6 +173,18 @@ def test_compaction_recovers_second_instruction_diff_after_adoption(publish: boo
     baseline = InstructionBaselinePart(
         instructions=[InstructionPart(content=previous, id=identifier, on_change="append")]
     )
+    final_parts: list[ModelRequestPart] = []
+    if final_user_prompt:
+        final_parts.append(UserPromptPart("final"))
+    final_parts.append(
+        InstructionDeltaPart(
+            id=identifier,
+            content=final,
+            base_hash=hashlib.sha256(middle.encode()).hexdigest(),
+            source=OperatorSource(),
+        )
+    )
+    final_request = ModelRequest(final_parts)
     canonical: list[ModelMessage] = [
         user("old " * 500),
         ModelResponse([TextPart("old answer")]),
@@ -188,24 +202,17 @@ def test_compaction_recovers_second_instruction_diff_after_adoption(publish: boo
             ]
         ),
         ModelResponse([TextPart("continued")]),
-        ModelRequest(
-            [
-                UserPromptPart("final"),
-                InstructionDeltaPart(
-                    id=identifier,
-                    content=final,
-                    base_hash=hashlib.sha256(middle.encode()).hexdigest(),
-                    source=OperatorSource(),
-                ),
-            ]
-        ),
+        final_request,
     ]
     prepared = TestModel(profile=ModelProfile(supports_inline_system_prompts=True)).prepare_messages(
         deepcopy(canonical), None
     )
 
     assert "<pyai:context_diff" in str(prepared[-1].parts)
-    _assert_instruction_form_compacts(canonical, prepared, instructions=previous, publish=publish, minimum_dropped=5)
+    dropped, transcript = _assert_instruction_form_compacts(canonical, prepared, instructions=previous, publish=publish)
+    assert dropped == (6 if final_user_prompt else 4)
+    assert transcript.count("Final ending.") == 1
+    assert ("<pyai:context_diff" in transcript) is not final_user_prompt
 
 
 @pytest.mark.parametrize("publish", [False, True])
