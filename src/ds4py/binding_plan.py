@@ -18,6 +18,7 @@ from pydantic_ai.models import _instruction_parts_of
 
 from ds4py._pydantic_ai_compat import is_framework_feedback
 from ds4py.binding_provenance import BoundMessage, _validate, keyed_messages
+from ds4py.binding_reconciliation import reconcile_requests
 from ds4py.engine.prompt import PromptBuilder
 from ds4py.engine.transcript import Segment, Transcript, TranscriptReplacement, TranscriptView
 from ds4py.errors import EngineError
@@ -325,10 +326,10 @@ def _append_notes(
 def _is_real_user_request(message: ModelMessage) -> bool:
     if not isinstance(message, ModelRequest):
         return False
-    from ds4py.message_rendering import is_real_user_content, user_prompt_content  # noqa: PLC0415 - Avoid import cycle.
+    from ds4py.message_rendering import is_real_user_content, user_prompt_text  # noqa: PLC0415 - Avoid import cycle.
 
     return any(
-        isinstance(part, UserPromptPart) and is_real_user_content(user_prompt_content(part)) for part in message.parts
+        isinstance(part, UserPromptPart) and is_real_user_content(user_prompt_text(part)) for part in message.parts
     )
 
 
@@ -437,10 +438,10 @@ def plan_transition(
     system_changed: bool,
 ) -> BindingPlan:
     """Plan one transition from an immutable binder snapshot."""
-    candidates = list(prepared.candidates)
+    candidates = reconcile_requests(state.bound_messages, state.records, list(prepared.candidates))
     _validate(candidates)
     _validate_feedback_ownership(candidates)
-    keyed = keyed_messages(candidates, state.records)
+    keyed = keyed_messages(candidates)
     preview = provider.preview() if provider is not None else None
     restored = {key: list(notes) for key, notes in state.restored_notes.items()}
     scratch = ScratchSession(state.session.engine)

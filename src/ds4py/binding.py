@@ -36,6 +36,7 @@ from ds4py.binding_provenance import (
     ensure_message_keys,
     prepare_provenance,
 )
+from ds4py.binding_reconciliation import reconcile_requests
 from ds4py.engine.prompt import PromptBuilder
 from ds4py.engine.tool_prompt import ToolDefinition
 from ds4py.engine.transcript import TranscriptReplacement
@@ -181,15 +182,14 @@ class MessageBinder:
         ``publish=False`` returns the same candidate view without updating bound
         bookkeeping or transcript metadata; compaction planning uses that path.
         """
-        candidates = self.canonicalize(list(messages))
+        candidates = reconcile_requests(self._bound_messages, self._records, list(messages))
         _validate(candidates)
         bound = {record.key: index for index, record in enumerate(self._records)}
-        recovered = self._recover_unkeyed(candidates)
         adopted = []
-        for position, candidate in enumerate(candidates):
+        for candidate in candidates:
             adopted_candidate = candidate
             key = (candidate.metadata or {}).get(DS4_KEY)
-            index = bound.get(key) if key else recovered.get(position)
+            index = bound.get(key) if key else None
             bound_message = self._bound_messages[index] if index is not None else None
             request_bookkeeping = (
                 index is not None
@@ -228,29 +228,6 @@ class MessageBinder:
         ensure_message_keys(adopted)
         return adopted
 
-    def _recover_unkeyed(self, candidates: Sequence[ModelMessage]) -> dict[int, int]:
-        """Map unkeyed candidate positions to the bound messages they copy.
-
-        Each content hash resolves only when its unkeyed candidates and its
-        unclaimed bound messages pair up one to one; order then decides. Any
-        other count is ambiguous and stays unresolved.
-        """
-        claimed = {key for candidate in candidates if (key := (candidate.metadata or {}).get(DS4_KEY))}
-        unclaimed: dict[str, list[int]] = {}
-        for index, message in enumerate(self._bound_messages):
-            if self._records[index].key not in claimed:
-                unclaimed.setdefault(_key_recovery_hash(message), []).append(index)
-        unkeyed: dict[str, list[int]] = {}
-        for position, candidate in enumerate(candidates):
-            if not (candidate.metadata or {}).get(DS4_KEY):
-                unkeyed.setdefault(_key_recovery_hash(candidate), []).append(position)
-        return {
-            position: index
-            for content, positions in unkeyed.items()
-            if len(positions) == len(unclaimed.get(content, ()))
-            for position, index in zip(positions, unclaimed[content], strict=True)
-        }
-
     def adopt_failed(self, messages: Sequence[ModelMessage]) -> list[ModelMessage]:
         """Drop an unexecuted suffix while preserving bound trailing requests."""
         bound_keys = {record.key for record in self._records}
@@ -263,42 +240,8 @@ class MessageBinder:
         return adopted[: bound_indices[-1] + 1]
 
     def canonicalize(self, messages: list[ModelMessage]) -> list[ModelMessage]:
-        """Undo only a unique exact harness merge of adjacent bound requests.
-
-        The harness normalizes after capability hooks, discarding application
-        keys when merging requests. Recover known part boundaries, never an
-        unrelated or deliberately changed request-only view.
-        """
-        canonical: list[ModelMessage] = []
-        changed = False
-        for message in messages:
-            matches: list[list[ModelMessage]] = []
-            if isinstance(message, ModelRequest) and not (message.metadata or {}).get(DS4_KEY):
-                for start, first in enumerate(self._bound_messages):
-                    if not isinstance(first, ModelRequest):
-                        continue
-                    parts = list(first.parts)
-                    instructions = first.instructions
-                    for end in range(start + 1, len(self._bound_messages)):
-                        following = self._bound_messages[end]
-                        if not isinstance(following, ModelRequest):
-                            break
-                        if (
-                            bool(instructions)
-                            and bool(following.instructions)
-                            and instructions != following.instructions
-                        ):
-                            break
-                        instructions = instructions or following.instructions
-                        parts.extend(following.parts)
-                        if parts == message.parts and instructions == message.instructions:
-                            matches.append(self._bound_messages[start : end + 1])
-            if len(matches) == 1:
-                canonical.extend(deepcopy(matches[0]))
-                changed = True
-            else:
-                canonical.append(message)
-        return canonical if changed else messages
+        """Reconcile structure without publishing recovered keys to source messages."""
+        return reconcile_requests(self._bound_messages, self._records, messages, assign_keys=False)
 
     def records(self) -> tuple[BoundMessage, ...]:
         """The keyed ranges currently bound to the transcript."""

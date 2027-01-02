@@ -6,7 +6,11 @@ from typing import Any, cast
 import pytest
 from pydantic_ai.messages import (
     BinaryImage,
+    CapabilityInstructionSource,
+    CompactionPart,
     InstructionBaselinePart,
+    InstructionDeltaPart,
+    InstructionId,
     InstructionPart,
     ModelMessage,
     ModelMessagesTypeAdapter,
@@ -15,6 +19,7 @@ from pydantic_ai.messages import (
     RetryFeedbackPart,
     RetryInfo,
     SystemPromptPart,
+    TextContent,
     TextPart,
     ToolCallPart,
     ToolReturnPart,
@@ -31,7 +36,9 @@ from ds4py.binding import MessageBinder
 from ds4py.binding_plan import request_instructions
 from ds4py.binding_provenance import BoundMessage, _content_hash, prepare_provenance
 from ds4py.engine.session import Engine, Session
+from ds4py.engine.transcript import TranscriptReplacement
 from ds4py.errors import EngineError
+from ds4py.runtime_persistence import validate_save_messages
 
 
 def fake_engine(family: Any = "deepseek4", **fake: Any) -> Engine:
@@ -412,6 +419,395 @@ def test_images_fail_before_mutating_the_transcript() -> None:
 
         with pytest.raises(EngineError, match="M5"):
             binder.prepare([message], tools=[tool()], instructions="rules")
+
+        assert session.transcript.tokens == ()
+        assert session.transcript.segments == ()
+
+
+def test_text_content_sequence_user_prompt_is_accepted_for_binding_and_save() -> None:
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        message = ModelRequest([UserPromptPart([TextContent(content="hello "), TextContent(content="world")])])
+
+        change = binder.prepare([message], tools=[tool()], instructions="rules")
+
+        assert change.kind == "append"
+        assert "hello world" in decode(engine, session.transcript.tokens)
+        validate_save_messages([message])
+
+
+def test_prepared_compaction_request_binds_and_saves() -> None:
+    from pydantic_ai.models.test import TestModel
+
+    canonical: list[ModelMessage] = [
+        ModelRequest([SystemPromptPart("rules")]),
+        ModelRequest([UserPromptPart("hi")]),
+        ModelResponse([TextPart("ok")]),
+        ModelRequest([CompactionPart(content="29 cleared", kind="truncation")]),
+        ModelResponse([TextPart("done")]),
+    ]
+    prepared = TestModel().prepare_messages(canonical, None)
+
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        change = binder.prepare(prepared, tools=[tool()], instructions="rules")
+
+        assert change.kind == "append"
+        assert "29 cleared" in decode(engine, session.transcript.tokens)
+        adopted = binder.adopt(canonical)
+        assert len(adopted) == len(canonical)
+    validate_save_messages(prepared)
+    validate_save_messages(canonical)
+
+
+def test_prepared_instruction_delta_recovers_canonical_key() -> None:
+    delta = InstructionDeltaPart(
+        id=InstructionId(CapabilityInstructionSource("using-superpowers")), content="# Skill\nbody"
+    )
+    canonical: list[ModelMessage] = [
+        ModelRequest([UserPromptPart("hi")]),
+        ModelResponse([TextPart("ok")]),
+        ModelRequest([ToolReturnPart("load_capability", {"message": "loaded"}, tool_call_id="call-1"), delta]),
+    ]
+    prepared = deepcopy(canonical)
+    last = cast("ModelRequest", prepared[-1])
+    last.parts = [
+        ToolReturnPart("load_capability", {"message": "loaded"}, tool_call_id="call-1"),
+        SystemPromptPart(delta.render(inline_system=True)),
+    ]
+
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        binder.prepare(prepared, tools=[tool()], instructions="rules")
+        [bound_delta] = [
+            record.key for record in binder.records() if record.key == (prepared[-1].metadata or {}).get("ds4.key")
+        ]
+
+        adopted = binder.adopt(canonical)
+
+        assert len(adopted) == len(canonical)
+        assert (adopted[-1].metadata or {}).get("ds4.key") == bound_delta
+        assert isinstance(adopted[-1].parts[-1], InstructionDeltaPart)
+        assert [record.key for record in binder.records()] == [
+            (message.metadata or {}).get("ds4.key") for message in adopted
+        ]
+    validate_save_messages(prepared)
+    validate_save_messages(canonical)
+
+
+def test_request_compaction_part_projects_and_renders_like_prepared_history() -> None:
+    from pydantic_ai.models.test import TestModel
+    from pydantic_ai.profiles import ModelProfile
+
+    canonical: list[ModelMessage] = [
+        ModelRequest([UserPromptPart("hi")]),
+        ModelResponse([TextPart("ok")]),
+        ModelRequest(
+            [
+                ToolReturnPart("write_file", "wrote", tool_call_id="call-1"),
+                CompactionPart(content="75 earlier tool results were cleared to save context.", kind="truncation"),
+            ]
+        ),
+    ]
+    profile = ModelProfile(supports_tools=True, supports_inline_system_prompts=True)
+    prepared = TestModel(profile=profile).prepare_messages(deepcopy(canonical), None)
+
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        binder.prepare(prepared, tools=[tool()], instructions="rules")
+        bound_keys = [record.key for record in binder.records()]
+
+        adopted = binder.adopt(canonical)
+
+        assert [record.key for record in binder.records()] == bound_keys
+        assert [(message.metadata or {}).get("ds4.key") for message in adopted] == bound_keys
+        empty = TranscriptReplacement((), ())
+        canonical_rendered = binder.render_request(cast("ModelRequest", canonical[-1]), prefix=empty)
+        prepared_rendered = binder.render_request(cast("ModelRequest", prepared[-1]), prefix=empty)
+        assert canonical_rendered.tokens == prepared_rendered.tokens
+        text = decode(engine, canonical_rendered.tokens)
+        assert (
+            "<pyai:conversation_summary>75 earlier tool results were cleared to save context.</pyai:conversation_summary>"
+            in text
+        )
+        assert "Earlier messages in the conversation were left out" in text
+
+
+def test_cleared_tool_results_note_recovery_stays_bound_for_compaction() -> None:
+    from ds4py.capabilities.compaction_tail import plan_tail
+
+    def cleared(count: int) -> ModelRequest:
+        return ModelRequest(
+            [
+                CompactionPart(
+                    content=(
+                        f"{count} earlier tool results were cleared to save context. "
+                        "Call the tool again if you need its result."
+                    ),
+                    kind="truncation",
+                    metadata={"pydantic-ai-harness.compaction.cleared-results.v1": count},
+                )
+            ]
+        )
+
+    canonical: list[ModelMessage] = [
+        ModelRequest([UserPromptPart("hi")]),
+        ModelResponse([TextPart("ok")]),
+        cleared(36),
+        ModelResponse([TextPart("done")]),
+    ]
+
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        binder.prepare(canonical, tools=[tool()], instructions="rules")
+        original_key = binder.records()[2].key
+        rewritten: list[ModelMessage] = [canonical[0], canonical[1], cleared(37), canonical[3]]
+
+        tail = plan_tail(binder, rewritten)
+
+        adopted = tail.snapshot[2]
+        assert isinstance(adopted, ModelRequest)
+        adopted_part = adopted.parts[0]
+        assert isinstance(adopted_part, CompactionPart)
+        assert adopted_part.content == (
+            "37 earlier tool results were cleared to save context. Call the tool again if you need its result."
+        )
+        assert adopted_part.metadata == {"pydantic-ai-harness.compaction.cleared-results.v1": 37}
+        assert (adopted.metadata or {}).get("ds4.key") == original_key
+        assert [record.key for record in binder.records()] == [
+            (message.metadata or {}).get("ds4.key") for message in canonical
+        ]
+
+
+def test_bound_merged_request_recovers_separate_history_for_compaction() -> None:
+    from ds4py.capabilities.compaction_tail import plan_tail
+
+    merged = ModelRequest(
+        [
+            CompactionPart(
+                content="37 earlier tool results were cleared to save context. Call the tool again if you need its result.",
+                kind="truncation",
+                metadata={"pydantic-ai-harness.compaction.cleared-results.v1": 37},
+            ),
+            UserPromptPart("summary"),
+        ]
+    )
+    bound: list[ModelMessage] = [merged, ModelResponse([TextPart("ok")])]
+
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        binder.prepare(bound, tools=[tool()], instructions="rules")
+        bound_key = binder.records()[0].key
+        separate: list[ModelMessage] = [
+            ModelRequest(
+                [
+                    CompactionPart(
+                        content="37 earlier tool results were cleared to save context. Call the tool again if you need its result.",
+                        kind="truncation",
+                    )
+                ]
+            ),
+            ModelRequest([UserPromptPart("summary")], metadata={"ds4.key": "older-summary-key"}),
+            ModelResponse([TextPart("ok")]),
+        ]
+
+        tail = plan_tail(binder, separate)
+
+        assert (tail.snapshot[0].metadata or {}).get("ds4.key") == bound_key
+        assert next(record.key for record in binder.records()) == bound_key
+
+
+@pytest.mark.parametrize("source_kind", ["operator", "user"])
+def test_merged_nudges_after_instruction_baseline_recover_for_compaction(source_kind: str) -> None:
+    from pydantic_ai.messages import OperatorSource, UserSource, _clean_message_history
+    from pydantic_ai.models.test import TestModel
+    from pydantic_ai.profiles import ModelProfile
+    from pydantic_ai_harness.detect_loops import LoopNudgePart
+
+    from ds4py.capabilities.compaction_tail import plan_tail
+
+    source = OperatorSource(source_kind="operator") if source_kind == "operator" else UserSource(source_kind="user")
+
+    def nudge() -> LoopNudgePart:
+        return LoopNudgePart(
+            content="You have called shell 5 times",
+            pattern="repeated_call",
+            tool_names=("shell",),
+            source=source,
+        )
+
+    canonical: list[ModelMessage] = [
+        ModelRequest([UserPromptPart("go")]),
+        ModelResponse([ToolCallPart("shell", {}, tool_call_id="c0")]),
+        ModelRequest([ToolReturnPart("shell", "same", tool_call_id="c0")]),
+        ModelRequest([nudge()]),
+        ModelResponse([ToolCallPart("shell", {}, tool_call_id="c1")]),
+        ModelRequest([ToolReturnPart("shell", "same", tool_call_id="c1")]),
+        ModelRequest([nudge(), InstructionBaselinePart(instructions=[])]),
+        ModelResponse([ToolCallPart("shell", {}, tool_call_id="c2")]),
+        ModelRequest([ToolReturnPart("shell", "same", tool_call_id="c2")]),
+        ModelRequest([nudge()]),
+        ModelResponse([TextPart("ok")]),
+    ]
+    profile = ModelProfile(supports_tools=True, supports_inline_system_prompts=True)
+    prepared = TestModel(profile=profile).prepare_messages(_clean_message_history(deepcopy(canonical)), None)
+
+    with fake_engine() as engine:
+        binder = MessageBinder(engine.session())
+        binder.prepare(prepared, tools=[tool("shell")], instructions="rules")
+        expected_keys = [record.key for record in binder.records()]
+
+        tail = plan_tail(binder, canonical)
+
+        assert [record.key for record in binder.records()] == expected_keys
+        assert [(message.metadata or {}).get("ds4.key") for message in tail.snapshot] == expected_keys
+        assert len(tail.snapshot) == len(prepared)
+        assert any(
+            isinstance(part, LoopNudgePart)
+            for message in tail.snapshot
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+        )
+
+
+def test_reconcile_requests_recovers_keyed_candidate_with_unbound_key() -> None:
+    from ds4py.binding_reconciliation import reconcile_requests
+
+    bound = ModelRequest([UserPromptPart("recover me")], metadata={"ds4.key": "bound"})
+    records = [BoundMessage("bound", "hash-bound", 0, 1)]
+    candidate = ModelRequest([UserPromptPart("recover me")], metadata={"ds4.key": "stale"})
+
+    merged = reconcile_requests([bound], records, [candidate])
+
+    assert len(merged) == 1
+    assert (merged[0].metadata or {}).get("ds4.key") == "bound"
+    assert [cast("UserPromptPart", part).content for part in merged[0].parts] == ["recover me"]
+
+
+@pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "marked"])
+def test_bound_merged_request_recovers_changed_cleared_results_count(marked: bool) -> None:
+    from ds4py.capabilities.compaction_tail import plan_tail
+
+    def cleared(count: int, *, marked: bool) -> CompactionPart:
+        return CompactionPart(
+            content=(
+                f"{count} earlier tool results were cleared to save context. "
+                "Call the tool again if you need its result."
+            ),
+            kind="truncation",
+            metadata={"pydantic-ai-harness.compaction.cleared-results.v1": count} if marked else None,
+        )
+
+    merged = ModelRequest([cleared(37, marked=True), UserPromptPart("summary")])
+    bound: list[ModelMessage] = [merged, ModelResponse([TextPart("ok")])]
+
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        binder.prepare(bound, tools=[tool()], instructions="rules")
+        bound_key = binder.records()[0].key
+        separate: list[ModelMessage] = [
+            ModelRequest([cleared(38, marked=marked)]),
+            ModelRequest([UserPromptPart("summary")], metadata={"ds4.key": "older-summary-key"}),
+            ModelResponse([TextPart("ok")]),
+        ]
+
+        tail = plan_tail(binder, separate)
+
+        adopted = tail.snapshot[0]
+        assert isinstance(adopted, ModelRequest)
+        adopted_part = adopted.parts[0]
+        assert isinstance(adopted_part, CompactionPart)
+        assert adopted_part.content == (
+            "38 earlier tool results were cleared to save context. Call the tool again if you need its result."
+        )
+        expected_metadata = {"pydantic-ai-harness.compaction.cleared-results.v1": 38} if marked else None
+        assert adopted_part.metadata == expected_metadata
+        assert (adopted.metadata or {}).get("ds4.key") == bound_key
+        assert len(tail.snapshot) == len(bound)
+
+
+def test_reconcile_requests_checks_later_missing_request_of_equal_size() -> None:
+    from ds4py.binding_reconciliation import reconcile_requests
+
+    first = ModelRequest([UserPromptPart("first"), UserPromptPart("decoy")], metadata={"ds4.key": "first"})
+    second = ModelRequest([UserPromptPart("second-a"), UserPromptPart("second-b")], metadata={"ds4.key": "second"})
+    records = [
+        BoundMessage("first", "hash-first", 0, 1),
+        BoundMessage("second", "hash-second", 1, 2),
+    ]
+    candidates: list[ModelMessage] = [
+        ModelRequest([UserPromptPart("second-a")]),
+        ModelRequest([UserPromptPart("second-b")]),
+    ]
+
+    merged = reconcile_requests([first, second], records, candidates)
+
+    assert len(merged) == 1
+    assert (merged[0].metadata or {}).get("ds4.key") == "second"
+    assert [cast("UserPromptPart", part).content for part in merged[0].parts] == ["second-a", "second-b"]
+
+
+def test_prepared_goal_retry_feedback_recovers_canonical_key() -> None:
+    from pydantic_ai.models.test import TestModel
+    from pydantic_ai.profiles import ModelProfile
+
+    feedback = RetryFeedbackPart(
+        content="Goal not met: repair the page",
+        retry=RetryInfo(cause="model_retry"),
+    )
+    canonical: list[ModelMessage] = [
+        ModelRequest([UserPromptPart("hi")]),
+        ModelResponse([TextPart("done")]),
+        ModelRequest([feedback]),
+    ]
+    profile = ModelProfile(supports_tools=True, supports_inline_system_prompts=True)
+
+    class _AnnouncingTestModel(TestModel):
+        _announces_lookalike_notes = True
+
+    prepared = _AnnouncingTestModel(profile=profile).prepare_messages(deepcopy(canonical), None)
+
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        binder.prepare(prepared, tools=[tool()], instructions="rules")
+        bound_keys = [record.key for record in binder.records()]
+
+        adopted = binder.adopt(canonical)
+
+        assert [record.key for record in binder.records()] == bound_keys
+        assert [(message.metadata or {}).get("ds4.key") for message in adopted] == bound_keys
+        assert isinstance(adopted[-1].parts[0], RetryFeedbackPart)
+        assert binder.project_request(canonical, bound=True) == binder.project_request(prepared, bound=True)
+
+
+def test_image_in_content_sequence_still_fails() -> None:
+    with fake_engine() as engine:
+        session = engine.session()
+        binder = MessageBinder(session)
+        message = ModelRequest(
+            [
+                UserPromptPart(
+                    [
+                        TextContent(content="look "),
+                        BinaryImage(data=b"not really a png", media_type="image/png"),
+                    ]
+                )
+            ]
+        )
+
+        with pytest.raises(EngineError, match="M5"):
+            binder.prepare([message], tools=[tool()], instructions="rules")
+
+        with pytest.raises(EngineError, match="M5"):
+            validate_save_messages([message])
 
         assert session.transcript.tokens == ()
         assert session.transcript.segments == ()
