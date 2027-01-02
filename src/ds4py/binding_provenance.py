@@ -389,6 +389,7 @@ def is_resident_message(message: ModelMessage) -> TypeIs[ModelRequest]:
         and not any(isinstance(part, UserPromptPart) for part in message.parts)
         and all(
             isinstance(part, (SystemPromptPart, InstructionPart, InstructionBaselinePart, InstructionDeltaPart))
+            or (isinstance(part, InstructionCapabilityPart) and part.scope == "conversation")
             for part in message.parts
         )
     )

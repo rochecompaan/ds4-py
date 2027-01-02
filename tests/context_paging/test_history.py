@@ -2,7 +2,7 @@ import base64
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 from pydantic_ai.messages import (
@@ -11,6 +11,7 @@ from pydantic_ai.messages import (
     InstructionDeltaPart,
     ModelRequest,
     ModelResponse,
+    OperatorSource,
     RetryFeedbackPart,
     RetryInfo,
     TextPart,
@@ -177,6 +178,36 @@ def test_instruction_baseline_and_delta_are_resident_not_public_history(part: ob
     assert projection.resident_messages == (request,)
     assert projection.items == ()
     assert project_public_history(projection) == ()
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected_resident"),
+    [("conversation", True), ("request", False)],
+)
+def test_instruction_capability_residency_follows_scope(
+    scope: Literal["conversation", "request"], expected_resident: bool
+) -> None:
+    from pydantic_ai_harness.detect_loops import LoopNudgePart
+
+    part = LoopNudgePart(
+        content="persistent rules",
+        pattern="repeated_call",
+        tool_names=("shell",),
+        source=OperatorSource(),
+        scope=scope,
+    )
+    request = ModelRequest([part], metadata={DS4_KEY: "capability-instructions"})
+
+    projection = project_history([request])
+
+    if expected_resident:
+        assert projection.resident_messages == (request,)
+        assert projection.items == ()
+        assert project_public_history(projection) == ()
+    else:
+        assert projection.resident_messages == ()
+        assert len(projection.items) == 1
+        assert isinstance(projection.items[0], UserHistoryItem)
 
 
 def test_retry_feedback_stays_with_preceding_response_and_out_of_public_user_history() -> None:
