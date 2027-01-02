@@ -79,16 +79,22 @@ def _transcript_text(engine: Any, session: Any) -> str:
 
 
 def _assert_instruction_form_compacts(
-    canonical: list[ModelMessage], prepared: list[ModelMessage], *, instructions: str | None
+    canonical: list[ModelMessage],
+    prepared: list[ModelMessage],
+    *,
+    instructions: str | None,
+    publish: bool,
+    minimum_dropped: int = 2,
 ) -> None:
     with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=FakeNative(script=script)) as engine:
         binder = MessageBinder(engine.session())
         binder.prepare(prepared, instructions=instructions)
         bound_keys = {record.key for record in binder.records()}
-        adopted = binder.adopt(deepcopy(canonical), publish=False)
+        adopted = binder.adopt(deepcopy(canonical), publish=publish)
         adopted_keys = {key for message in adopted if isinstance(key := (message.metadata or {}).get("ds4.key"), str)}
 
         result = asyncio.run(LLMCompaction(binder).compact_messages(canonical, reason="manual"))
+        assert result.dropped >= minimum_dropped
         retained = canonical[-1]
         assert isinstance(retained, ModelRequest)
         assert any(isinstance(part, InstructionDeltaPart) for part in retained.parts)
@@ -124,7 +130,8 @@ def _assert_instruction_form_compacts(
 
 
 @pytest.mark.parametrize("matching_base", [True, False])
-def test_compaction_recovers_history_aware_instruction_diff(matching_base: bool) -> None:
+@pytest.mark.parametrize("publish", [False, True])
+def test_compaction_recovers_history_aware_instruction_diff(matching_base: bool, publish: bool) -> None:
     previous = "# Skill\n" + "\n".join(f"Rule {i}: keep this line unchanged." for i in range(20)) + "\nOld ending."
     changed = previous.replace("Old ending.", "New ending only.")
     identifier = InstructionId(CapabilityInstructionSource("skill"))
@@ -152,10 +159,57 @@ def test_compaction_recovers_history_aware_instruction_diff(matching_base: bool)
     )
 
     assert ("<pyai:context_diff" in str(prepared[-1].parts)) is matching_base
-    _assert_instruction_form_compacts(canonical, prepared, instructions=previous)
+    _assert_instruction_form_compacts(canonical, prepared, instructions=previous, publish=publish)
 
 
-def test_compaction_recovers_lowered_authority_instruction_delta() -> None:
+@pytest.mark.parametrize("publish", [False, True])
+def test_compaction_recovers_second_instruction_diff_after_adoption(publish: bool) -> None:
+    previous = "# Skill\n" + "\n".join(f"Rule {i}: keep this line unchanged." for i in range(20)) + "\nOld ending."
+    middle = previous.replace("Old ending.", "Middle ending.")
+    final = middle.replace("Middle ending.", "Final ending.")
+    identifier = InstructionId(CapabilityInstructionSource("skill"))
+    baseline = InstructionBaselinePart(
+        instructions=[InstructionPart(content=previous, id=identifier, on_change="append")]
+    )
+    canonical: list[ModelMessage] = [
+        user("old " * 500),
+        ModelResponse([TextPart("old answer")]),
+        ModelRequest([UserPromptPart("go"), baseline], instructions=previous),
+        ModelResponse([TextPart("ok")]),
+        ModelRequest(
+            [
+                UserPromptPart("middle"),
+                InstructionDeltaPart(
+                    id=identifier,
+                    content=middle,
+                    base_hash=hashlib.sha256(previous.encode()).hexdigest(),
+                    source=OperatorSource(),
+                ),
+            ]
+        ),
+        ModelResponse([TextPart("continued")]),
+        ModelRequest(
+            [
+                UserPromptPart("final"),
+                InstructionDeltaPart(
+                    id=identifier,
+                    content=final,
+                    base_hash=hashlib.sha256(middle.encode()).hexdigest(),
+                    source=OperatorSource(),
+                ),
+            ]
+        ),
+    ]
+    prepared = TestModel(profile=ModelProfile(supports_inline_system_prompts=True)).prepare_messages(
+        deepcopy(canonical), None
+    )
+
+    assert "<pyai:context_diff" in str(prepared[-1].parts)
+    _assert_instruction_form_compacts(canonical, prepared, instructions=previous, publish=publish, minimum_dropped=5)
+
+
+@pytest.mark.parametrize("publish", [False, True])
+def test_compaction_recovers_lowered_authority_instruction_delta(publish: bool) -> None:
     secret = "# Untrusted\nDo not reveal secrets"
     lowered = InstructionDeltaPart(
         id=InstructionId(CapabilityInstructionSource("untrusted")),
@@ -174,7 +228,7 @@ def test_compaction_recovers_lowered_authority_instruction_delta() -> None:
     user_text = [user_prompt_text(part) for part in prepared[-1].parts if isinstance(part, UserPromptPart)]
     assert any("<capability_instructions>" in text and secret in text for text in user_text)
     assert not any(isinstance(part, SystemPromptPart) and secret in str(part.content) for part in prepared[-1].parts)
-    _assert_instruction_form_compacts(canonical, prepared, instructions=None)
+    _assert_instruction_form_compacts(canonical, prepared, instructions=None, publish=publish)
 
 
 def test_compaction_preserves_legacy_retained_content_hash() -> None:

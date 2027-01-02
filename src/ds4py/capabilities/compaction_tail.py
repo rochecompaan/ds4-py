@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass, replace
-from types import MappingProxyType
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pydantic_ai.messages import ModelRequest, ToolCallPart, ToolReturnPart
@@ -123,31 +122,41 @@ def _materialize_retained_instructions(
     messages: Sequence[ModelMessage],
     records: Sequence[BoundMessage],
     replacement: TranscriptReplacement,
+    cut_messages: int,
 ) -> tuple[list[ModelMessage], TranscriptReplacement]:
-    """Render retained instruction changes against the history that survives compaction."""
-    projected = instruction_state_wire_messages(messages)
-    retained = list(messages)
+    """Render retained requests whose wire projection changes when the prefix is cut."""
+    before = instruction_state_wire_messages(messages)
+    after = instruction_state_wire_messages(messages[cut_messages:])
+    retained = list(after)
     records_by_key = {record.key: record for record in records}
     changed: list[tuple[BoundMessage, ModelRequest]] = []
-    for index, (message, wire) in enumerate(zip(messages, projected, strict=True)):
+    for index, (message, full_wire, tail_wire) in enumerate(
+        zip(messages[cut_messages:], before[cut_messages:], after, strict=True)
+    ):
         key = (message.metadata or {}).get(DS4_KEY)
-        if not (isinstance(message, ModelRequest) and isinstance(wire, ModelRequest) and isinstance(key, str)):
+        record = records_by_key.get(key) if isinstance(key, str) else None
+        if (
+            not (
+                isinstance(message, ModelRequest)
+                and isinstance(full_wire, ModelRequest)
+                and isinstance(tail_wire, ModelRequest)
+            )
+            or record is None
+        ):
+            retained[index] = message
             continue
-        record = records_by_key.get(key)
-        if record is None:
-            continue
-        message_hash = _content_hash(message)
-        wire_hash = _content_hash(wire)
-        accepted_hashes = (
-            message_hash,
-            _legacy_content_hash(message),
-            wire_hash,
-            _legacy_content_hash(wire),
-        )
-        if message_hash != wire_hash or record.content_hash not in accepted_hashes:
-            retained[index] = wire
-        if record.content_hash not in accepted_hashes:
-            changed.append((record, wire))
+        full_hash = _content_hash(full_wire)
+        tail_hash = _content_hash(tail_wire)
+        legacy_hash = _legacy_content_hash(message)
+        legacy_valid = record.content_hash == legacy_hash
+        projection_changed = full_hash != tail_hash
+        metadata_changed = record.content_hash not in (full_hash, _legacy_content_hash(full_wire)) and not legacy_valid
+        if projection_changed or metadata_changed:
+            changed.append((record, tail_wire))
+        elif legacy_valid:
+            retained[index] = message
+        else:
+            retained[index] = full_wire
 
     # Later ranges keep their original coordinates while earlier ranges are replaced.
     for record, wire in sorted(changed, key=lambda item: item[0].start, reverse=True):
@@ -157,26 +166,6 @@ def _materialize_retained_instructions(
             replacement.slice(0, record.start), rendered, replacement.slice(record.end)
         )
     return retained, replacement
-
-
-def _sync_retained_hashes(messages: Sequence[ModelMessage], retained: TranscriptReplacement) -> TranscriptReplacement:
-    """Match changed ranges without replacing valid current or legacy hashes."""
-    content_hashes = {
-        key: (_content_hash(message), _legacy_content_hash(message))
-        for message in messages
-        if isinstance(key := (message.metadata or {}).get(DS4_KEY), str)
-    }
-    segments = []
-    for segment in retained.segments:
-        key = segment.meta.get("key")
-        hashes = content_hashes.get(key) if isinstance(key, str) else None
-        if hashes is None or segment.meta.get("content_hash") in hashes:
-            segments.append(segment)
-            continue
-        metadata = dict(segment.meta)
-        metadata["content_hash"] = hashes[0]
-        segments.append(replace(segment, meta=MappingProxyType(metadata)))
-    return TranscriptReplacement(retained.tokens, tuple(segments))
 
 
 def plan_tail(binder: MessageBinder, messages: Sequence[ModelMessage]) -> CompactionTail:
@@ -217,7 +206,7 @@ def plan_tail(binder: MessageBinder, messages: Sequence[ModelMessage]) -> Compac
     starts = {record.key: record.start for record in records}
     bottom = _note_start(_bottom_tokens(snapshot, cut, starts, open_start, len(tokens)), segments)
     binder_messages, replacement = _materialize_retained_instructions(
-        binder, snapshot[cut:], records, TranscriptReplacement(tokens, segments)
+        binder, snapshot, records, TranscriptReplacement(tokens, segments), cut
     )
     retained = replacement.slice(bottom)
     return CompactionTail(
@@ -225,6 +214,6 @@ def plan_tail(binder: MessageBinder, messages: Sequence[ModelMessage]) -> Compac
         cut,
         bottom,
         system_end,
-        _sync_retained_hashes(binder_messages, retained),
+        retained,
         tuple(binder_messages),
     )
