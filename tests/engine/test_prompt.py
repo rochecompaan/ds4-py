@@ -188,33 +188,29 @@ def test_hermes_tool_result_payload_is_escaped_and_plain() -> None:
         assert tokens.count(SPECIAL_TOKENS["</tool_response>"]) == 1
 
 
-def test_hermes_imported_reasoning_is_dropped_at_first_close() -> None:
+def test_hermes_imported_reasoning_is_dropped_for_older_history() -> None:
     fixture = hermes_history()
     with fake_engine("hermes") as engine:
         builder = PromptBuilder(engine)
         direct = builder.message([], "assistant", fixture["imported_assistant"])
-        restored = builder.restored_assistant(
-            [],
-            [("<think>", True), ("A simple sum.", False), ("</think>", True), ("4", False)],
-        )
         assert decode(engine, direct) == fixture["assistant_expected"]
-        assert decode(engine, restored) == fixture["assistant_expected"]
-        assert restored[-2:] == [SPECIAL_TOKENS["<|im_end|>"], *engine.tokenize("\n")]
+    with fake_engine("hermes", think=ThinkMode.HIGH) as engine:
+        builder = PromptBuilder(engine)
+        retained = builder.message([], "assistant", fixture["imported_assistant"], retain_reasoning=True)
+        assert decode(engine, retained) == ("<|im_start|>assistant\n<think>\nA simple sum.\n</think>\n\n4<|im_end|>\n")
+        assert retained.count(SPECIAL_TOKENS["<think>"]) == 1
+        assert retained.count(SPECIAL_TOKENS["</think>"]) == 1
+        assert retained.count(SPECIAL_TOKENS["<|im_end|>"]) == 1
 
 
-def test_hermes_reasoning_close_inside_body_does_not_duplicate_trusted_close() -> None:
+def test_hermes_restored_assistant_uses_normalized_body_spans() -> None:
     with fake_engine("hermes") as engine:
         tokens = PromptBuilder(engine).restored_assistant(
             [],
-            [
-                ("<think>", True),
-                ("reason </think> more", False),
-                ("</think>", True),
-                ("answer", False),
-            ],
+            [("answer", False)],
         )
-        assert decode(engine, tokens) == "<|im_start|>assistant\n moreanswer<|im_end|>\n"
-        assert tokens.count(SPECIAL_TOKENS["</think>"]) == 0
+        assert decode(engine, tokens) == "<|im_start|>assistant\nanswer<|im_end|>\n"
+        assert tokens.count(SPECIAL_TOKENS["<|im_end|>"]) == 1
 
 
 def test_fixed_glm_argument_markup_and_dsml_markers_are_special() -> None:

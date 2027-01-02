@@ -167,7 +167,6 @@ def test_hermes_prompt_matches_reference_and_keeps_schema_plain() -> None:
                 "name": definitions[0].name,
                 "description": definitions[0].description,
                 "parameters": definitions[0].parameters,
-                "strict": False,
             },
         },
         ensure_ascii=False,
@@ -181,13 +180,13 @@ def test_hermes_prompt_preserves_unicode_and_insertion_order() -> None:
     assert "Edit ✓" in prompt
     assert "\\u2713" not in prompt
     assert '"parameters": {"z": 0, "a": 1}' in prompt
-    assert "<tools>\n</tools>" in ToolPromptGenerator("hermes").generate(())
+    assert ToolPromptGenerator("hermes").generate(()) == ""
 
 
 def test_hermes_call_example_executes_after_placeholder_substitution() -> None:
     from ds4py.engine.tool_syntax.hermes import Hermes
 
-    prompt = ToolPromptGenerator("hermes").generate(())
+    prompt = ToolPromptGenerator("hermes").generate([ToolDefinition("read", "Read a file.", {"type": "object"})])
     example = prompt.rsplit("XML tags:\n", 1)[1]
     example = example.replace("<function-name>", '"read"').replace("<args-json-object>", '{"path": "README.md"}')
     parser = Hermes()

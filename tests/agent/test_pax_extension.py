@@ -256,6 +256,8 @@ def test_child_composes_the_downstream_runtime_and_records_identity_hooks(
         "presence_penalty": None,
         "mtp": False,
         "tool_profile": "native",
+        "ssd_streaming": False,
+        "ssd_streaming_cache_bytes": None,
     }
     assert runtimes[0].model.sampling == SamplingPolicy(temperature=0.125, top_k=7)
 

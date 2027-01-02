@@ -21,6 +21,7 @@ from pydantic_ai.messages import (
 )
 
 from ds4py._pydantic_ai_compat import LegacyRetryPromptPart, is_legacy_retry_prompt
+from ds4py.engine.hermes_prompt import HermesToolCall
 from ds4py.engine.prompt import PromptBuilder, RenderedSegment
 from ds4py.engine.tool_syntax.render import render_tool_call
 from ds4py.message_metadata import DS4_SAMPLED, DS4_SOURCE
@@ -118,6 +119,15 @@ def _retry_text(part: LegacyRetryPromptPart | RetryFeedbackPart | ToolReturnPart
     return text if text.startswith("Tool error:") else "Tool error: " + text
 
 
+def user_prompt_content(part: UserPromptPart) -> str:
+    return cast("str", part.content)
+
+
+def is_real_user_content(text: str) -> bool:
+    """Wrapped tool-response user content does not start a new user request."""
+    return not (text.startswith("<tool_response>") and text.endswith("</tool_response>"))
+
+
 class MessageRenderer:
     """Render one message history without owning prefix-binding state."""
 
@@ -158,7 +168,7 @@ class MessageRenderer:
                 append("system", part.content)
                 index += 1
             elif isinstance(part, UserPromptPart):
-                append("user", cast("str", part.content))
+                append("user", user_prompt_content(part))
                 index += 1
             else:
                 results = []
@@ -248,6 +258,8 @@ class MessageRenderer:
         """Reproduce the absent native EOS on a length-capped sampled response."""
         if sampled and message.finish_reason == "length":
             return []
+        if builder.family == "hermes" and not sampled:
+            return []
         return builder.append_assistant_end()
 
     def _recorded_response_segments(
@@ -264,9 +276,87 @@ class MessageRenderer:
             return None
         parts = _content_parts(message)
         assistant_prefix, _ = self._assistant_prefix(builder, prefix, parts, sampled=True)
-        return [RenderedSegment("assistant_prefix", assistant_prefix), *recorded]
+        segments = [RenderedSegment("assistant_prefix", assistant_prefix), *recorded]
+        if builder.family == "hermes":
+            close_tokens = builder.append_assistant_end()
+            body_tokens = [token for segment in recorded for token in segment.tokens]
+            if close_tokens and tuple(body_tokens[-len(close_tokens) :]) != tuple(close_tokens):
+                segments.append(RenderedSegment("eos", close_tokens))
+        return segments
 
-    def response_segments(  # noqa: PLR0915 - Response rendering handles every message-part family.
+    def _hermes_response_segments(
+        self,
+        builder: PromptBuilder,
+        prefix: Sequence[int],
+        message: ModelResponse,
+        *,
+        retain_reasoning: bool,
+    ) -> list[RenderedSegment]:
+        sampled = _is_sampled(message)
+        reasoning_parts: list[str] = []
+        content_parts: list[str] = []
+        tool_calls: list[HermesToolCall] = []
+        saw_thinking = False
+        for part in message.parts:
+            if isinstance(part, ThinkingPart):
+                saw_thinking = True
+                reasoning_parts.append(part.content)
+            elif isinstance(part, TextPart):
+                content_parts.append(part.content)
+            elif isinstance(part, ToolCallPart):
+                details = part.provider_details or {}
+                raw = details.get("ds4py.raw")
+                tool_calls.append(
+                    HermesToolCall(
+                        part.tool_name,
+                        part.args,
+                        raw if sampled and isinstance(raw, str) else None,
+                    )
+                )
+            else:
+                raise AssertionError("unsupported Hermes response part")
+        reasoning = "\n".join(reasoning_parts) if saw_thinking else None
+        content = "".join(content_parts)
+        if sampled:
+            assistant_prefix, _ = self._assistant_prefix(builder, prefix, list(message.parts), sampled=True)
+            body = builder.hermes_assistant(
+                content=content,
+                reasoning_content=reasoning,
+                tool_calls=tool_calls,
+                retain_reasoning=retain_reasoning,
+                include_frame=False,
+            )
+            segments = [
+                RenderedSegment("assistant_prefix", assistant_prefix),
+                RenderedSegment("assistant", body),
+            ]
+            segments.append(RenderedSegment("eos", builder.append_assistant_end()))
+            return segments
+        return [
+            RenderedSegment(
+                "assistant",
+                builder.hermes_assistant(
+                    content=content,
+                    reasoning_content=reasoning,
+                    tool_calls=tool_calls,
+                    retain_reasoning=retain_reasoning,
+                ),
+            )
+        ]
+
+    def response_segments(
+        self,
+        builder: PromptBuilder,
+        prefix: Sequence[int],
+        message: ModelResponse,
+        *,
+        retain_reasoning: bool = True,
+    ) -> list[RenderedSegment]:
+        if self.engine.info.family == "hermes":
+            return self._hermes_response_segments(builder, prefix, message, retain_reasoning=retain_reasoning)
+        return self._family_response_segments(builder, prefix, message)
+
+    def _family_response_segments(  # noqa: PLR0915 - Response rendering handles every message-part family.
         self,
         builder: PromptBuilder,
         prefix: Sequence[int],
@@ -352,6 +442,8 @@ class MessageRenderer:
         message: ModelMessage,
         key: str,
         content_hash: str,
+        *,
+        retain_reasoning: bool = True,
     ) -> tuple[int, int]:
         """Append one message and return its start and end token positions."""
         start = len(target.transcript)
@@ -359,9 +451,21 @@ class MessageRenderer:
         if isinstance(message, ModelRequest):
             segments = self.request_segments(builder, target.transcript.tokens, message)
         else:
-            segments = self._recorded_response_segments(builder, target.transcript.tokens, message, content_hash)
+            use_recorded = self.engine.info.family != "hermes" or (
+                retain_reasoning and message.finish_reason != "length"
+            )
+            segments = (
+                self._recorded_response_segments(builder, target.transcript.tokens, message, content_hash)
+                if use_recorded
+                else None
+            )
             if segments is None:
-                segments = self.response_segments(builder, target.transcript.tokens, message)
+                segments = self.response_segments(
+                    builder,
+                    target.transcript.tokens,
+                    message,
+                    retain_reasoning=retain_reasoning,
+                )
         meta = {"key": key, "content_hash": content_hash, "source": "rendered"}
         sampled = isinstance(message, ModelResponse) and _is_sampled(message)
         for segment in segments:
