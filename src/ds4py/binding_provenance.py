@@ -314,7 +314,7 @@ def message_content_hash(message: ModelMessage) -> str:
 
 
 def _key_recovery_hash(message: ModelMessage) -> str:
-    """Match processed copies by the shared key-recovery projection."""
+    """Match one processed copy; retained for callers without history context."""
     return _digest(_recovery_projection(message))
 
 
