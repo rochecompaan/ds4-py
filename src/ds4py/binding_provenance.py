@@ -33,6 +33,7 @@ from pydantic_ai.messages import (
 from ds4py._json import is_json_object, is_string_key_mapping
 from ds4py._pydantic_ai_compat import (
     capability_wire_parts,
+    instruction_state_wire_messages,
     is_framework_added_part,
     is_legacy_retry_prompt,
     retry_feedback_wire_parts,
@@ -322,6 +323,16 @@ def _recovery_projection(message: ModelMessage) -> _MessageProjection:
     projection = _projection(message, normalize_cleared=True)
     projection.pop("instructions", None)
     return projection
+
+
+def _recovery_projections(messages: Sequence[ModelMessage]) -> list[_MessageProjection]:
+    """Project complete histories so instruction changes retain their earlier context."""
+    return [_recovery_projection(message) for message in instruction_state_wire_messages(messages)]
+
+
+def _key_recovery_hashes(messages: Sequence[ModelMessage]) -> list[str]:
+    """Hash history-aware recovery projections in message order."""
+    return [_digest(projection) for projection in _recovery_projections(messages)]
 
 
 def _validate(messages: Sequence[ModelMessage]) -> None:

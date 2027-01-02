@@ -66,6 +66,13 @@ def capability_wire_parts(part: InstructionCapabilityPart) -> tuple[SystemPrompt
     return tuple(render_capability_part(part).parts)
 
 
+def instruction_state_wire_messages(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
+    """Render instruction changes with the same history state as Pydantic AI."""
+    from pydantic_ai.models import _project_instruction_state  # noqa: PLC0415
+
+    return _project_instruction_state(messages, inline_system=True, prefix=None)
+
+
 def legacy_retry_prompt(
     content: str,
     *,
@@ -112,6 +119,7 @@ def preserve_legacy_retry_metadata(messages: Sequence[ModelMessage], raw_message
 __all__ = [
     "LegacyRetryPromptPart",
     "capability_wire_parts",
+    "instruction_state_wire_messages",
     "is_framework_added_part",
     "is_framework_feedback",
     "is_legacy_retry_prompt",

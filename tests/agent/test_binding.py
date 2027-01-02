@@ -498,6 +498,50 @@ def test_prepared_instruction_delta_recovers_canonical_key() -> None:
     validate_save_messages(canonical)
 
 
+def test_merged_prepared_diff_recovers_separate_canonical_delta() -> None:
+    import hashlib
+
+    from pydantic_ai.models.test import TestModel
+    from pydantic_ai.profiles import ModelProfile
+
+    previous = "# Skill\n" + "\n".join(f"Rule {i}: keep this line unchanged." for i in range(20)) + "\nOld ending."
+    changed = previous.replace("Old ending.", "New ending only.")
+    identifier = InstructionId(CapabilityInstructionSource("skill"))
+    baseline = InstructionBaselinePart(
+        instructions=[InstructionPart(content=previous, id=identifier, on_change="append")]
+    )
+    delta = InstructionDeltaPart(
+        id=identifier,
+        content=changed,
+        base_hash=hashlib.sha256(previous.encode()).hexdigest(),
+    )
+    canonical: list[ModelMessage] = [
+        ModelRequest([UserPromptPart("go"), baseline], instructions=previous),
+        ModelResponse([TextPart("ok")]),
+        ModelRequest([UserPromptPart("again"), delta]),
+    ]
+    prepared = TestModel(profile=ModelProfile(supports_inline_system_prompts=True)).prepare_messages(
+        deepcopy(canonical), None
+    )
+    separate: list[ModelMessage] = [
+        *canonical[:-1],
+        ModelRequest([UserPromptPart("again")]),
+        ModelRequest([delta]),
+    ]
+
+    with fake_engine() as engine:
+        binder = MessageBinder(engine.session())
+        binder.prepare(prepared, tools=[tool()], instructions=previous)
+        bound_keys = [record.key for record in binder.records()]
+
+        adopted = binder.adopt(separate, publish=False)
+
+        assert [(message.metadata or {}).get("ds4.key") for message in adopted] == bound_keys
+        assert isinstance(adopted[-1], ModelRequest)
+        assert isinstance(adopted[-1].parts[-1], InstructionDeltaPart)
+        assert [record.key for record in binder.records()] == bound_keys
+
+
 def test_request_compaction_part_projects_and_renders_like_prepared_history() -> None:
     from pydantic_ai.models.test import TestModel
     from pydantic_ai.profiles import ModelProfile

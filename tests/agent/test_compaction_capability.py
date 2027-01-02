@@ -1,6 +1,7 @@
 """Persistent compaction uses real keyed ranges, exact tokens, and ordered commits."""
 
 import asyncio
+import hashlib
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -10,7 +11,12 @@ from typing import Any, cast
 import pytest
 from pydantic_ai import Agent, UsageLimits
 from pydantic_ai.messages import (
+    CapabilityInstructionSource,
+    InstructionBaselinePart,
     InstructionCapabilityPart,
+    InstructionDeltaPart,
+    InstructionId,
+    InstructionPart,
     ModelMessage,
     ModelRequest,
     ModelResponse,
@@ -24,6 +30,8 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
+from pydantic_ai.models.test import TestModel
+from pydantic_ai.profiles import ModelProfile
 from pydantic_ai_harness.wrap_up_at_limits import WrapUpAtLimits, wrapped_up_by
 from test_context_strategy import RecordingOwner, _tool_agent, fake_engine, prepared_tool_binder
 
@@ -59,6 +67,56 @@ def history() -> list[ModelMessage]:
         user("recent"),
         ModelResponse([TextPart("answer")]),
     ]
+
+
+def _assert_instruction_form_compacts(
+    canonical: list[ModelMessage], prepared: list[ModelMessage], *, instructions: str | None
+) -> None:
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=FakeNative(script=script)) as engine:
+        binder = MessageBinder(engine.session())
+        binder.prepare(prepared, instructions=instructions)
+        bound_keys = {record.key for record in binder.records()}
+        adopted = binder.adopt(deepcopy(canonical), publish=False)
+        adopted_keys = {
+            key for message in adopted if isinstance(key := (message.metadata or {}).get("ds4.key"), str)
+        }
+
+        result = asyncio.run(LLMCompaction(binder).compact_messages(canonical, reason="manual"))
+
+    assert bound_keys <= adopted_keys
+    assert result.summary == "durable state"
+
+
+@pytest.mark.parametrize("matching_base", [True, False])
+def test_compaction_recovers_history_aware_instruction_diff(matching_base: bool) -> None:
+    previous = "# Skill\n" + "\n".join(f"Rule {i}: keep this line unchanged." for i in range(20)) + "\nOld ending."
+    changed = previous.replace("Old ending.", "New ending only.")
+    identifier = InstructionId(CapabilityInstructionSource("skill"))
+    baseline = InstructionBaselinePart(
+        instructions=[InstructionPart(content=previous, id=identifier, on_change="append")]
+    )
+    base_hash = hashlib.sha256(previous.encode()).hexdigest() if matching_base else "0" * 64
+    canonical: list[ModelMessage] = [
+        ModelRequest([UserPromptPart("go"), baseline], instructions=previous),
+        ModelResponse([TextPart("ok")]),
+        ModelRequest(
+            [
+                UserPromptPart("again"),
+                InstructionDeltaPart(
+                    id=identifier,
+                    content=changed,
+                    base_hash=base_hash,
+                    source=OperatorSource(),
+                ),
+            ]
+        ),
+    ]
+    prepared = TestModel(profile=ModelProfile(supports_inline_system_prompts=True)).prepare_messages(
+        deepcopy(canonical), None
+    )
+
+    assert ("<pyai:context_diff" in str(prepared[-1].parts)) is matching_base
+    _assert_instruction_form_compacts(canonical, prepared, instructions=previous)
 
 
 @dataclass(kw_only=True)

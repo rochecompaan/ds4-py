@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from pydantic_ai.messages import ToolCallPart, ToolReturnPart
 
 from ds4py._pydantic_ai_compat import is_framework_feedback, is_legacy_retry_prompt
+from ds4py.binding_provenance import _content_hash
 from ds4py.engine.transcript import TranscriptReplacement
 from ds4py.errors import EngineError
 from ds4py.message_metadata import DS4_KEY
@@ -115,6 +117,28 @@ def _exchange_start(messages: Sequence[ModelMessage], cut: int) -> int:
         cut = start
 
 
+def _sync_retained_hashes(
+    messages: Sequence[ModelMessage], retained: TranscriptReplacement
+) -> TranscriptReplacement:
+    """Match copied range metadata to canonical parts retained by adoption."""
+    content_hashes = {
+        key: _content_hash(message)
+        for message in messages
+        if isinstance(key := (message.metadata or {}).get(DS4_KEY), str)
+    }
+    segments = []
+    for segment in retained.segments:
+        key = segment.meta.get("key")
+        content_hash = content_hashes.get(key) if isinstance(key, str) else None
+        if content_hash is None or segment.meta.get("content_hash") == content_hash:
+            segments.append(segment)
+            continue
+        metadata = dict(segment.meta)
+        metadata["content_hash"] = content_hash
+        segments.append(replace(segment, meta=MappingProxyType(metadata)))
+    return TranscriptReplacement(retained.tokens, tuple(segments))
+
+
 def plan_tail(binder: MessageBinder, messages: Sequence[ModelMessage]) -> CompactionTail:
     """Plan without changing messages, provenance, or native state.
 
@@ -151,10 +175,11 @@ def plan_tail(binder: MessageBinder, messages: Sequence[ModelMessage]) -> Compac
     )
     starts = {record.key: record.start for record in records}
     bottom = _note_start(_bottom_tokens(snapshot, cut, starts, open_start, len(tokens)), segments)
+    retained = TranscriptReplacement(tokens, segments).slice(bottom)
     return CompactionTail(
         tuple(snapshot),
         cut,
         bottom,
         system_end,
-        TranscriptReplacement(tokens, segments).slice(bottom),
+        _sync_retained_hashes(snapshot[cut:], retained),
     )

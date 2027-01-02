@@ -31,7 +31,7 @@ from ds4py.binding_provenance import (
     _content_hash,
     _digest,
     _ensure_key,
-    _key_recovery_hash,
+    _key_recovery_hashes,
     _validate,
     ensure_message_keys,
     prepare_provenance,
@@ -184,9 +184,11 @@ class MessageBinder:
         """
         candidates = reconcile_requests(self._bound_messages, self._records, list(messages))
         _validate(candidates)
+        candidate_recovery_hashes = _key_recovery_hashes(candidates)
+        bound_recovery_hashes = _key_recovery_hashes(self._bound_messages)
         bound = {record.key: index for index, record in enumerate(self._records)}
         adopted = []
-        for candidate in candidates:
+        for candidate, candidate_recovery_hash in zip(candidates, candidate_recovery_hashes, strict=True):
             adopted_candidate = candidate
             key = (candidate.metadata or {}).get(DS4_KEY)
             index = bound.get(key) if key else None
@@ -195,7 +197,7 @@ class MessageBinder:
                 index is not None
                 and isinstance(candidate, ModelRequest)
                 and isinstance(bound_message, ModelRequest)
-                and _key_recovery_hash(candidate) == _key_recovery_hash(bound_message)
+                and candidate_recovery_hash == bound_recovery_hashes[index]
             )
             if request_bookkeeping:
                 # 2.79 materializes instruction baselines after the request and
