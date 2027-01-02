@@ -7,7 +7,14 @@ from typing import TYPE_CHECKING
 
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelRequestPart
 
-from ds4py.binding_provenance import BoundMessage, _key_recovery_hash, _recovery_projection
+from ds4py.binding_provenance import (
+    BoundMessage,
+    _key_recovery_hashes,
+    _MessageProjection,
+    _projection_hashes,
+    _ProjectionPart,
+    _recovery_projections,
+)
 from ds4py.message_metadata import DS4_KEY
 
 if TYPE_CHECKING:
@@ -51,6 +58,8 @@ def _merge_bound_runs(
     bound_messages: Sequence[ModelMessage],
     records: Sequence[BoundMessage],
     candidates: list[ModelMessage],
+    bound_projections: Sequence[_MessageProjection],
+    candidate_projections: Sequence[_MessageProjection],
 ) -> list[ModelMessage]:
     """Recover a prepared merged request from its separate canonical requests.
 
@@ -63,8 +72,8 @@ def _merge_bound_runs(
     bound_keys = {record.key for record in records}
     candidate_keys = {key for message in candidates if (key := (message.metadata or {}).get(DS4_KEY))}
     missing = {
-        record.key: (bound, _recovery_projection(bound)["parts"])
-        for record, bound in zip(records, bound_messages, strict=True)
+        record.key: (bound, bound_projections[index]["parts"])
+        for index, (record, bound) in enumerate(zip(records, bound_messages, strict=True))
         if record.key not in candidate_keys and isinstance(bound, ModelRequest)
     }
     if not missing:
@@ -81,6 +90,7 @@ def _merge_bound_runs(
         candidate_key = (candidate.metadata or {}).get(DS4_KEY)
         if isinstance(candidate, ModelRequest) and (not candidate_key or candidate_key not in bound_keys):
             flattened: list[ModelRequestPart] = []
+            flattened_projection: list[_ProjectionPart] = []
             max_parts = max(len(parts) for _, parts in missing.values())
             for end in range(index, len(candidates)):
                 next_candidate = candidates[end]
@@ -90,7 +100,7 @@ def _merge_bound_runs(
                 if next_key and next_key in bound_keys:
                     break
                 flattened.extend(next_candidate.parts)
-                flattened_projection = _recovery_projection(ModelRequest(flattened))["parts"]
+                flattened_projection.extend(candidate_projections[end]["parts"])
                 for key, (bound, bound_projection) in missing.items():
                     if (
                         (end != index or candidate_key is not None)
@@ -119,20 +129,21 @@ def _merge_bound_runs(
 
 
 def _recover_unkeyed(
-    bound_messages: Sequence[ModelMessage],
     records: Sequence[BoundMessage],
     candidates: list[ModelMessage],
+    bound_hashes: Sequence[str],
+    candidate_hashes: Sequence[str],
 ) -> list[ModelMessage]:
     """Recover one-to-one unkeyed copies in order, leaving ambiguous counts alone."""
     claimed = {key for candidate in candidates if (key := (candidate.metadata or {}).get(DS4_KEY))}
     unclaimed: dict[str, list[tuple[int, str]]] = {}
-    for index, (record, message) in enumerate(zip(records, bound_messages, strict=True)):
+    for index, (record, content) in enumerate(zip(records, bound_hashes, strict=True)):
         if record.key not in claimed:
-            unclaimed.setdefault(_key_recovery_hash(message), []).append((index, record.key))
+            unclaimed.setdefault(content, []).append((index, record.key))
     unkeyed: dict[str, list[int]] = {}
-    for position, candidate in enumerate(candidates):
+    for position, (candidate, content) in enumerate(zip(candidates, candidate_hashes, strict=True)):
         if not (candidate.metadata or {}).get(DS4_KEY):
-            unkeyed.setdefault(_key_recovery_hash(candidate), []).append(position)
+            unkeyed.setdefault(content, []).append(position)
 
     recovered = list(candidates)
     for content, positions in unkeyed.items():
@@ -167,7 +178,23 @@ def reconcile_requests(
     source messages before a plan is accepted.
     """
     reconciled = _split_exact_merges(bound_messages, candidates)
-    reconciled = _merge_bound_runs(bound_messages, records, reconciled)
-    if assign_keys:
-        reconciled = _recover_unkeyed(bound_messages, records, reconciled)
-    return reconciled
+    candidate_keys = {key for message in reconciled if (key := (message.metadata or {}).get(DS4_KEY))}
+    needs_merge = any(
+        record.key not in candidate_keys and isinstance(bound, ModelRequest)
+        for record, bound in zip(records, bound_messages, strict=True)
+    )
+    needs_unkeyed = assign_keys and any(not (message.metadata or {}).get(DS4_KEY) for message in reconciled)
+    bound_projections = _recovery_projections(bound_messages) if needs_merge or needs_unkeyed else []
+    candidate_projections = _recovery_projections(reconciled) if needs_merge or needs_unkeyed else []
+    bound_hashes = _projection_hashes(bound_projections) if needs_unkeyed else []
+    candidate_hashes = _projection_hashes(candidate_projections) if needs_unkeyed else []
+    merged = (
+        _merge_bound_runs(bound_messages, records, reconciled, bound_projections, candidate_projections)
+        if needs_merge
+        else reconciled
+    )
+    if needs_unkeyed:
+        if merged is not reconciled:
+            candidate_hashes = _key_recovery_hashes(merged)
+        merged = _recover_unkeyed(records, merged, bound_hashes, candidate_hashes)
+    return merged

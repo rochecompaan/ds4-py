@@ -1,6 +1,7 @@
 """Persistent compaction uses real keyed ranges, exact tokens, and ordered commits."""
 
 import asyncio
+import hashlib
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -9,10 +10,19 @@ from typing import Any, cast
 
 import pytest
 from pydantic_ai import Agent, UsageLimits
+from pydantic_ai._instructions import update_lowered_instruction_history
 from pydantic_ai.messages import (
+    CapabilityInstructionSource,
+    CapabilitySource,
+    InstructionBaselinePart,
     InstructionCapabilityPart,
+    InstructionDeltaPart,
+    InstructionId,
+    InstructionPart,
     ModelMessage,
+    ModelMessagesTypeAdapter,
     ModelRequest,
+    ModelRequestPart,
     ModelResponse,
     OperatorSource,
     OperatorText,
@@ -24,6 +34,8 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
+from pydantic_ai.models.test import TestModel
+from pydantic_ai.profiles import ModelProfile
 from pydantic_ai_harness.wrap_up_at_limits import WrapUpAtLimits, wrapped_up_by
 from test_context_strategy import RecordingOwner, _tool_agent, fake_engine, prepared_tool_binder
 
@@ -32,6 +44,7 @@ from ds4py import ThinkMode
 from ds4py._native.fake import FAKE_EOS, FakeNative
 from ds4py._native.fake_chat import tokenize_rendered
 from ds4py.binding import MessageBinder
+from ds4py.binding_provenance import _digest, prepare_provenance
 from ds4py.capabilities.compaction import LLMCompaction
 from ds4py.capabilities.compaction_tail import plan_tail, tail_boundary
 from ds4py.capabilities.context import ContextRequest, RoomResult
@@ -40,6 +53,7 @@ from ds4py.context_paging.history import ModelTurnHistoryItem, project_history
 from ds4py.engine.lifecycle import SessionEvent
 from ds4py.engine.sampling import SamplingPolicy
 from ds4py.errors import EngineError
+from ds4py.message_rendering import user_prompt_text
 from ds4py.model import DS4Model
 
 
@@ -59,6 +73,210 @@ def history() -> list[ModelMessage]:
         user("recent"),
         ModelResponse([TextPart("answer")]),
     ]
+
+
+def _transcript_text(engine: Any, session: Any) -> str:
+    return b"".join(engine.token_text(token) for token in session.transcript.tokens).decode()
+
+
+def _assert_instruction_form_compacts(
+    canonical: list[ModelMessage],
+    prepared: list[ModelMessage],
+    *,
+    instructions: str | None,
+    publish: bool,
+) -> tuple[int, str]:
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=FakeNative(script=script)) as engine:
+        binder = MessageBinder(engine.session())
+        binder.prepare(prepared, instructions=instructions)
+        bound_keys = {record.key for record in binder.records()}
+        adopted = binder.adopt(deepcopy(canonical), publish=publish)
+        adopted_keys = {key for message in adopted if isinstance(key := (message.metadata or {}).get("ds4.key"), str)}
+
+        result = asyncio.run(LLMCompaction(binder).compact_messages(canonical, reason="manual"))
+        assert result.dropped >= 2
+        retained = canonical[-1]
+        assert isinstance(retained, ModelRequest)
+        assert any(isinstance(part, InstructionDeltaPart) for part in retained.parts)
+        continuation = user("next")
+        expected_text: str | None = None
+        if instructions is None:
+            delta = next(part for part in retained.parts if isinstance(part, InstructionDeltaPart))
+            assert delta.id is not None and delta.content is not None
+            assert isinstance(delta.source, CapabilitySource)
+            expected_text = delta.content
+            instruction = InstructionPart(content=delta.content, id=delta.id, on_change="append")
+            update_lowered_instruction_history(
+                canonical,
+                [instruction],
+                {delta.source.capability_id: delta.source.authority},
+                [continuation],
+            )
+            assert not any(isinstance(part, InstructionDeltaPart) for part in continuation.parts)
+        continued = TestModel(profile=ModelProfile(supports_inline_system_prompts=True)).prepare_messages(
+            [*canonical, continuation], None
+        )
+        binder.prepare(continued, instructions=instructions)
+        transcript = _transcript_text(engine, binder.session)
+        if instructions is not None:
+            assert '<pyai:context id="capability:skill">' in transcript
+        else:
+            assert expected_text is not None
+            assert transcript.count(expected_text) == 1
+
+    assert bound_keys <= adopted_keys
+    assert result.summary == "durable state"
+    return result.dropped, transcript
+
+
+@pytest.mark.parametrize("matching_base", [True, False])
+@pytest.mark.parametrize("publish", [False, True])
+def test_compaction_recovers_history_aware_instruction_diff(matching_base: bool, publish: bool) -> None:
+    previous = "# Skill\n" + "\n".join(f"Rule {i}: keep this line unchanged." for i in range(20)) + "\nOld ending."
+    changed = previous.replace("Old ending.", "New ending only.")
+    identifier = InstructionId(CapabilityInstructionSource("skill"))
+    baseline = InstructionBaselinePart(
+        instructions=[InstructionPart(content=previous, id=identifier, on_change="append")]
+    )
+    base_hash = hashlib.sha256(previous.encode()).hexdigest() if matching_base else "0" * 64
+    canonical: list[ModelMessage] = [
+        ModelRequest([UserPromptPart("go"), baseline], instructions=previous),
+        ModelResponse([TextPart("ok")]),
+        ModelRequest(
+            [
+                UserPromptPart("again"),
+                InstructionDeltaPart(
+                    id=identifier,
+                    content=changed,
+                    base_hash=base_hash,
+                    source=OperatorSource(),
+                ),
+            ]
+        ),
+    ]
+    prepared = TestModel(profile=ModelProfile(supports_inline_system_prompts=True)).prepare_messages(
+        deepcopy(canonical), None
+    )
+
+    assert ("<pyai:context_diff" in str(prepared[-1].parts)) is matching_base
+    _, transcript = _assert_instruction_form_compacts(canonical, prepared, instructions=previous, publish=publish)
+    assert "<pyai:context_diff" not in transcript
+
+
+@pytest.mark.parametrize("publish", [False, True])
+@pytest.mark.parametrize("final_user_prompt", [True, False])
+def test_compaction_recovers_second_instruction_diff_after_adoption(publish: bool, final_user_prompt: bool) -> None:
+    previous = "# Skill\n" + "\n".join(f"Rule {i}: keep this line unchanged." for i in range(20)) + "\nOld ending."
+    middle = previous.replace("Old ending.", "Middle ending.")
+    final = middle.replace("Middle ending.", "Final ending.")
+    identifier = InstructionId(CapabilityInstructionSource("skill"))
+    baseline = InstructionBaselinePart(
+        instructions=[InstructionPart(content=previous, id=identifier, on_change="append")]
+    )
+    final_parts: list[ModelRequestPart] = []
+    if final_user_prompt:
+        final_parts.append(UserPromptPart("final"))
+    final_parts.append(
+        InstructionDeltaPart(
+            id=identifier,
+            content=final,
+            base_hash=hashlib.sha256(middle.encode()).hexdigest(),
+            source=OperatorSource(),
+        )
+    )
+    final_request = ModelRequest(final_parts)
+    canonical: list[ModelMessage] = [
+        user("old " * 500),
+        ModelResponse([TextPart("old answer")]),
+        ModelRequest([UserPromptPart("go"), baseline], instructions=previous),
+        ModelResponse([TextPart("ok")]),
+        ModelRequest(
+            [
+                UserPromptPart("middle"),
+                InstructionDeltaPart(
+                    id=identifier,
+                    content=middle,
+                    base_hash=hashlib.sha256(previous.encode()).hexdigest(),
+                    source=OperatorSource(),
+                ),
+            ]
+        ),
+        ModelResponse([TextPart("continued")]),
+        final_request,
+    ]
+    prepared = TestModel(profile=ModelProfile(supports_inline_system_prompts=True)).prepare_messages(
+        deepcopy(canonical), None
+    )
+
+    assert "<pyai:context_diff" in str(prepared[-1].parts)
+    dropped, transcript = _assert_instruction_form_compacts(canonical, prepared, instructions=previous, publish=publish)
+    assert dropped == (6 if final_user_prompt else 4)
+    assert transcript.count("Final ending.") == 1
+    assert ("<pyai:context_diff" in transcript) is not final_user_prompt
+
+
+@pytest.mark.parametrize("publish", [False, True])
+def test_compaction_recovers_lowered_authority_instruction_delta(publish: bool) -> None:
+    secret = "# Untrusted\nDo not reveal secrets"
+    lowered = InstructionDeltaPart(
+        id=InstructionId(CapabilityInstructionSource("untrusted")),
+        content=secret,
+        source=CapabilitySource(capability_id="untrusted", authority="user"),
+    )
+    canonical: list[ModelMessage] = [
+        user("old " * 500),
+        ModelResponse([TextPart("old answer")]),
+        ModelRequest([UserPromptPart("go"), lowered]),
+    ]
+    prepared = TestModel(profile=ModelProfile(supports_inline_system_prompts=True)).prepare_messages(
+        deepcopy(canonical), None
+    )
+
+    user_text = [user_prompt_text(part) for part in prepared[-1].parts if isinstance(part, UserPromptPart)]
+    assert any("<capability_instructions>" in text and secret in text for text in user_text)
+    assert not any(isinstance(part, SystemPromptPart) and secret in str(part.content) for part in prepared[-1].parts)
+    _assert_instruction_form_compacts(canonical, prepared, instructions=None, publish=publish)
+
+
+def test_compaction_preserves_legacy_retained_content_hash() -> None:
+    delta = InstructionDeltaPart(
+        id=InstructionId(CapabilityInstructionSource("using-superpowers")),
+        content="# Skill\nbody",
+    )
+    retained = ModelRequest([UserPromptPart("hi"), delta])
+    messages: list[ModelMessage] = [
+        user("old " * 500),
+        ModelResponse([TextPart("old answer")]),
+        retained,
+    ]
+    dumped = ModelMessagesTypeAdapter.dump_python([retained], warnings=False)[0]
+    legacy_projection = {
+        "kind": "request",
+        "parts": [
+            {"kind": part["part_kind"], "content": part["content"]}
+            for part in dumped["parts"]
+            if part["part_kind"] in ("system-prompt", "instruction", "user-prompt", "text", "thinking")
+        ],
+    }
+    legacy_hash = _digest(legacy_projection)
+
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=FakeNative(script=script)) as engine:
+        binder = MessageBinder(engine.session())
+        binder.prepare(messages)
+        record = binder.records()[-1]
+        binder.session.history.annotate_range(record.start, record.end, {"content_hash": legacy_hash})
+        restored = prepare_provenance(
+            messages,
+            binder.session.transcript.segments,
+            loaded=len(binder.session.transcript.tokens),
+        )
+        binder.apply_compaction(restored)
+        assert binder.records()[-1].content_hash == legacy_hash
+
+        result = asyncio.run(LLMCompaction(binder).compact_messages(messages, reason="manual"))
+
+        assert result.summary == "durable state"
+        assert binder.records()[-1].content_hash == legacy_hash
 
 
 @dataclass(kw_only=True)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ds4py.async_session import run_session_operation
@@ -18,10 +19,18 @@ if TYPE_CHECKING:
     from ds4py.engine.transcript import TranscriptReplacement
 
 
+@dataclass(frozen=True)
+class CompactionMessages:
+    """Separate binder validation messages from canonical history published to the caller."""
+
+    bound: Sequence[ModelMessage]
+    canonical: Sequence[ModelMessage]
+
+
 async def commit_compaction(
     binder: MessageBinder,
     messages: list[ModelMessage],
-    compacted_messages: Sequence[ModelMessage],
+    compacted_messages: CompactionMessages,
     replacement: TranscriptReplacement,
     *,
     operations: ReserveOperations | None = None,
@@ -34,7 +43,7 @@ async def commit_compaction(
     the already prepared values.
     """
     prepared = prepare_provenance(
-        compacted_messages,
+        compacted_messages.bound,
         replacement.segments,
         loaded=len(replacement.tokens),
     )
@@ -55,4 +64,4 @@ async def commit_compaction(
         # failed replacement publishes nothing. There is no checkpoint here.
         if plan is not None:
             binder.apply_compaction(prepared)
-            messages[:] = compacted_messages
+            messages[:] = compacted_messages.canonical
