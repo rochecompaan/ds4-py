@@ -570,7 +570,15 @@ def test_cleared_tool_results_note_recovery_stays_bound_for_compaction() -> None
 
         tail = plan_tail(binder, rewritten)
 
-        assert (tail.snapshot[2].metadata or {}).get("ds4.key") == original_key
+        adopted = tail.snapshot[2]
+        assert isinstance(adopted, ModelRequest)
+        adopted_part = adopted.parts[0]
+        assert isinstance(adopted_part, CompactionPart)
+        assert adopted_part.content == (
+            "37 earlier tool results were cleared to save context. Call the tool again if you need its result."
+        )
+        assert adopted_part.metadata == {"pydantic-ai-harness.compaction.cleared-results.v1": 37}
+        assert (adopted.metadata or {}).get("ds4.key") == original_key
         assert [record.key for record in binder.records()] == [
             (message.metadata or {}).get("ds4.key") for message in canonical
         ]

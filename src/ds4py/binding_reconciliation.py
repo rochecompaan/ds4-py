@@ -52,7 +52,14 @@ def _merge_bound_runs(
     records: Sequence[BoundMessage],
     candidates: list[ModelMessage],
 ) -> list[ModelMessage]:
-    """Recover a prepared merged request from its separate canonical requests."""
+    """Recover a prepared merged request from its separate canonical requests.
+
+    Match only a run of unkeyed requests, or requests whose keys are not bound,
+    whose projected parts equal a missing bound request. A single unkeyed
+    request is left to one-to-one recovery. A keyed match takes the bound
+    record's key, so a stale candidate key is dropped, while canonical parts
+    remain on the recovered request.
+    """
     bound_keys = {record.key for record in records}
     candidate_keys = {key for message in candidates if (key := (message.metadata or {}).get(DS4_KEY))}
     missing = {
