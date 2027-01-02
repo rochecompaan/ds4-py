@@ -11,7 +11,7 @@ import ds4py
 import ds4py.compaction_commit as commit_module
 from ds4py._native.fake import FakeNative
 from ds4py.binding import MessageBinder
-from ds4py.compaction_commit import commit_compaction
+from ds4py.compaction_commit import CompactionMessages, commit_compaction
 from ds4py.engine.reserve import ReserveAuthority
 from ds4py.engine.session import Engine, Session
 from ds4py.engine.transcript import Segment, TranscriptReplacement
@@ -113,7 +113,14 @@ def test_commit_prepares_before_native_replacement(monkeypatch: pytest.MonkeyPat
         monkeypatch.setattr(session, "replace_transcript", record_replace)
         monkeypatch.setattr(binder, "apply_compaction", record_apply)
 
-        plan = asyncio.run(commit_compaction(binder, messages, compacted_messages, replacement))
+        plan = asyncio.run(
+            commit_compaction(
+                binder,
+                messages,
+                CompactionMessages(bound=compacted_messages, canonical=compacted_messages),
+                replacement,
+            )
+        )
 
         assert calls == ["prepare", "replace", "apply_compaction", "messages"]
         assert threads[0] == threads[2] == threading.get_ident()
@@ -139,7 +146,14 @@ def test_native_failure_needs_no_rollback() -> None:
         session.cancel()
 
         with pytest.raises(EngineError, match="transcript replacement"):
-            asyncio.run(commit_compaction(binder, messages, compacted_messages, replacement))
+            asyncio.run(
+                commit_compaction(
+                    binder,
+                    messages,
+                    CompactionMessages(bound=compacted_messages, canonical=compacted_messages),
+                    replacement,
+                )
+            )
 
         assert messages == original_messages
         assert binder.export_segments() == original_segments

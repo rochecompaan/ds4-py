@@ -20,7 +20,7 @@ from ds4py.binding import MessageBinder
 from ds4py.capabilities.compaction import LLMCompaction
 from ds4py.capabilities.compaction_tail import plan_tail
 from ds4py.capabilities.context import ContextRequest, ContextStrategy, RoomResult
-from ds4py.compaction_commit import commit_compaction
+from ds4py.compaction_commit import CompactionMessages, commit_compaction
 from ds4py.context_paging.stats import InputTokenReading, read_request_input
 from ds4py.engine.events import SummaryToken, Synced
 from ds4py.engine.lifecycle import SessionEvent
@@ -240,7 +240,9 @@ def test_owner_commit_then_failure_reconciles_exact_live_tail(sampled: int, outc
                     # by error/cancellation reconciliation, not counted backwards.
                     eos = TranscriptReplacement((FAKE_EOS,), (Segment(0, 1, "eos", {}),))
                     replacement = TranscriptReplacement.concat(rendered, transcript.slice(prefix.start), eos)
-                    await commit_compaction(binder, messages, [summary], replacement)
+                    await commit_compaction(
+                        binder, messages, CompactionMessages(bound=[summary], canonical=[summary]), replacement
+                    )
                     if outcome.startswith("close"):
                         committed.set()
                         await release.wait()
@@ -404,7 +406,14 @@ def test_tail_keeps_note_before_retained_message_and_pending_request() -> None:
         original = TranscriptReplacement(session.transcript.tokens, session.transcript.segments)
         note = TranscriptReplacement((101, 102), (Segment(0, 2, "note", {"text": "remember"}),))
         replacement = TranscriptReplacement.concat(original.slice(0, note_start), note, original.slice(note_start))
-        asyncio.run(commit_compaction(binder, messages, list(messages), replacement))
+        asyncio.run(
+            commit_compaction(
+                binder,
+                messages,
+                CompactionMessages(bound=list(messages), canonical=list(messages)),
+                replacement,
+            )
+        )
         pending = ModelRequest([UserPromptPart("pending")])
         messages.append(pending)
         tail = plan_tail(binder, messages)

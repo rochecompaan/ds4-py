@@ -9,7 +9,7 @@ from test_compaction_commit import fake_engine, message_history, replacement_for
 from ds4py._native.fake import FakeSession, FakeSnapshot
 from ds4py._native.protocol import CancelFn, ProgressFn, SyncStatus
 from ds4py.binding import MessageBinder
-from ds4py.compaction_commit import commit_compaction
+from ds4py.compaction_commit import CompactionMessages, commit_compaction
 from ds4py.engine.transcript import TranscriptReplacement
 from ds4py.errors import EngineError, WorkerPoisonedError
 
@@ -68,7 +68,7 @@ def test_post_sync_snapshot_release_failure_cannot_publish_or_reuse(
             monkeypatch.setattr(FakeSession, "sync", observe_sync)
             monkeypatch.setattr(FakeSnapshot, "close", release)
             with pytest.raises(EngineError) as caught:
-                await commit_compaction(binder, messages, kept, replacement)
+                await commit_compaction(binder, messages, CompactionMessages(bound=kept, canonical=kept), replacement)
             assert failed_native_states == [replacement.tokens]
             assert session.transcript.tokens == before
             assert (messages, session.transcript.segments, binder.records(), binder.export_segments()) == original

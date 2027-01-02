@@ -30,7 +30,7 @@ class CompactionMessages:
 async def commit_compaction(
     binder: MessageBinder,
     messages: list[ModelMessage],
-    compacted_messages: Sequence[ModelMessage] | CompactionMessages,
+    compacted_messages: CompactionMessages,
     replacement: TranscriptReplacement,
     *,
     operations: ReserveOperations | None = None,
@@ -42,14 +42,8 @@ async def commit_compaction(
     binder's records nor ``messages`` have changed. The remaining steps assign
     the already prepared values.
     """
-    bound_messages = (
-        compacted_messages.bound if isinstance(compacted_messages, CompactionMessages) else compacted_messages
-    )
-    published_messages = (
-        compacted_messages.canonical if isinstance(compacted_messages, CompactionMessages) else compacted_messages
-    )
     prepared = prepare_provenance(
-        bound_messages,
+        compacted_messages.bound,
         replacement.segments,
         loaded=len(replacement.tokens),
     )
@@ -70,4 +64,4 @@ async def commit_compaction(
         # failed replacement publishes nothing. There is no checkpoint here.
         if plan is not None:
             binder.apply_compaction(prepared)
-            messages[:] = published_messages
+            messages[:] = compacted_messages.canonical
