@@ -125,9 +125,11 @@ def _materialize_retained_instructions(
     cut_messages: int,
 ) -> tuple[list[ModelMessage], TranscriptReplacement]:
     """Render retained requests whose wire projection changes when the prefix is cut."""
+    if cut_messages == 0:
+        return list(messages), replacement
     before = instruction_state_wire_messages(messages)
     after = instruction_state_wire_messages(messages[cut_messages:])
-    retained = list(after)
+    binder_messages = list(after)
     records_by_key = {record.key: record for record in records}
     changed: list[tuple[BoundMessage, ModelRequest]] = []
     for index, (message, full_wire, tail_wire) in enumerate(
@@ -143,7 +145,7 @@ def _materialize_retained_instructions(
             )
             or record is None
         ):
-            retained[index] = message
+            binder_messages[index] = message
             continue
         full_hash = _content_hash(full_wire)
         tail_hash = _content_hash(tail_wire)
@@ -152,11 +154,12 @@ def _materialize_retained_instructions(
         projection_changed = full_hash != tail_hash
         metadata_changed = record.content_hash not in (full_hash, _legacy_content_hash(full_wire)) and not legacy_valid
         if projection_changed or metadata_changed:
+            binder_messages[index] = tail_wire
             changed.append((record, tail_wire))
         elif legacy_valid:
-            retained[index] = message
+            binder_messages[index] = message
         else:
-            retained[index] = full_wire
+            binder_messages[index] = full_wire
 
     # Later ranges keep their original coordinates while earlier ranges are replaced.
     for record, wire in sorted(changed, key=lambda item: item[0].start, reverse=True):
@@ -165,7 +168,7 @@ def _materialize_retained_instructions(
         replacement = TranscriptReplacement.concat(
             replacement.slice(0, record.start), rendered, replacement.slice(record.end)
         )
-    return retained, replacement
+    return binder_messages, replacement
 
 
 def plan_tail(binder: MessageBinder, messages: Sequence[ModelMessage]) -> CompactionTail:
