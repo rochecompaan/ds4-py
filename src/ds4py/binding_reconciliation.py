@@ -9,9 +9,9 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, ModelRequestPart
 
 from ds4py.binding_provenance import (
     BoundMessage,
-    _digest,
     _key_recovery_hashes,
     _MessageProjection,
+    _projection_hashes,
     _ProjectionPart,
     _recovery_projections,
 )
@@ -52,11 +52,6 @@ def _split_exact_merges(
         else:
             canonical.append(message)
     return canonical if changed else candidates
-
-
-def _projection_hashes(projections: Sequence[_MessageProjection]) -> list[str]:
-    """Hash already computed recovery projections without projecting them again."""
-    return [_digest(projection) for projection in projections]
 
 
 def _merge_bound_runs(

@@ -330,9 +330,14 @@ def _recovery_projections(messages: Sequence[ModelMessage]) -> list[_MessageProj
     return [_recovery_projection(message) for message in instruction_state_wire_messages(messages)]
 
 
+def _projection_hashes(projections: Sequence[_MessageProjection]) -> list[str]:
+    """Hash existing recovery projections without projecting them again."""
+    return [_digest(projection) for projection in projections]
+
+
 def _key_recovery_hashes(messages: Sequence[ModelMessage]) -> list[str]:
     """Hash history-aware recovery projections in message order."""
-    return [_digest(projection) for projection in _recovery_projections(messages)]
+    return _projection_hashes(_recovery_projections(messages))
 
 
 def _validate(messages: Sequence[ModelMessage]) -> None:
