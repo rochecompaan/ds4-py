@@ -288,36 +288,12 @@ def ensure_message_keys(messages: Sequence[ModelMessage]) -> None:
         _ensure_key(message)
 
 
-def keyed_messages(
-    messages: Sequence[ModelMessage],
-    records: Sequence[BoundMessage],
-    bound_messages: Sequence[ModelMessage] | None = None,
-) -> list[tuple[str, str]]:
-    """Pair each message with its key and content hash.
-
-    The harness renders requests from processed copies, so a key written on
-    an earlier request can be missing from the message handed back here. The
-    transcript records are the authority: a message at the same position with
-    the same content is the message they were rendered from, so it keeps
-    their key instead of forcing a rewrite.
-    """
+def keyed_messages(messages: Sequence[ModelMessage]) -> list[tuple[str, str]]:
+    """Pair reconciled messages with their keys and content hashes."""
     keyed = []
-    for index, message in enumerate(messages):
+    for message in messages:
         content_hash = _content_hash(message)
-        key = (message.metadata or {}).get(DS4_KEY)
-        if (key is None and index < len(records) and records[index].content_hash == content_hash) or (
-            key is None
-            and index < len(records)
-            and bound_messages is not None
-            and index < len(bound_messages)
-            and _key_recovery_hash(message) == _key_recovery_hash(bound_messages[index])
-        ):
-            key = records[index].key
-            metadata = dict(message.metadata or {})
-            metadata[DS4_KEY] = key
-            message.metadata = metadata
-        else:
-            key = _ensure_key(message)
+        key = _ensure_key(message)
         keyed.append((key, content_hash))
     return keyed
 

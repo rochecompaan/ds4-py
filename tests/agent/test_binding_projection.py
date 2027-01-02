@@ -265,6 +265,27 @@ def test_unchanged_processed_prefix_recovers_missing_keys_once() -> None:
         assert [cast("Any", message.metadata)["ds4.key"] for message in processed] == keys
 
 
+def test_plan_transition_reconciles_separate_requests_with_bound_merge() -> None:
+    with fake_engine() as engine:
+        binder = MessageBinder(engine.session())
+        merged = ModelRequest([UserPromptPart("one"), UserPromptPart("two")])
+        binder.prepare([merged])
+        bound_key = binder.records()[0].key
+        separate = [ModelRequest([UserPromptPart("one")]), ModelRequest([UserPromptPart("two")])]
+
+        plan = plan_transition(
+            binder._binding_state(),
+            binder.prepare_messages(separate),
+            BindingConfig((), None, binder._signature),
+            None,
+            system_changed=False,
+        )
+
+        assert plan.change.kind == "unchanged"
+        assert len(plan.messages) == 1
+        assert (plan.messages[0].metadata or {}).get("ds4.key") == bound_key
+
+
 def test_bound_projection_rejects_before_preprocessing(monkeypatch: pytest.MonkeyPatch) -> None:
     with fake_engine() as engine:
         binder = MessageBinder(engine.session())

@@ -668,14 +668,14 @@ def test_merged_nudges_after_instruction_baseline_recover_for_compaction(source_
         )
 
 
-def test_coalesce_bound_request_merges_recovers_keyed_candidate_with_unbound_key() -> None:
-    from ds4py.binding import _coalesce_bound_request_merges
+def test_reconcile_requests_recovers_keyed_candidate_with_unbound_key() -> None:
+    from ds4py.binding_reconciliation import reconcile_requests
 
     bound = ModelRequest([UserPromptPart("recover me")], metadata={"ds4.key": "bound"})
     records = [BoundMessage("bound", "hash-bound", 0, 1)]
     candidate = ModelRequest([UserPromptPart("recover me")], metadata={"ds4.key": "stale"})
 
-    merged = _coalesce_bound_request_merges([bound], records, [candidate])
+    merged = reconcile_requests([bound], records, [candidate])
 
     assert len(merged) == 1
     assert (merged[0].metadata or {}).get("ds4.key") == "bound"
@@ -725,8 +725,8 @@ def test_bound_merged_request_recovers_changed_cleared_results_count(marked: boo
         assert len(tail.snapshot) == len(bound)
 
 
-def test_coalesce_bound_request_merges_checks_later_missing_request_of_equal_size() -> None:
-    from ds4py.binding import _coalesce_bound_request_merges
+def test_reconcile_requests_checks_later_missing_request_of_equal_size() -> None:
+    from ds4py.binding_reconciliation import reconcile_requests
 
     first = ModelRequest([UserPromptPart("first"), UserPromptPart("decoy")], metadata={"ds4.key": "first"})
     second = ModelRequest([UserPromptPart("second-a"), UserPromptPart("second-b")], metadata={"ds4.key": "second"})
@@ -739,7 +739,7 @@ def test_coalesce_bound_request_merges_checks_later_missing_request_of_equal_siz
         ModelRequest([UserPromptPart("second-b")]),
     ]
 
-    merged = _coalesce_bound_request_merges([first, second], records, candidates)
+    merged = reconcile_requests([first, second], records, candidates)
 
     assert len(merged) == 1
     assert (merged[0].metadata or {}).get("ds4.key") == "second"
