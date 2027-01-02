@@ -32,9 +32,11 @@ class CompactionTail:
     system_end_tokens: int
     retained: TranscriptReplacement
     binder_messages: tuple[ModelMessage, ...]
+    """Wire forms aligned with messages; their hashes match the retained native segments."""
 
     @property
     def messages(self) -> tuple[ModelMessage, ...]:
+        """Canonical retained history published to the caller."""
         return self.snapshot[self.cut_messages :]
 
 
@@ -152,6 +154,7 @@ def _materialize_retained_instructions(
         legacy_hash = _legacy_content_hash(message)
         legacy_valid = record.content_hash == legacy_hash
         projection_changed = full_hash != tail_hash
+        # The bound hash must describe the tokens that remain after the cut.
         metadata_changed = record.content_hash not in (full_hash, _legacy_content_hash(full_wire)) and not legacy_valid
         if projection_changed or metadata_changed:
             binder_messages[index] = tail_wire
@@ -208,9 +211,12 @@ def plan_tail(binder: MessageBinder, messages: Sequence[ModelMessage]) -> Compac
     )
     starts = {record.key: record.start for record in records}
     bottom = _note_start(_bottom_tokens(snapshot, cut, starts, open_start, len(tokens)), segments)
-    binder_messages, replacement = _materialize_retained_instructions(
-        binder, snapshot, records, TranscriptReplacement(tokens, segments), cut
-    )
+    replacement = TranscriptReplacement(tokens, segments)
+    if bottom <= system_end:
+        return CompactionTail(
+            tuple(snapshot), cut, bottom, system_end, replacement.slice(bottom), tuple(snapshot[cut:])
+        )
+    binder_messages, replacement = _materialize_retained_instructions(binder, snapshot, records, replacement, cut)
     retained = replacement.slice(bottom)
     return CompactionTail(
         tuple(snapshot),
