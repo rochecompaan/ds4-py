@@ -304,7 +304,7 @@ def keyed_messages(
             and index < len(records)
             and bound_messages is not None
             and index < len(bound_messages)
-            and _unkeyed_recovery_hash(message) == _unkeyed_recovery_hash(bound_messages[index])
+            and _key_recovery_hash(message) == _key_recovery_hash(bound_messages[index])
         ):
             key = records[index].key
             metadata = dict(message.metadata or {})
@@ -331,10 +331,8 @@ def message_content_hash(message: ModelMessage) -> str:
 
 
 def _key_recovery_hash(message: ModelMessage) -> str:
-    """Match processed copies that gained request instructions but lost their key."""
-    projection = _projection(message)
-    projection.pop("instructions", None)
-    return _digest(projection)
+    """Match processed copies by the shared key-recovery projection."""
+    return _digest(_recovery_projection(message))
 
 
 def _recovery_projection(message: ModelMessage) -> _MessageProjection:
@@ -342,11 +340,6 @@ def _recovery_projection(message: ModelMessage) -> _MessageProjection:
     projection = _projection(message, normalize_cleared=True)
     projection.pop("instructions", None)
     return projection
-
-
-def _unkeyed_recovery_hash(message: ModelMessage) -> str:
-    """Match unkeyed copies whose cleared-tool-results count changed in place."""
-    return _digest(_recovery_projection(message))
 
 
 def _validate(messages: Sequence[ModelMessage]) -> None:

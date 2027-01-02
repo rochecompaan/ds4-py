@@ -679,7 +679,8 @@ def test_coalesce_bound_request_merges_recovers_keyed_candidate_with_unbound_key
     assert [cast("UserPromptPart", part).content for part in merged[0].parts] == ["recover me"]
 
 
-def test_bound_merged_request_recovers_changed_cleared_results_count() -> None:
+@pytest.mark.parametrize("marked", [False, True], ids=["unmarked", "marked"])
+def test_bound_merged_request_recovers_changed_cleared_results_count(marked: bool) -> None:
     from ds4py.capabilities.compaction_tail import plan_tail
 
     def cleared(count: int, *, marked: bool) -> CompactionPart:
@@ -701,14 +702,23 @@ def test_bound_merged_request_recovers_changed_cleared_results_count() -> None:
         binder.prepare(bound, tools=[tool()], instructions="rules")
         bound_key = binder.records()[0].key
         separate: list[ModelMessage] = [
-            ModelRequest([cleared(38, marked=False)]),
+            ModelRequest([cleared(38, marked=marked)]),
             ModelRequest([UserPromptPart("summary")], metadata={"ds4.key": "older-summary-key"}),
             ModelResponse([TextPart("ok")]),
         ]
 
         tail = plan_tail(binder, separate)
 
-        assert (tail.snapshot[0].metadata or {}).get("ds4.key") == bound_key
+        adopted = tail.snapshot[0]
+        assert isinstance(adopted, ModelRequest)
+        adopted_part = adopted.parts[0]
+        assert isinstance(adopted_part, CompactionPart)
+        assert adopted_part.content == (
+            "38 earlier tool results were cleared to save context. Call the tool again if you need its result."
+        )
+        expected_metadata = {"pydantic-ai-harness.compaction.cleared-results.v1": 38} if marked else None
+        assert adopted_part.metadata == expected_metadata
+        assert (adopted.metadata or {}).get("ds4.key") == bound_key
         assert len(tail.snapshot) == len(bound)
 
 

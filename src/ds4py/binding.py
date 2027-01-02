@@ -34,7 +34,6 @@ from ds4py.binding_provenance import (
     _ensure_key,
     _key_recovery_hash,
     _recovery_projection,
-    _unkeyed_recovery_hash,
     _validate,
     ensure_message_keys,
     prepare_provenance,
@@ -315,11 +314,11 @@ class MessageBinder:
         unclaimed: dict[str, list[int]] = {}
         for index, message in enumerate(self._bound_messages):
             if self._records[index].key not in claimed:
-                unclaimed.setdefault(_unkeyed_recovery_hash(message), []).append(index)
+                unclaimed.setdefault(_key_recovery_hash(message), []).append(index)
         unkeyed: dict[str, list[int]] = {}
         for position, candidate in enumerate(candidates):
             if not (candidate.metadata or {}).get(DS4_KEY):
-                unkeyed.setdefault(_unkeyed_recovery_hash(candidate), []).append(position)
+                unkeyed.setdefault(_key_recovery_hash(candidate), []).append(position)
         return {
             position: index
             for content, positions in unkeyed.items()
