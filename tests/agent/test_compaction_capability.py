@@ -19,6 +19,7 @@ from pydantic_ai.messages import (
     InstructionId,
     InstructionPart,
     ModelMessage,
+    ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
     OperatorSource,
@@ -41,6 +42,7 @@ from ds4py import ThinkMode
 from ds4py._native.fake import FAKE_EOS, FakeNative
 from ds4py._native.fake_chat import tokenize_rendered
 from ds4py.binding import MessageBinder
+from ds4py.binding_provenance import _digest
 from ds4py.capabilities.compaction import LLMCompaction
 from ds4py.capabilities.compaction_tail import plan_tail, tail_boundary
 from ds4py.capabilities.context import ContextRequest, RoomResult
@@ -71,6 +73,10 @@ def history() -> list[ModelMessage]:
     ]
 
 
+def _transcript_text(engine: Any, session: Any) -> str:
+    return b"".join(engine.token_text(token) for token in session.transcript.tokens).decode()
+
+
 def _assert_instruction_form_compacts(
     canonical: list[ModelMessage], prepared: list[ModelMessage], *, instructions: str | None
 ) -> None:
@@ -82,6 +88,14 @@ def _assert_instruction_form_compacts(
         adopted_keys = {key for message in adopted if isinstance(key := (message.metadata or {}).get("ds4.key"), str)}
 
         result = asyncio.run(LLMCompaction(binder).compact_messages(canonical, reason="manual"))
+        if instructions is not None:
+            continued = TestModel(profile=ModelProfile(supports_inline_system_prompts=True)).prepare_messages(
+                [*canonical, user("next")], None
+            )
+            binder.prepare(continued, instructions=instructions)
+            transcript = _transcript_text(engine, binder.session)
+            assert "<pyai:context_diff" not in transcript
+            assert '<pyai:context id="capability:skill">' in transcript
 
     assert bound_keys <= adopted_keys
     assert result.summary == "durable state"
@@ -139,6 +153,40 @@ def test_compaction_recovers_lowered_authority_instruction_delta() -> None:
     assert any("<capability_instructions>" in text and secret in text for text in user_text)
     assert not any(isinstance(part, SystemPromptPart) and secret in str(part.content) for part in prepared[-1].parts)
     _assert_instruction_form_compacts(canonical, prepared, instructions=None)
+
+
+def test_compaction_preserves_legacy_retained_content_hash() -> None:
+    delta = InstructionDeltaPart(
+        id=InstructionId(CapabilityInstructionSource("using-superpowers")),
+        content="# Skill\nbody",
+    )
+    retained = ModelRequest([UserPromptPart("hi"), delta])
+    messages: list[ModelMessage] = [
+        user("old " * 500),
+        ModelResponse([TextPart("old answer")]),
+        retained,
+    ]
+    dumped = ModelMessagesTypeAdapter.dump_python([retained], warnings=False)[0]
+    legacy_projection = {
+        "kind": "request",
+        "parts": [
+            {"kind": part["part_kind"], "content": part["content"]}
+            for part in dumped["parts"]
+            if part["part_kind"] in ("system-prompt", "instruction", "user-prompt", "text", "thinking")
+        ],
+    }
+    legacy_hash = _digest(legacy_projection)
+
+    with ds4py.open("f.gguf", ctx=8192, think=ThinkMode.NONE, native=FakeNative(script=script)) as engine:
+        binder = MessageBinder(engine.session())
+        binder.prepare(messages)
+        record = binder.records()[-1]
+        binder.session.history.annotate_range(record.start, record.end, {"content_hash": legacy_hash})
+
+        result = asyncio.run(LLMCompaction(binder).compact_messages(messages, reason="manual"))
+
+        assert result.summary == "durable state"
+        assert binder.records()[-1].content_hash == legacy_hash
 
 
 @dataclass(kw_only=True)
