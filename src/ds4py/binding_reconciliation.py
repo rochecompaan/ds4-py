@@ -54,6 +54,11 @@ def _split_exact_merges(
     return canonical if changed else candidates
 
 
+def _projection_hashes(projections: Sequence[_MessageProjection]) -> list[str]:
+    """Hash already computed recovery projections without projecting them again."""
+    return [_digest(projection) for projection in projections]
+
+
 def _merge_bound_runs(
     bound_messages: Sequence[ModelMessage],
     records: Sequence[BoundMessage],
@@ -186,8 +191,8 @@ def reconcile_requests(
     needs_unkeyed = assign_keys and any(not (message.metadata or {}).get(DS4_KEY) for message in reconciled)
     bound_projections = _recovery_projections(bound_messages) if needs_merge or needs_unkeyed else []
     candidate_projections = _recovery_projections(reconciled) if needs_merge or needs_unkeyed else []
-    bound_hashes = [_digest(projection) for projection in bound_projections] if needs_unkeyed else []
-    candidate_hashes = [_digest(projection) for projection in candidate_projections] if needs_unkeyed else []
+    bound_hashes = _projection_hashes(bound_projections) if needs_unkeyed else []
+    candidate_hashes = _projection_hashes(candidate_projections) if needs_unkeyed else []
     merged = (
         _merge_bound_runs(bound_messages, records, reconciled, bound_projections, candidate_projections)
         if needs_merge
