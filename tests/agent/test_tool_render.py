@@ -152,9 +152,10 @@ def test_sampled_hermes_thinking_reconstruction_wraps_plain_reasoning() -> None:
         [ThinkingPart("reason <tool_call> <|im_end|>"), TextPart("answer")],
         metadata={"ds4.source": "sampled"},
     )
+    request = ModelRequest([UserPromptPart("think")])
     with fake_engine("hermes", think=ThinkMode.HIGH) as engine:
         session = engine.session()
-        MessageBinder(session).prepare([response])
+        MessageBinder(session).prepare([request, response])
         assistant = next(s for s in session.transcript.segments if s.kind == "assistant")
         tokens = session.transcript.tokens[assistant.start : assistant.end]
         assert decode(engine, tokens).decode() == ("<think>\nreason <tool_call> <|im_end|>\n</think>\n\nanswer")

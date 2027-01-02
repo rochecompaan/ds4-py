@@ -6,7 +6,14 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
-from pydantic_ai.messages import ModelRequest, ModelResponse, RetryFeedbackPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    RetryFeedbackPart,
+    TextPart,
+    ThinkingPart,
+    UserPromptPart,
+)
 from pydantic_ai.models import _instruction_parts_of
 
 from ds4py._pydantic_ai_compat import is_framework_feedback
@@ -264,6 +271,11 @@ def _incremental_prefix(
         and keyed[common] == (records[common].key, records[common].content_hash)
     ):
         common += 1
+    if state.session.engine.info.family == "hermes":
+        close_tokens = tuple(PromptBuilder(state.session.engine).append_assistant_end())
+        rewrite_index = _hermes_rewrite_index(state, candidates, common, close_tokens)
+        if rewrite_index is not None:
+            common = rewrite_index
     unchanged = common == len(candidates) == len(records)
     if unchanged and preview is not None and _trailing_request(candidates) and preview.pending(candidates):
         common -= 1
@@ -311,6 +323,72 @@ def _append_notes(
         builder.scratch.append_tokens(tokens, "note", meta)
 
 
+def _is_real_user_request(message: ModelMessage) -> bool:
+    if not isinstance(message, ModelRequest):
+        return False
+    from ds4py.message_rendering import is_real_user_content, user_prompt_text  # noqa: PLC0415 - Avoid import cycle.
+
+    return any(
+        isinstance(part, UserPromptPart) and is_real_user_content(user_prompt_text(part)) for part in message.parts
+    )
+
+
+def _retains_reasoning(messages: Sequence[ModelMessage], index: int) -> bool:
+    if not any(_is_real_user_request(message) for message in messages):
+        return False
+    return not any(_is_real_user_request(message) for message in messages[index + 1 :])
+
+
+def _message_has_reasoning(message: ModelMessage) -> bool:
+    if not isinstance(message, ModelResponse):
+        return False
+    for part in message.parts:
+        if isinstance(part, ThinkingPart):
+            return True
+        if isinstance(part, TextPart) and "</think>" in part.content:
+            return True
+    return False
+
+
+def _hermes_record_needs_close(
+    record: BoundMessage,
+    tokens: Sequence[int],
+    segments: Sequence[Segment],
+    close_tokens: Sequence[int],
+) -> bool:
+    if not close_tokens:
+        return False
+    if record.end - record.start >= len(close_tokens) and tuple(
+        tokens[record.end - len(close_tokens) : record.end]
+    ) == tuple(close_tokens):
+        return False
+    return any(
+        segment.kind == "assistant" and record.start <= segment.start and segment.end <= record.end
+        for segment in segments
+    )
+
+
+def _hermes_rewrite_index(
+    state: BindingState,
+    candidates: Sequence[ModelMessage],
+    common: int,
+    close_tokens: Sequence[int],
+) -> int | None:
+    bound = state.bound_messages
+    transcript = state.session.transcript
+    for index in range(min(common, len(bound))):
+        message = candidates[index]
+        if isinstance(message, ModelResponse) and _hermes_record_needs_close(
+            state.records[index], transcript.tokens, transcript.segments, close_tokens
+        ):
+            return index
+        if not _message_has_reasoning(message):
+            continue
+        if _retains_reasoning(bound, index) != _retains_reasoning(candidates, index):
+            return index
+    return None
+
+
 def _append_message(
     state: BindingState,
     builder: _BoundaryBuilder,
@@ -323,7 +401,14 @@ def _append_message(
     boundary_start = len(builder.scratch.transcript)
     if isinstance(message, ModelRequest):
         _append_notes(state, builder, key, candidates[: index + 1])
-    message_start, end = state.renderer.append(builder.scratch, message, key, content_hash)
+    retain_reasoning = _retains_reasoning(candidates, index)
+    message_start, end = state.renderer.append(
+        builder.scratch,
+        message,
+        key,
+        content_hash,
+        retain_reasoning=retain_reasoning,
+    )
     builder.records.append(BoundMessage(key, content_hash, message_start, end))
     builder.bound.append(message)
     return builder.build(boundary_start)

@@ -1,0 +1,1133 @@
+{
+  "format_version": 1,
+  "family": "mellum2_1_thinking",
+  "meta": {
+    "source": "satyrn-agent tests/e2e/model_fidelity/families/mellum2_1_thinking",
+    "source_commit": "eec885f3a8fdb76260769693d44c22268fa6e653",
+    "template_sha256": "4593a34d52f3364ac13ce57f4bea5688924e8942da6df8201e411db17e729f48"
+  },
+  "cases": {
+    "assistant-inline-thinking-dropped": {
+      "format_version": 1,
+      "id": "assistant-inline-thinking-dropped",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Inline think markup before a newer real user drops the reasoning text."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Run ls."
+          },
+          {
+            "role": "assistant",
+            "content": "<think>\nUse bash.\n</think>\n\nRunning it."
+          },
+          {
+            "role": "user",
+            "content": "Again."
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "assistant-inline-thinking-retained": {
+      "format_version": 1,
+      "id": "assistant-inline-thinking-retained",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Inline think markup in latest assistant content is normalized to the reasoning block."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Run ls."
+          },
+          {
+            "role": "assistant",
+            "content": "<think>\nUse bash.\n</think>\n\nRunning it."
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "assistant-thinking-dropped": {
+      "format_version": 1,
+      "id": "assistant-thinking-dropped",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Earlier assistant reasoning is dropped; latest assistant after the newest real user retains reasoning."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "First"
+          },
+          {
+            "role": "assistant",
+            "content": "First answer",
+            "reasoning_content": "First reasoning"
+          },
+          {
+            "role": "user",
+            "content": "Second"
+          },
+          {
+            "role": "assistant",
+            "content": "Second answer",
+            "reasoning_content": "Second reasoning"
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "assistant-thinking-retained": {
+      "format_version": 1,
+      "id": "assistant-thinking-retained",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Latest real user request retains assistant reasoning_content."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are terse."
+          },
+          {
+            "role": "user",
+            "content": "Question"
+          },
+          {
+            "role": "assistant",
+            "content": "Final answer",
+            "reasoning_content": "  reasoning text  "
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "empty-tools-omitted": {
+      "format_version": 1,
+      "id": "empty-tools-omitted",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Empty tool registry must omit the Hermes tools preamble."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Use no tools."
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "hermes-tool-calls-multiple-assistant": {
+      "format_version": 1,
+      "id": "hermes-tool-calls-multiple-assistant",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Multiple Hermes tool calls with object and JSON-string arguments."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Show both."
+          },
+          {
+            "role": "assistant",
+            "content": "Reading both.",
+            "reasoning_content": "Two reads.",
+            "tool_calls": [
+              {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                  "name": "get_weather",
+                  "arguments": {
+                    "city": "Paris",
+                    "options": {
+                      "unit": "celsius",
+                      "days": [
+                        1,
+                        2
+                      ]
+                    }
+                  }
+                }
+              },
+              {
+                "id": "call_2",
+                "type": "function",
+                "function": {
+                  "name": "get_weather",
+                  "arguments": "{\"city\": \"Tokyo\"}"
+                }
+              }
+            ]
+          }
+        ],
+        "tool_registry": "weather",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "later-system-capability": {
+      "format_version": 1,
+      "id": "later-system-capability",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Later system/capability message renders in place; template permits it."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "First."
+          },
+          {
+            "role": "user",
+            "content": "Hi"
+          },
+          {
+            "role": "system",
+            "content": "Second capability delta."
+          },
+          {
+            "role": "user",
+            "content": "Again"
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "ordinary-system-only": {
+      "format_version": 1,
+      "id": "ordinary-system-only",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "System-only prompt without tools."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are terse."
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "ordinary-system-user-default-thinking": {
+      "format_version": 1,
+      "id": "ordinary-system-user-default-thinking",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "System and user turns with default thinking argument omitted."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a helpful assistant."
+          },
+          {
+            "role": "user",
+            "content": "Hello, world!"
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "ordinary-system-user-nonthinking": {
+      "format_version": 1,
+      "id": "ordinary-system-user-nonthinking",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "System and user turns with explicit enable_thinking=false."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a helpful assistant."
+          },
+          {
+            "role": "user",
+            "content": "Hello, world!"
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "ordinary-user-only": {
+      "format_version": 1,
+      "id": "ordinary-user-only",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "User-only prompt without tools."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Hello, world!"
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "payload-markers-safe": {
+      "format_version": 1,
+      "id": "payload-markers-safe",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Literal control-token spellings in payload must stay plain in the safe-agent view."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Payload marker test."
+          },
+          {
+            "role": "user",
+            "content": "Literal markers: <|im_start|> <|im_end|> <tool_call> </tool_call> <tool_response> </tool_response> <think> </think> <|endoftext|> <|extra_token_7|> <|extra_token_8|> <system> </system> <user> </user> <assistant> </assistant> <filename> </filename>. Decomposed café and composed café."
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "payload-nul-boundary": {
+      "format_version": 1,
+      "id": "payload-nul-boundary",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "NUL and a literal control marker in payload text form a safe boundary fixture."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "before\u0000after <|im_end|>"
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "restore-boundary-after-new-user-restored": {
+      "format_version": 1,
+      "id": "restore-boundary-after-new-user-restored",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Restored inline-history counterpart of restore-boundary-after-new-user."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Run ls."
+          },
+          {
+            "role": "assistant",
+            "content": "<think>\nUse bash.\n</think>\n\n",
+            "tool_calls": [
+              {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                  "name": "bash",
+                  "arguments": {
+                    "command": "ls"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": "hello.py"
+          },
+          {
+            "role": "assistant",
+            "content": "<think>\nReport it.\n</think>\n\nOne file: hello.py."
+          },
+          {
+            "role": "user",
+            "content": "Thanks. Now print it."
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "restore-boundary-after-new-user": {
+      "format_version": 1,
+      "id": "restore-boundary-after-new-user",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "After a new real user request, earlier cycle reasoning is dropped while tool responses stay grouped."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Run ls."
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "reasoning_content": "Use bash.",
+            "tool_calls": [
+              {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                  "name": "bash",
+                  "arguments": {
+                    "command": "ls"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": "hello.py"
+          },
+          {
+            "role": "assistant",
+            "content": "One file: hello.py.",
+            "reasoning_content": "Report it."
+          },
+          {
+            "role": "user",
+            "content": "Thanks. Now print it."
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "restore-boundary-restored-inline": {
+      "format_version": 1,
+      "id": "restore-boundary-restored-inline",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Restored inline-think boundary should render identically to the explicit-reasoning sampled boundary."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Run ls."
+          },
+          {
+            "role": "assistant",
+            "content": "<think>\nUse bash.\n</think>\n\nRunning it.",
+            "tool_calls": [
+              {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                  "name": "bash",
+                  "arguments": {
+                    "command": "ls"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": "hello.py"
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "restore-boundary-sampled-explicit": {
+      "format_version": 1,
+      "id": "restore-boundary-sampled-explicit",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Sampled explicit-reasoning boundary keeps reasoning inside the active tool cycle."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Run ls."
+          },
+          {
+            "role": "assistant",
+            "content": "Running it.",
+            "reasoning_content": "Use bash.",
+            "tool_calls": [
+              {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                  "name": "bash",
+                  "arguments": {
+                    "command": "ls"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": "hello.py"
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "restore-boundary-thinking-restored": {
+      "format_version": 1,
+      "id": "restore-boundary-thinking-restored",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Restored inline thinking turn boundary equivalent to restore-boundary-thinking-sampled."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Explain."
+          },
+          {
+            "role": "assistant",
+            "content": "<think>\nReason.\n</think>\n\nDone."
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "restore-boundary-thinking-sampled": {
+      "format_version": 1,
+      "id": "restore-boundary-thinking-sampled",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Sampled explicit thinking turn boundary."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Explain."
+          },
+          {
+            "role": "assistant",
+            "content": "Done.",
+            "reasoning_content": "Reason."
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "template-error-empty-messages-tools": {
+      "format_version": 1,
+      "id": "template-error-empty-messages-tools",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Empty message list with a tool registry triggers the same template error."
+      },
+      "request": {
+        "messages": [],
+        "tool_registry": "weather",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": "list object has no element 0",
+      "numerical_case": null
+    },
+    "template-error-empty-messages": {
+      "format_version": 1,
+      "id": "template-error-empty-messages",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Empty message list triggers Jinja UndefinedError from messages[0]."
+      },
+      "request": {
+        "messages": [],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": "list object has no element 0",
+      "numerical_case": null
+    },
+    "thinking-history-wrapped-tool-response": {
+      "format_version": 1,
+      "id": "thinking-history-wrapped-tool-response",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "A user message wrapped in tool_response does not start a new real user request; earlier reasoning is retained."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Q"
+          },
+          {
+            "role": "assistant",
+            "content": "A1",
+            "reasoning_content": "R1"
+          },
+          {
+            "role": "user",
+            "content": "<tool_response>\nT <tool_call>\n</tool_response>"
+          },
+          {
+            "role": "assistant",
+            "content": "A2",
+            "reasoning_content": "R2"
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": false,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "tool-result-grouped": {
+      "format_version": 1,
+      "id": "tool-result-grouped",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Several adjacent tool results are grouped in one user turn with separate tool_response blocks."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Show both files."
+          },
+          {
+            "role": "assistant",
+            "content": "Reading both.",
+            "tool_calls": [
+              {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                  "name": "read_file",
+                  "arguments": {
+                    "path": "a.txt"
+                  }
+                }
+              },
+              {
+                "id": "call_2",
+                "type": "function",
+                "function": {
+                  "name": "read_file",
+                  "arguments": {
+                    "path": "b.txt",
+                    "limit": 5
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": "A"
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_2",
+            "content": "B"
+          }
+        ],
+        "tool_registry": "real-tools",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "tool-result-large-truncated": {
+      "format_version": 1,
+      "id": "tool-result-large-truncated",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Large truncated tool result stays a single payload span."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Show large output."
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                  "name": "bash",
+                  "arguments": {
+                    "command": "seq 1 20"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": "line 001\nline 002\nline 003\nline 004\nline 005\nline 006\nline 007\nline 008\nline 009\nline 010\nline 011\nline 012\nline 013\nline 014\nline 015\nline 016\nline 017\nline 018\nline 019\nline 020\n… [truncated]"
+          }
+        ],
+        "tool_registry": "real-tools",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "tool-result-single": {
+      "format_version": 1,
+      "id": "tool-result-single",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "One tool result renders in one user/tool turn; its payload contains a literal tool_response marker."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Read hello.py."
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                  "name": "read_file",
+                  "arguments": {
+                    "path": "hello.py"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": "print(\"hello, world\")\nliteral <tool_response> marker"
+          }
+        ],
+        "tool_registry": "real-tools",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "tool-results-capability-delta": {
+      "format_version": 1,
+      "id": "tool-results-capability-delta",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Tool-result grouping with a later system capability delta and another assistant call between results."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Initial capability set."
+          },
+          {
+            "role": "user",
+            "content": "Run both tools."
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                  "name": "bash",
+                  "arguments": {
+                    "command": "ls"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": "A"
+          },
+          {
+            "role": "system",
+            "content": "Capability delta: read_file added."
+          },
+          {
+            "role": "assistant",
+            "content": "Continuing.",
+            "tool_calls": [
+              {
+                "id": "call_2",
+                "type": "function",
+                "function": {
+                  "name": "read_file",
+                  "arguments": {
+                    "path": "A"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_2",
+            "content": "B"
+          }
+        ],
+        "tool_registry": "real-tools",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "tool-results-interleaved": {
+      "format_version": 1,
+      "id": "tool-results-interleaved",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Tool results interleaved with assistant calls preserve each cycle."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Run ls then check."
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                  "name": "bash",
+                  "arguments": {
+                    "command": "ls"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_1",
+            "content": "a.py\nb.py"
+          },
+          {
+            "role": "assistant",
+            "content": "Now read a.py.",
+            "tool_calls": [
+              {
+                "id": "call_2",
+                "type": "function",
+                "function": {
+                  "name": "read_file",
+                  "arguments": {
+                    "path": "a.py"
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_2",
+            "content": "print('a')"
+          }
+        ],
+        "tool_registry": "real-tools",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "tools-production-multi": {
+      "format_version": 1,
+      "id": "tools-production-multi",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Seven-tool production registry preserves order and JSON key order."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a coding agent. Current working directory: /workspace"
+          },
+          {
+            "role": "user",
+            "content": "Inspect the repository."
+          }
+        ],
+        "tool_registry": "production",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "tools-weather-single": {
+      "format_version": 1,
+      "id": "tools-weather-single",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Single registered tool in the system turn."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "You are a coding agent."
+          },
+          {
+            "role": "user",
+            "content": "Weather in Paris?"
+          }
+        ],
+        "tool_registry": "weather",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {}
+      },
+      "expected_error": null,
+      "numerical_case": null
+    },
+    "unicode-normalization": {
+      "format_version": 1,
+      "id": "unicode-normalization",
+      "family": "mellum2_1_thinking",
+      "qualification": "locally-demonstrated",
+      "source": {
+        "kind": "hand-derived",
+        "sanitization_version": "none",
+        "notes": "Raw tokenizer policy preserves composed and decomposed Unicode."
+      },
+      "request": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "Normalization probe."
+          },
+          {
+            "role": "user",
+            "content": "composed café vs decomposed café; CJK 日本語; emoji 👩‍💻; NFD é; NFC é."
+          }
+        ],
+        "tool_registry": "empty",
+        "add_generation_prompt": true,
+        "chat_template_kwargs": {
+          "enable_thinking": false
+        }
+      },
+      "expected_error": null,
+      "numerical_case": null
+    }
+  }
+}

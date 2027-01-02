@@ -25,6 +25,7 @@ from .protocol import (
     ProgressFn,
     SamplingOptionsInput,
     Snapshot,
+    StopClass,
     SyncStatus,
     ThinkMode,
 )
@@ -273,9 +274,20 @@ class FakeEngine(_Handle):
         self._check()
         return FAKE_EOS
 
+    def stop_class(self, token: int) -> StopClass:
+        self._check()
+        return StopClass.EOS if token == FAKE_EOS else StopClass.NONE
+
     def is_stop(self, token: int) -> bool:
         self._check()
         return token == FAKE_EOS
+
+    def is_thinking_control(self, token: int) -> bool:
+        self._check()
+        return token in (
+            fake_chat.SPECIAL_TOKENS["<think>"],
+            fake_chat.SPECIAL_TOKENS["</think>"],
+        )
 
     def is_stop_for_think_mode(self, token: int, mode: int) -> bool:
         self._check()

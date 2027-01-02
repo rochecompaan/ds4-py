@@ -98,7 +98,7 @@ def append_prefix(session: Session, turns: Iterable[PrefixTurn]) -> None:
         for turn in turns:
             tokens = builder.message(history.transcript.tokens, turn.role, turn.content)
             _append(session, tokens, turn.role)
-            if turn.role == "assistant":
+            if turn.role == "assistant" and session.engine.info.family != "hermes":
                 append_assistant_end(session)
 
 

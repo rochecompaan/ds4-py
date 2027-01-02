@@ -22,6 +22,7 @@ from ds4py._native.protocol import (
     Native,
     SamplingOptionsInput,
     ThinkMode,
+    validate_ssd_streaming,
 )
 from ds4py.errors import EngineError
 from ds4py.store import SessionStore
@@ -79,6 +80,8 @@ def open(  # noqa: PLR0913 - Engine construction mirrors the public CLI options.
     mtp_path: str | Path | None = None,
     mtp_draft_tokens: int = 1,
     mtp: bool = False,
+    ssd_streaming: bool = False,
+    ssd_streaming_cache_bytes: int | None = None,
     lib: str | Path | None = None,
     native: Native | None = None,
     cancel: threading.Event | None = None,
@@ -98,6 +101,7 @@ def open(  # noqa: PLR0913 - Engine construction mirrors the public CLI options.
     GPU setup failures, also terminate Python. M1 does not guarantee process
     survival or universal exception safety for native failures.
     """
+    validate_ssd_streaming(ssd_streaming, ssd_streaming_cache_bytes)
     native = native or LibNative(load_library(lib))
     if backend is not None and backend != native.backend:
         raise EngineError(
@@ -111,6 +115,8 @@ def open(  # noqa: PLR0913 - Engine construction mirrors the public CLI options.
         mtp_path=Path(mtp_path) if mtp_path is not None else None,
         mtp_draft_tokens=mtp_draft_tokens,
         mtp=mtp,
+        ssd_streaming=ssd_streaming,
+        ssd_streaming_cache_bytes=ssd_streaming_cache_bytes,
     )
     worker = EngineWorker(native, config, cancel=cancel)
     try:

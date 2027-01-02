@@ -14,6 +14,7 @@ from .protocol import EngineConfig
 NATIVE_LOCKED = 2
 NATIVE_REFUSED = 3
 PYTHON_ERROR = 4
+LEGACY_INSPECT_ARGC = 4
 
 
 def exit_error(status: int, stderr: str, model: Path, lock_file: Path) -> EngineError | None:
@@ -41,6 +42,9 @@ def inspect_model(lib: Path, config: EngineConfig, lock_file: Path) -> None:
             str(lib),
             str(config.model),
             config.backend,
+            str(config.ctx),
+            "1" if config.ssd_streaming else "0",
+            "" if config.ssd_streaming_cache_bytes is None else str(config.ssd_streaming_cache_bytes),
             str(int(config.mtp)),
         ],
         env={**os.environ, "DS4_LOCK_FILE": str(lock_file)},
@@ -58,12 +62,21 @@ def main(argv: list[str]) -> int:
         from .api import engine_options  # noqa: PLC0415 - Keep child-only imports out of the parent.
         from .loader import load_library  # noqa: PLC0415 - Keep child-only imports out of the parent.
 
-        lib = load_library(Path(argv[0]))
-        options = engine_options(
-            EngineConfig(Path(argv[1]), backend=argv[2], mtp=argv[3] == "1"),
-            inspect_only=True,
-            profile=lib.manifest.abi_profile,
+        if len(argv) == LEGACY_INSPECT_ARGC:
+            library_path, model_path, backend, mtp = argv
+            context, streaming, budget = "100000", "0", ""
+        else:
+            library_path, model_path, backend, context, streaming, budget, mtp = argv
+        config = EngineConfig(
+            Path(model_path),
+            ctx=int(context),
+            backend=backend,
+            ssd_streaming=streaming == "1",
+            ssd_streaming_cache_bytes=int(budget) if budget else None,
+            mtp=mtp == "1",
         )
+        lib = load_library(Path(library_path))
+        options = engine_options(config, inspect_only=True, profile=lib.manifest.abi_profile)
         raw = ctypes.c_void_p()
         if lib.fn("ds4_engine_open")(ctypes.byref(raw), ctypes.byref(options)):
             return NATIVE_REFUSED

@@ -5,12 +5,14 @@ from typing import TYPE_CHECKING
 
 from ds4py.errors import EngineError
 
+from . import hermes_prompt
 from .tool_prompt import ToolDefinition, ToolPromptGenerator
 from .tool_syntax.text import escape_tool_text
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
+    from .hermes_prompt import HermesToolCall
     from .session import Engine
 
 
@@ -47,12 +49,10 @@ class PromptBuilder:
                 segments.append(RenderedSegment(kind, tokens))
                 prefix.extend(tokens)
 
-        append("system", self.engine._chat_begin())
         if self.family == "hermes":
-            instruction_tokens = self.engine.tokenize(instructions + "\n\n") if bool(instructions) else []
-            tokens = self._qwen_open("system") + instruction_tokens + self._tool_tokens(tools) + self._qwen_close()
-            append("system", tokens)
+            append("system", self._tokenize_spans(hermes_prompt.system_spans(list(tools), instructions)))
             return segments
+        append("system", self.engine._chat_begin())
         if self.family == "qwen":
             effort = self.engine._qwen_reasoning_effort(self.engine.think)
             if bool(effort):
@@ -75,7 +75,31 @@ class PromptBuilder:
             append("system", tool_tokens)
         return segments
 
+    def _tokenize_spans(self, spans: Iterable[tuple[str, bool]]) -> list[int]:
+        tokens: list[int] = []
+        trusted: list[str] = []
+
+        def flush_trusted() -> None:
+            if trusted:
+                tokens.extend(self.engine.tokenize("".join(trusted), rendered=True))
+                trusted.clear()
+
+        for text, rendered in spans:
+            if not text:
+                continue
+            if rendered:
+                trusted.append(text)
+                continue
+            flush_trusted()
+            tokens.extend(self.engine.tokenize(text, rendered=False))
+        flush_trusted()
+        return tokens
+
     def _tool_tokens(self, tools: Iterable[ToolDefinition]) -> list[int]:
+        if self.family == "hermes":
+            return self._tokenize_spans(
+                (span.text, span.rendered) for span in ToolPromptGenerator(self.family).spans(tools)
+            )
         tokens: list[int] = []
         for span in ToolPromptGenerator(self.family).spans(tools):
             tokens.extend(self.engine.tokenize(span.text, rendered=span.rendered))
@@ -87,38 +111,59 @@ class PromptBuilder:
     def _qwen_close(self) -> list[int]:
         return self.engine.tokenize("<|im_end|>", rendered=True) + self.engine.tokenize("\n")
 
-    def message(self, prefix: Sequence[int], role: str, text: str) -> list[int]:
+    def message(
+        self,
+        prefix: Sequence[int],
+        role: str,
+        text: str,
+        *,
+        retain_reasoning: bool = False,
+    ) -> list[int]:
         """Render one role delta against prefix, keeping text untrusted."""
         if role in ("tool", "function"):
             return self._tool_message(prefix, text)
+        return self._role_message(prefix, role, text, retain_reasoning=retain_reasoning)
+
+    def _role_message(
+        self,
+        prefix: Sequence[int],
+        role: str,
+        text: str,
+        *,
+        retain_reasoning: bool,
+    ) -> list[int]:
+        if self.family == "hermes":
+            if role == "assistant":
+                return self.hermes_assistant(content=text, retain_reasoning=retain_reasoning)
+            return self._tokenize_spans(hermes_prompt.role_message_spans(role, text))
         if self.family == "glm":
             if role in ("system", "developer"):
                 return self.engine._render_message(prefix, "system", "") + self.engine.tokenize(text)
             if role == "assistant":
                 return self._glm_assistant(prefix, text)
-        elif self.family in ("qwen", "hermes") and role == "assistant":
-            if self.family == "hermes":
-                return self._hermes_assistant(text)
+        elif self.family == "qwen" and role == "assistant":
             return self._qwen_open("assistant") + self.engine.tokenize(text) + self._qwen_close()
         return self.engine._render_message(prefix, role, text)
 
-    @staticmethod
-    def _without_hermes_reasoning(spans: Iterable[tuple[str, bool]]) -> list[tuple[str, bool]]:
-        items = list(spans)
-        for index, (text, rendered) in enumerate(items):
-            if "</think>" not in text:
-                continue
-            suffix = text.split("</think>", 1)[1].lstrip("\n")
-            remainder = [(suffix, rendered)] if suffix else []
-            following = [item for item in items[index + 1 :] if item != ("</think>", True)]
-            return [*remainder, *following]
-        return items
-
-    def _hermes_assistant(self, text: str) -> list[int]:
-        tokens = self._qwen_open("assistant")
-        for span, rendered in self._without_hermes_reasoning([(text, False)]):
-            tokens.extend(self.engine.tokenize(span, rendered=rendered))
-        return tokens + self._qwen_close()
+    def hermes_assistant(
+        self,
+        *,
+        content: str,
+        reasoning_content: str | None = None,
+        tool_calls: Sequence[HermesToolCall] = (),
+        retain_reasoning: bool = False,
+        include_frame: bool = True,
+    ) -> list[int]:
+        """Render one Mellum/Hermes assistant turn with template framing."""
+        return self._tokenize_spans(
+            hermes_prompt.assistant_spans(
+                content,
+                reasoning_content,
+                tool_calls,
+                retain_reasoning=retain_reasoning,
+                include_frame=include_frame,
+            )
+        )
 
     def _glm_assistant(self, prefix: Sequence[int], text: str) -> list[int]:
         if text.startswith(("<think>", "</think>")):
@@ -139,7 +184,7 @@ class PromptBuilder:
             escaped = escape_tool_text(text, "</tool_response>")
             return rendered[: -len(closing)] + self.engine.tokenize(escaped) + closing
         if self.family == "hermes":
-            return self._hermes_tool_results([text])
+            return self._tokenize_spans(hermes_prompt.tool_result_spans([text]))
         if self.family == "qwen" and self.engine.info.is_qwen4_35b:
             return self.engine._render_message(prefix, "tool", text)
         if self.family == "qwen":
@@ -165,14 +210,14 @@ class PromptBuilder:
         This path is only for genuinely reconstructed history. Ordinary external
         assistant text uses message(), which never renders payload markup.
         """
+        if self.family == "hermes":
+            return self._tokenize_spans([("<|im_start|>assistant\n", True), *spans, ("<|im_end|>\n", True)])
         tokens = self.message(prefix, "assistant", "")
-        closing = self._qwen_close() if self.family in ("qwen", "hermes") else []
+        closing = self._qwen_close() if self.family == "qwen" else []
         if closing:
             if tokens[-len(closing) :] != closing:
                 raise EngineError("native Qwen assistant template has an unexpected close")
             tokens = tokens[: -len(closing)]
-        if self.family == "hermes":
-            spans = self._without_hermes_reasoning(spans)
         for text, rendered in spans:
             if text:
                 tokens.extend(self.engine.tokenize(text, rendered=rendered))
@@ -183,17 +228,7 @@ class PromptBuilder:
         return self.engine._assistant_prefix(prefix, self.engine.think)
 
     def _hermes_tool_results(self, results: Iterable[str]) -> list[int]:
-        tokens = self._qwen_open("user")
-        for index, result in enumerate(results):
-            if index:
-                tokens.extend(self.engine.tokenize("\n"))
-            escaped = escape_tool_text(result, "</tool_response>")
-            tokens.extend(self.engine.tokenize("<tool_response>", rendered=True))
-            tokens.extend(self.engine.tokenize("\n"))
-            tokens.extend(self.engine.tokenize(escaped))
-            tokens.extend(self.engine.tokenize("\n"))
-            tokens.extend(self.engine.tokenize("</tool_response>", rendered=True))
-        return tokens + self._qwen_close()
+        return self._tokenize_spans(hermes_prompt.tool_result_spans(results))
 
     def tool_results(self, prefix: Sequence[int], results: Iterable[str]) -> list[int]:
         """Render all results in the family's native tool-message form."""
@@ -208,4 +243,6 @@ class PromptBuilder:
 
     def append_assistant_end(self) -> list[int]:
         """Return the family EOS delta (empty for GLM) through the worker."""
+        if self.family == "hermes":
+            return self._tokenize_spans(hermes_prompt.message_close_spans())
         return [] if self.family == "glm" else [self.engine._eos()]
