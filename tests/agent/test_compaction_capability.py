@@ -10,6 +10,7 @@ from typing import Any, cast
 
 import pytest
 from pydantic_ai import Agent, UsageLimits
+from pydantic_ai._instructions import update_lowered_instruction_history
 from pydantic_ai.messages import (
     CapabilityInstructionSource,
     CapabilitySource,
@@ -42,7 +43,7 @@ from ds4py import ThinkMode
 from ds4py._native.fake import FAKE_EOS, FakeNative
 from ds4py._native.fake_chat import tokenize_rendered
 from ds4py.binding import MessageBinder
-from ds4py.binding_provenance import _digest
+from ds4py.binding_provenance import _digest, prepare_provenance
 from ds4py.capabilities.compaction import LLMCompaction
 from ds4py.capabilities.compaction_tail import plan_tail, tail_boundary
 from ds4py.capabilities.context import ContextRequest, RoomResult
@@ -88,14 +89,35 @@ def _assert_instruction_form_compacts(
         adopted_keys = {key for message in adopted if isinstance(key := (message.metadata or {}).get("ds4.key"), str)}
 
         result = asyncio.run(LLMCompaction(binder).compact_messages(canonical, reason="manual"))
-        if instructions is not None:
-            continued = TestModel(profile=ModelProfile(supports_inline_system_prompts=True)).prepare_messages(
-                [*canonical, user("next")], None
+        retained = canonical[-1]
+        assert isinstance(retained, ModelRequest)
+        assert any(isinstance(part, InstructionDeltaPart) for part in retained.parts)
+        continuation = user("next")
+        expected_text: str | None = None
+        if instructions is None:
+            delta = next(part for part in retained.parts if isinstance(part, InstructionDeltaPart))
+            assert delta.id is not None and delta.content is not None
+            assert isinstance(delta.source, CapabilitySource)
+            expected_text = delta.content
+            instruction = InstructionPart(content=delta.content, id=delta.id, on_change="append")
+            update_lowered_instruction_history(
+                canonical,
+                [instruction],
+                {delta.source.capability_id: delta.source.authority},
+                [continuation],
             )
-            binder.prepare(continued, instructions=instructions)
-            transcript = _transcript_text(engine, binder.session)
+            assert not any(isinstance(part, InstructionDeltaPart) for part in continuation.parts)
+        continued = TestModel(profile=ModelProfile(supports_inline_system_prompts=True)).prepare_messages(
+            [*canonical, continuation], None
+        )
+        binder.prepare(continued, instructions=instructions)
+        transcript = _transcript_text(engine, binder.session)
+        if instructions is not None:
             assert "<pyai:context_diff" not in transcript
             assert '<pyai:context id="capability:skill">' in transcript
+        else:
+            assert expected_text is not None
+            assert transcript.count(expected_text) == 1
 
     assert bound_keys <= adopted_keys
     assert result.summary == "durable state"
@@ -182,6 +204,13 @@ def test_compaction_preserves_legacy_retained_content_hash() -> None:
         binder.prepare(messages)
         record = binder.records()[-1]
         binder.session.history.annotate_range(record.start, record.end, {"content_hash": legacy_hash})
+        restored = prepare_provenance(
+            messages,
+            binder.session.transcript.segments,
+            loaded=len(binder.session.transcript.tokens),
+        )
+        binder.apply_compaction(restored)
+        assert binder.records()[-1].content_hash == legacy_hash
 
         result = asyncio.run(LLMCompaction(binder).compact_messages(messages, reason="manual"))
 

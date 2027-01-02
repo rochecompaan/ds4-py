@@ -13,7 +13,7 @@ from pydantic_ai.messages import InstructionPart, ModelRequest, SystemPromptPart
 from ds4py.async_session import run_session_operation, session_operation_owner
 from ds4py.capabilities.compaction_tail import plan_tail
 from ds4py.capabilities.context import ContextRequest, ContextStrategy, RoomResult, usage_charge
-from ds4py.compaction_commit import commit_compaction
+from ds4py.compaction_commit import CompactionMessages, commit_compaction
 from ds4py.engine.compaction import SUMMARY_PROMPT, summary_budget, summary_suffix
 from ds4py.engine.transcript import TranscriptReplacement
 from ds4py.errors import EngineError
@@ -152,9 +152,11 @@ class LLMCompaction(ContextStrategy):
             )
             rendered = self.binder.render_request(request, prefix=prefix)
             replacement = TranscriptReplacement.concat(rendered, tail.retained)
-            await commit_compaction(
-                self.binder, messages, [request, *tail.messages], replacement, operations=operations
+            compacted = CompactionMessages(
+                bound=[request, *tail.binder_messages],
+                canonical=[request, *tail.messages],
             )
+            await commit_compaction(self.binder, messages, compacted, replacement, operations=operations)
             generated = len(summary.tokens)
             session.emit(
                 "compacted",

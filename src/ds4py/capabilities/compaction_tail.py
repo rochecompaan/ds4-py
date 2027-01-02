@@ -32,6 +32,7 @@ class CompactionTail:
     bottom_tokens: int
     system_end_tokens: int
     retained: TranscriptReplacement
+    binder_messages: tuple[ModelMessage, ...]
 
     @property
     def messages(self) -> tuple[ModelMessage, ...]:
@@ -126,22 +127,24 @@ def _materialize_retained_instructions(
     """Render retained instruction changes against the history that survives compaction."""
     projected = instruction_state_wire_messages(messages)
     retained = list(messages)
-    ranges = {record.key: record for record in records}
+    records_by_key = {record.key: record for record in records}
     changed: list[tuple[BoundMessage, ModelRequest]] = []
     for index, (message, wire) in enumerate(zip(messages, projected, strict=True)):
         key = (message.metadata or {}).get(DS4_KEY)
         if not (isinstance(message, ModelRequest) and isinstance(wire, ModelRequest) and isinstance(key, str)):
             continue
-        record = ranges.get(key)
+        record = records_by_key.get(key)
         if record is None:
             continue
+        message_hash = _content_hash(message)
+        wire_hash = _content_hash(wire)
         accepted_hashes = (
-            _content_hash(message),
+            message_hash,
             _legacy_content_hash(message),
-            _content_hash(wire),
+            wire_hash,
             _legacy_content_hash(wire),
         )
-        if _content_hash(message) != _content_hash(wire) or record.content_hash not in accepted_hashes:
+        if message_hash != wire_hash or record.content_hash not in accepted_hashes:
             retained[index] = wire
         if record.content_hash not in accepted_hashes:
             changed.append((record, wire))
@@ -213,15 +216,15 @@ def plan_tail(binder: MessageBinder, messages: Sequence[ModelMessage]) -> Compac
     )
     starts = {record.key: record.start for record in records}
     bottom = _note_start(_bottom_tokens(snapshot, cut, starts, open_start, len(tokens)), segments)
-    retained_messages, replacement = _materialize_retained_instructions(
+    binder_messages, replacement = _materialize_retained_instructions(
         binder, snapshot[cut:], records, TranscriptReplacement(tokens, segments)
     )
-    snapshot = [*snapshot[:cut], *retained_messages]
     retained = replacement.slice(bottom)
     return CompactionTail(
         tuple(snapshot),
         cut,
         bottom,
         system_end,
-        _sync_retained_hashes(retained_messages, retained),
+        _sync_retained_hashes(binder_messages, retained),
+        tuple(binder_messages),
     )
