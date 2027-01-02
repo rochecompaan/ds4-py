@@ -23,8 +23,22 @@ from ds4py.binding_provenance import _content_hash
 from tests import mellum_fixtures as fixtures
 
 CASES = fixtures.load_cases()
+HISTORY = fixtures.load_history()
 TOOLS = fixtures.tool_definitions("weather")
 INSTRUCTIONS = "rules"
+
+
+def _restore_boundary_cases() -> tuple[str, ...]:
+    ids: set[str] = set()
+    for boundary in HISTORY["restore_boundaries"]:
+        ids.add(boundary["case_id"])
+        equivalent = boundary.get("equivalent_case_id")
+        if isinstance(equivalent, str):
+            ids.add(equivalent)
+    return tuple(sorted(ids))
+
+
+RESTORE_BOUNDARY_CASES = _restore_boundary_cases()
 RESTORE_CASES = (
     "assistant-thinking-dropped",
     "assistant-inline-thinking-retained",
@@ -35,10 +49,7 @@ RESTORE_CASES = (
     "tool-results-interleaved",
     "tool-results-capability-delta",
     "later-system-capability",
-    "restore-boundary-sampled-explicit",
-    "restore-boundary-restored-inline",
-    "restore-boundary-after-new-user",
-    "restore-boundary-after-new-user-restored",
+    *RESTORE_BOUNDARY_CASES,
 )
 
 
@@ -113,6 +124,18 @@ def test_provenance_restore_replays_and_rewrites_recorded_sampled_reasoning() ->
 
     assert replayed_tokens == retained_tokens
     assert replayed_text == retained_text
+
+
+def test_restore_cases_cover_every_authority_restore_boundary() -> None:
+    boundary_ids = {
+        case_id
+        for boundary in HISTORY["restore_boundaries"]
+        for case_id in (boundary["case_id"], boundary.get("equivalent_case_id"))
+        if isinstance(case_id, str)
+    }
+    assert set(RESTORE_BOUNDARY_CASES) == boundary_ids
+    assert boundary_ids <= set(RESTORE_CASES)
+    assert set(RESTORE_CASES) <= set(CASES)
 
 
 @pytest.mark.parametrize("case_id", RESTORE_CASES)
