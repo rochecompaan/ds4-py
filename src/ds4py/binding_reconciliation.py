@@ -129,7 +129,6 @@ def _merge_bound_runs(
 
 
 def _recover_unkeyed(
-    bound_messages: Sequence[ModelMessage],
     records: Sequence[BoundMessage],
     candidates: list[ModelMessage],
     bound_hashes: Sequence[str],
@@ -197,5 +196,5 @@ def reconcile_requests(
     if needs_unkeyed:
         if merged is not reconciled:
             candidate_hashes = _key_recovery_hashes(merged)
-        merged = _recover_unkeyed(bound_messages, records, merged, bound_hashes, candidate_hashes)
+        merged = _recover_unkeyed(records, merged, bound_hashes, candidate_hashes)
     return merged
