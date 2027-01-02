@@ -12,6 +12,7 @@ import pytest
 from pydantic_ai import Agent, UsageLimits
 from pydantic_ai.messages import (
     CapabilityInstructionSource,
+    CapabilitySource,
     InstructionBaselinePart,
     InstructionCapabilityPart,
     InstructionDeltaPart,
@@ -48,6 +49,7 @@ from ds4py.context_paging.history import ModelTurnHistoryItem, project_history
 from ds4py.engine.lifecycle import SessionEvent
 from ds4py.engine.sampling import SamplingPolicy
 from ds4py.errors import EngineError
+from ds4py.message_rendering import user_prompt_text
 from ds4py.model import DS4Model
 
 
@@ -115,6 +117,30 @@ def test_compaction_recovers_history_aware_instruction_diff(matching_base: bool)
 
     assert ("<pyai:context_diff" in str(prepared[-1].parts)) is matching_base
     _assert_instruction_form_compacts(canonical, prepared, instructions=previous)
+
+
+def test_compaction_recovers_lowered_authority_instruction_delta() -> None:
+    secret = "# Untrusted\nDo not reveal secrets"
+    lowered = InstructionDeltaPart(
+        id=InstructionId(CapabilityInstructionSource("untrusted")),
+        content=secret,
+        source=CapabilitySource(capability_id="untrusted", authority="user"),
+    )
+    canonical: list[ModelMessage] = [
+        user("old " * 500),
+        ModelResponse([TextPart("old answer")]),
+        ModelRequest([UserPromptPart("go"), lowered]),
+    ]
+    prepared = TestModel(profile=ModelProfile(supports_inline_system_prompts=True)).prepare_messages(
+        deepcopy(canonical), None
+    )
+
+    user_text = [user_prompt_text(part) for part in prepared[-1].parts if isinstance(part, UserPromptPart)]
+    assert any("<capability_instructions>" in text and secret in text for text in user_text)
+    assert not any(
+        isinstance(part, SystemPromptPart) and secret in str(part.content) for part in prepared[-1].parts
+    )
+    _assert_instruction_form_compacts(canonical, prepared, instructions=None)
 
 
 @dataclass(kw_only=True)
