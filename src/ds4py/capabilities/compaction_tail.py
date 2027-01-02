@@ -117,9 +117,7 @@ def _exchange_start(messages: Sequence[ModelMessage], cut: int) -> int:
         cut = start
 
 
-def _sync_retained_hashes(
-    messages: Sequence[ModelMessage], retained: TranscriptReplacement
-) -> TranscriptReplacement:
+def _sync_retained_hashes(messages: Sequence[ModelMessage], retained: TranscriptReplacement) -> TranscriptReplacement:
     """Match copied range metadata to canonical parts retained by adoption."""
     content_hashes = {
         key: _content_hash(message)

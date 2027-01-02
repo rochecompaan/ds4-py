@@ -77,9 +77,7 @@ def _assert_instruction_form_compacts(
         binder.prepare(prepared, instructions=instructions)
         bound_keys = {record.key for record in binder.records()}
         adopted = binder.adopt(deepcopy(canonical), publish=False)
-        adopted_keys = {
-            key for message in adopted if isinstance(key := (message.metadata or {}).get("ds4.key"), str)
-        }
+        adopted_keys = {key for message in adopted if isinstance(key := (message.metadata or {}).get("ds4.key"), str)}
 
         result = asyncio.run(LLMCompaction(binder).compact_messages(canonical, reason="manual"))
 
