@@ -184,11 +184,17 @@ class MessageBinder:
         """
         candidates = reconcile_requests(self._bound_messages, self._records, list(messages))
         _validate(candidates)
-        candidate_recovery_hashes = _key_recovery_hashes(candidates)
-        bound_recovery_hashes = _key_recovery_hashes(self._bound_messages)
         bound = {record.key: index for index, record in enumerate(self._records)}
+        needs_recovery_hashes = any(
+            isinstance(key, str) and key in bound
+            for candidate in candidates
+            if (key := (candidate.metadata or {}).get(DS4_KEY)) is not None
+        )
+        candidate_recovery_hashes = _key_recovery_hashes(candidates) if needs_recovery_hashes else []
+        bound_recovery_hashes = _key_recovery_hashes(self._bound_messages) if needs_recovery_hashes else []
         adopted = []
-        for candidate, candidate_recovery_hash in zip(candidates, candidate_recovery_hashes, strict=True):
+        for position, candidate in enumerate(candidates):
+            candidate_recovery_hash = candidate_recovery_hashes[position] if needs_recovery_hashes else None
             adopted_candidate = candidate
             key = (candidate.metadata or {}).get(DS4_KEY)
             index = bound.get(key) if key else None
