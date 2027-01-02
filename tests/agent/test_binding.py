@@ -615,20 +615,23 @@ def test_bound_merged_request_recovers_separate_history_for_compaction() -> None
         assert next(record.key for record in binder.records()) == bound_key
 
 
-def test_merged_nudges_after_instruction_baseline_recover_for_compaction() -> None:
-    from pydantic_ai.messages import OperatorSource, _clean_message_history
+@pytest.mark.parametrize("source_kind", ["operator", "user"])
+def test_merged_nudges_after_instruction_baseline_recover_for_compaction(source_kind: str) -> None:
+    from pydantic_ai.messages import OperatorSource, UserSource, _clean_message_history
     from pydantic_ai.models.test import TestModel
     from pydantic_ai.profiles import ModelProfile
     from pydantic_ai_harness.detect_loops import LoopNudgePart
 
     from ds4py.capabilities.compaction_tail import plan_tail
 
+    source = OperatorSource(source_kind="operator") if source_kind == "operator" else UserSource(source_kind="user")
+
     def nudge() -> LoopNudgePart:
         return LoopNudgePart(
             content="You have called shell 5 times",
             pattern="repeated_call",
             tool_names=("shell",),
-            source=OperatorSource(source_kind="operator"),
+            source=source,
         )
 
     canonical: list[ModelMessage] = [

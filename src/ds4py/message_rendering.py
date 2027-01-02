@@ -1,7 +1,7 @@
 """Render canonical harness messages into engine token segments."""
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Protocol, TypeIs, cast
 
 from pydantic_ai.messages import (
@@ -23,7 +23,12 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
-from ds4py._pydantic_ai_compat import LegacyRetryPromptPart, is_legacy_retry_prompt, retry_feedback_wire_parts
+from ds4py._pydantic_ai_compat import (
+    LegacyRetryPromptPart,
+    capability_wire_parts,
+    is_legacy_retry_prompt,
+    retry_feedback_wire_parts,
+)
 from ds4py.engine.prompt import PromptBuilder, RenderedSegment
 from ds4py.engine.tool_syntax.render import render_tool_call
 from ds4py.errors import EngineError, VisionUnsupported
@@ -106,6 +111,15 @@ def user_prompt_text(part: UserPromptPart) -> str:
         else:
             raise VisionUnsupported("image input requires M5 vision support")
     return "".join(pieces)
+
+
+def _append_capability(part: InstructionCapabilityPart, append: Callable[[str, str], None]) -> None:
+    """Render a capability through the same source-aware conversion as projection."""
+    for wire_part in capability_wire_parts(part):
+        if isinstance(wire_part, SystemPromptPart):
+            append("system", wire_part.content)
+        else:
+            append("user", user_prompt_text(wire_part))
 
 
 def _content_parts(message: ModelResponse) -> list[object]:
@@ -213,7 +227,7 @@ class MessageRenderer:
                 append("system", part.content)
                 index += 1
             elif isinstance(part, InstructionCapabilityPart):
-                append("system", stable_text(part.model_content()))
+                _append_capability(part, append)
                 index += 1
             elif isinstance(part, UserPromptPart):
                 append("user", user_prompt_text(part))

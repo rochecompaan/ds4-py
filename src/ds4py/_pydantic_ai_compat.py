@@ -6,7 +6,13 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Protocol, TypeIs, cast
 
 from pydantic_ai import messages as _messages
-from pydantic_ai.messages import RetryFeedbackPart, ToolReturnPart
+from pydantic_ai.messages import (
+    InstructionCapabilityPart,
+    RetryFeedbackPart,
+    SystemPromptPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 
 from ds4py.message_metadata import DS4_LEGACY_RETRY
 
@@ -51,6 +57,13 @@ def retry_feedback_wire_parts(part: RetryFeedbackPart) -> tuple[str, str]:
     if _retry_feedback_speaks_for_the_harness(part):
         return "system-prompt", text
     return "user-prompt", text
+
+
+def capability_wire_parts(part: InstructionCapabilityPart) -> tuple[SystemPromptPart | UserPromptPart, ...]:
+    """Return the system and user parts Pydantic AI prepares for a capability."""
+    from pydantic_ai.models import render_capability_part  # noqa: PLC0415
+
+    return tuple(render_capability_part(part).parts)
 
 
 def legacy_retry_prompt(
@@ -98,6 +111,7 @@ def preserve_legacy_retry_metadata(messages: Sequence[ModelMessage], raw_message
 
 __all__ = [
     "LegacyRetryPromptPart",
+    "capability_wire_parts",
     "is_framework_added_part",
     "is_framework_feedback",
     "is_legacy_retry_prompt",

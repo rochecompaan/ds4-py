@@ -31,7 +31,12 @@ from pydantic_ai.messages import (
 )
 
 from ds4py._json import is_json_object, is_string_key_mapping
-from ds4py._pydantic_ai_compat import is_framework_added_part, is_legacy_retry_prompt, retry_feedback_wire_parts
+from ds4py._pydantic_ai_compat import (
+    capability_wire_parts,
+    is_framework_added_part,
+    is_legacy_retry_prompt,
+    retry_feedback_wire_parts,
+)
 from ds4py.engine.transcript import Segment, validate_segment_coverage
 from ds4py.errors import EngineError
 from ds4py.message_metadata import DS4_CONTEXT_PAGING, DS4_KEY, DS4_LEGACY_RETRY, DS4_SOURCE, DS4_VIEW_OF, PagingMarker
@@ -214,8 +219,9 @@ def _projection(  # noqa: C901, PLR0912 - One branch per persisted request part 
                 original.render(inline_system=True) if isinstance(original, InstructionDeltaPart) else part["content"]
             )
             projected["parts"].append({"kind": "system-prompt", "content": _json_safe_content(rendered)})
-        elif kind == "capability" and not legacy and part.get("rendering", {}).get("voice") == "instruction":
-            projected["parts"].append({"kind": "system-prompt", "content": _json_safe_content(part["content"])})
+        elif kind == "capability" and not legacy and isinstance(original, InstructionCapabilityPart):
+            for wire_part in capability_wire_parts(original):
+                projected["parts"].extend(_projection(ModelRequest([wire_part]))["parts"])
         elif kind == "tool-call":
             item: _ProjectionPart = {
                 "kind": kind,
