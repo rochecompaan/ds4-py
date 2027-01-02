@@ -7,7 +7,14 @@ from typing import TYPE_CHECKING
 
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelRequestPart
 
-from ds4py.binding_provenance import BoundMessage, _key_recovery_hashes, _ProjectionPart, _recovery_projections
+from ds4py.binding_provenance import (
+    BoundMessage,
+    _digest,
+    _key_recovery_hashes,
+    _MessageProjection,
+    _ProjectionPart,
+    _recovery_projections,
+)
 from ds4py.message_metadata import DS4_KEY
 
 if TYPE_CHECKING:
@@ -51,6 +58,8 @@ def _merge_bound_runs(
     bound_messages: Sequence[ModelMessage],
     records: Sequence[BoundMessage],
     candidates: list[ModelMessage],
+    bound_projections: Sequence[_MessageProjection],
+    candidate_projections: Sequence[_MessageProjection],
 ) -> list[ModelMessage]:
     """Recover a prepared merged request from its separate canonical requests.
 
@@ -62,8 +71,6 @@ def _merge_bound_runs(
     """
     bound_keys = {record.key for record in records}
     candidate_keys = {key for message in candidates if (key := (message.metadata or {}).get(DS4_KEY))}
-    bound_projections = _recovery_projections(bound_messages)
-    candidate_projections = _recovery_projections(candidates)
     missing = {
         record.key: (bound, bound_projections[index]["parts"])
         for index, (record, bound) in enumerate(zip(records, bound_messages, strict=True))
@@ -125,11 +132,11 @@ def _recover_unkeyed(
     bound_messages: Sequence[ModelMessage],
     records: Sequence[BoundMessage],
     candidates: list[ModelMessage],
+    bound_hashes: Sequence[str],
+    candidate_hashes: Sequence[str],
 ) -> list[ModelMessage]:
     """Recover one-to-one unkeyed copies in order, leaving ambiguous counts alone."""
     claimed = {key for candidate in candidates if (key := (candidate.metadata or {}).get(DS4_KEY))}
-    bound_hashes = _key_recovery_hashes(bound_messages)
-    candidate_hashes = _key_recovery_hashes(candidates)
     unclaimed: dict[str, list[tuple[int, str]]] = {}
     for index, (record, content) in enumerate(zip(records, bound_hashes, strict=True)):
         if record.key not in claimed:
@@ -172,7 +179,23 @@ def reconcile_requests(
     source messages before a plan is accepted.
     """
     reconciled = _split_exact_merges(bound_messages, candidates)
-    reconciled = _merge_bound_runs(bound_messages, records, reconciled)
-    if assign_keys:
-        reconciled = _recover_unkeyed(bound_messages, records, reconciled)
-    return reconciled
+    candidate_keys = {key for message in reconciled if (key := (message.metadata or {}).get(DS4_KEY))}
+    needs_merge = any(
+        record.key not in candidate_keys and isinstance(bound, ModelRequest)
+        for record, bound in zip(records, bound_messages, strict=True)
+    )
+    needs_unkeyed = assign_keys and any(not (message.metadata or {}).get(DS4_KEY) for message in reconciled)
+    bound_projections = _recovery_projections(bound_messages) if needs_merge or needs_unkeyed else []
+    candidate_projections = _recovery_projections(reconciled) if needs_merge or needs_unkeyed else []
+    bound_hashes = [_digest(projection) for projection in bound_projections] if needs_unkeyed else []
+    candidate_hashes = [_digest(projection) for projection in candidate_projections] if needs_unkeyed else []
+    merged = (
+        _merge_bound_runs(bound_messages, records, reconciled, bound_projections, candidate_projections)
+        if needs_merge
+        else reconciled
+    )
+    if needs_unkeyed:
+        if merged is not reconciled:
+            candidate_hashes = _key_recovery_hashes(merged)
+        merged = _recover_unkeyed(bound_messages, records, merged, bound_hashes, candidate_hashes)
+    return merged

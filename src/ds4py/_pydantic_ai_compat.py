@@ -68,8 +68,10 @@ def capability_wire_parts(part: InstructionCapabilityPart) -> tuple[SystemPrompt
 
 def instruction_state_wire_messages(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
     """Render instruction changes with the same history state as Pydantic AI."""
-    from pydantic_ai.models import _project_instruction_state  # noqa: PLC0415
+    from pydantic_ai.models import _has_instruction_state, _project_instruction_state  # noqa: PLC0415
 
+    if not _has_instruction_state(messages):
+        return list(messages)
     return _project_instruction_state(messages, inline_system=True, prefix=None)
 
 
