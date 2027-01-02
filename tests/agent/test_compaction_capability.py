@@ -137,9 +137,7 @@ def test_compaction_recovers_lowered_authority_instruction_delta() -> None:
 
     user_text = [user_prompt_text(part) for part in prepared[-1].parts if isinstance(part, UserPromptPart)]
     assert any("<capability_instructions>" in text and secret in text for text in user_text)
-    assert not any(
-        isinstance(part, SystemPromptPart) and secret in str(part.content) for part in prepared[-1].parts
-    )
+    assert not any(isinstance(part, SystemPromptPart) and secret in str(part.content) for part in prepared[-1].parts)
     _assert_instruction_form_compacts(canonical, prepared, instructions=None)
 
 
